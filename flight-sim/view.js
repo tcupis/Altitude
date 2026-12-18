@@ -5,6 +5,7 @@ import { Heathrow } from './airport.js';
 import { World } from './world.js';
 import { DEG, clamp, projector, offset } from './navigation.js';
 import { Landmarks } from './landmarks.js';
+import { loadModel } from './models.js';
 const V = (...args) => new T.Vector3(...args);
 function shadowMap(jet) {
   const canvas = document.createElement('canvas');
@@ -165,6 +166,23 @@ export class View {
     this.model.add(this.active.exterior);
     this.deck.add(this.active.cockpit);
     this.showcase = 0;
+    this.importModel(this.active, type);
+  }
+  // Swaps in the imported glTF model when it loads; the procedural model stays
+  // (hidden) as the fallback if loading fails.
+  importModel(active, type) {
+    if (active.imported !== undefined) return;
+    active.imported = null;
+    loadModel(type)
+      .then((m) => {
+        const procedural = new T.Group();
+        procedural.name = 'Procedural fallback';
+        procedural.visible = false;
+        procedural.add(...active.exterior.children);
+        active.exterior.add(procedural, m.root);
+        active.imported = m;
+      })
+      .catch((e) => console.warn(`Using the built-in ${type} model:`, e.message));
   }
   pick(x, y) {
     if (this.index !== 1) return;
@@ -212,6 +230,7 @@ export class View {
     this.model.environment = this.deck.environment = this.scene.environment = env;
     this.r.toneMappingExposure = 0.9 + (1 - f.sun) * 0.5;
     this.active.update(s, dt);
+    this.active.imported?.update(s, dt);
     plane.position.set(0, s.alt, 0);
     plane.rotation.set(s.pitch * DEG, -s.heading * DEG, -s.roll * DEG, 'YXZ');
     let show = true;

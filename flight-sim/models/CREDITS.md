@@ -1,0 +1,47 @@
+# Aircraft model credits
+
+The exterior aircraft models are third-party works under the
+[Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/)
+licence. They are shown in the simulator's credits line, which links here.
+
+| File | Work | Author | Source | Licence |
+|---|---|---|---|---|
+| `a380.glb` | "Airbus A380" | Brout ([davidbroutian](https://sketchfab.com/davidbroutian)) | https://sketchfab.com/3d-models/airbus-a380-98d21f9c8104445f814cef47ef992889 | CC BY 4.0 |
+| `c172.glb` | "Cessna172" | KOG_THORNS ([ioai25312](https://sketchfab.com/ioai25312)) | https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4 | CC BY 4.0 |
+
+Required notices from the downloads:
+
+- This work is based on "Airbus A380"
+  (https://sketchfab.com/3d-models/airbus-a380-98d21f9c8104445f814cef47ef992889)
+  by Brout (https://sketchfab.com/davidbroutian) licensed under CC-BY-4.0.
+- This work is based on "Cessna172"
+  (https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4)
+  by KOG_THORNS (https://sketchfab.com/ioai25312) licensed under CC-BY-4.0.
+
+## Changes made
+
+- **Both:** recompressed with glTF-Transform 4 (meshopt geometry, WebP
+  textures). In the simulator they are placed in its aircraft frame and given
+  sky reflections, a clearcoat on the paint, light markers, and animated
+  control surfaces and gear.
+- **a380.glb:** converted from the specular-glossiness material to
+  metallic-roughness. Textures are kept at 4096 px. When it loads, the
+  simulator cuts the merged airframe and gear meshes along hinge planes, to
+  make separate flaps, ailerons, spoilers, elevators, rudder and gear legs
+  (see `RIGS` in `flight-sim/models.js`).
+- **c172.glb:** textures were reduced to 2048 px. In the simulator the model
+  is scaled by 0.875 to the real 11.0 m span.
+
+## Rebuilding
+
+The source downloads go in `flight-sim/models/src/`, which is not committed.
+Rebuild with:
+
+```sh
+npx @gltf-transform/cli@4 metalrough src/a380/scene.gltf a380-mr.glb
+npx @gltf-transform/cli@4 optimize a380-mr.glb a380.glb --compress meshopt --texture-compress webp --texture-size 4096 --flatten false --join false --instance false --simplify false --palette false
+npx @gltf-transform/cli@4 optimize src/c172/scene.gltf c172.glb --compress meshopt --texture-compress webp --texture-size 2048 --flatten false --join false --instance false --simplify false --palette false
+```
+
+`node flight-sim/models/inspect.mjs <file>` prints a file's node tree, bounds
+and materials.

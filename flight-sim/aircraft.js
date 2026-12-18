@@ -1177,7 +1177,7 @@ function screen(parent, x, y, z, w, h, renderer, name) {
   const frame = satin(0x101923, 0.67, 0.05);
   const body = box(parent, w + 0.026, h + 0.027, 0.038, x, y, z - 0.023, frame);
   const t = canvas(512, 384);
-  const mat = new THREE.MeshBasicMaterial({ map: t.texture });
+  const mat = new THREE.MeshBasicMaterial({ map: t.texture, toneMapped: false });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
   mesh.position.set(x, y, z);
   mesh.name = name;
@@ -1288,124 +1288,1881 @@ function panelGeometry(parent, jet) {
   return { gray, trim, frame, upholstery };
 }
 
+// ---------------------------------------------------------------------------
+// A380 flight deck. Built around the captain's design eye at the origin:
+// +X starboard, +Y up, -Z forward. The deck centreline (pedestal, centre
+// windscreen pillar, FCU, overhead) is at x = DECK_C; the F/O sits at 2 * DECK_C.
+// Every panel is built in a "panel frame" whose local +Z faces the pilot, so the
+// same pushbutton/knob helpers work on the glareshield, overhead and pedestal.
+// ---------------------------------------------------------------------------
+const DECK_C = 0.55,
+  DECK_HALF = 1.12,
+  DECK_FLOOR = -1.25,
+  DECK_CEIL = 0.6,
+  DU_W = 512,
+  DU_H = 680,
+  FLAP_NAMES = ['0', '1', '1+F', '2', '3', 'FULL'];
+const LIT = {
+  dim: new THREE.Color(0.055, 0.06, 0.066),
+  blue: new THREE.Color(0.22, 0.72, 1.9),
+  white: new THREE.Color(1.55, 1.55, 1.5),
+  amber: new THREE.Color(2.1, 0.95, 0.08),
+  green: new THREE.Color(0.25, 1.9, 0.55),
+  red: new THREE.Color(2.2, 0.16, 0.1),
+  fcu: new THREE.Color(0.2, 1.7, 0.45),
+  fcuDim: new THREE.Color(0.05, 0.075, 0.06),
+};
+const HIGHLIGHT = 0xff631e;
+
+function lining(color, roughness = 0.8, metalness = 0.03) {
+  const m = satin(color, roughness, metalness);
+  m.side = THREE.DoubleSide;
+  return m;
+}
+const deckMaterials = () => ({
+  wall: lining(0x8593a0, 0.86),
+  panel: lining(0x5f6f7b, 0.74, 0.04),
+  console: satin(0x2b3137, 0.72, 0.05),
+  plate: satin(0x272c31, 0.7, 0.05),
+  glare: lining(0x2f353b, 0.96, 0.0),
+  bezel: satin(0x0b0d0f, 0.42, 0.18),
+  knob: satin(0x17191c, 0.4, 0.3),
+  metal: satin(0xb2b8bc, 0.3, 0.8),
+  chrome: satin(0xd4d8da, 0.18, 0.95),
+  seat: satin(0x2c3845, 0.93, 0.0),
+  seatPad: satin(0x3a4856, 0.9, 0.0),
+  seatFrame: satin(0x3d454d, 0.55, 0.35),
+  floor: lining(0x262c33, 0.97, 0.0),
+  pillar: lining(0x4d5963, 0.62, 0.06),
+  frame: lining(0x1d2226, 0.55, 0.15),
+  rubber: satin(0x0f1011, 0.92, 0.0),
+  door: lining(0x74828e, 0.8, 0.04),
+  glass: new THREE.MeshPhysicalMaterial({
+    color: 0xe6f2ff,
+    transparent: true,
+    opacity: 0.08,
+    roughness: 0.05,
+    metalness: 0,
+    envMapIntensity: 1.4,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  }),
+  // Invisible click targets: the meshes are hidden (raycasting ignores visibility).
+  pick: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+});
+
+function quad(parent, a, b, c, d, material) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([a, b, c, a, c, d].flatMap((p) => [p.x, p.y, p.z]), 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
+  g.computeVertexNormals();
+  const mesh = new THREE.Mesh(g, material);
+  parent.add(mesh);
+  return mesh;
+}
+
+function slab(parent, x0, x1, y0, y1, z0, z1, material) {
+  return box(parent, x1 - x0, y1 - y0, z1 - z0, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, material);
+}
+
+function flatPlane(parent, w, h, x, y, z, material) {
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), material);
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+/** Merge every mesh under a detached root into one mesh per material. */
+function mergeStatic(root, target) {
+  root.updateMatrixWorld(true);
+  const buckets = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    o.geometry.dispose();
+    g.applyMatrix4(o.matrixWorld);
+    if (!buckets.has(o.material)) buckets.set(o.material, []);
+    buckets.get(o.material).push(g);
+  });
+  for (const [material, list] of buckets) {
+    const count = list.reduce((n, g) => n + g.attributes.position.count, 0);
+    const pos = new Float32Array(count * 3),
+      nor = new Float32Array(count * 3),
+      uv = new Float32Array(count * 2);
+    let i = 0;
+    for (const g of list) {
+      const n = g.attributes.position.count;
+      pos.set(g.attributes.position.array, i * 3);
+      nor.set(g.attributes.normal.array, i * 3);
+      if (g.attributes.uv) uv.set(g.attributes.uv.array, i * 2);
+      i += n;
+      g.dispose();
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'flight deck structure';
+    target.add(mesh);
+  }
+}
+
+/** A pair of identically placed groups: s is merged as static structure, d keeps live controls. */
+function deckFrame(S, D, x, y, z, rx = 0, ry = 0) {
+  const pair = { s: new THREE.Group(), d: new THREE.Group() };
+  for (const g of [pair.s, pair.d]) {
+    g.position.set(x, y, z);
+    g.rotation.set(rx, ry, 0, 'YXZ');
+  }
+  S.add(pair.s);
+  D.add(pair.d);
+  return pair;
+}
+
+const legendCache = new Map();
+function legendTexture(value, aspect, weight = 'bold', boxed = false) {
+  const h = 48,
+    w = clamp(Math.round(h * aspect), 32, 512),
+    key = value + '|' + w + '|' + weight + '|' + boxed;
+  if (legendCache.has(key)) return legendCache.get(key);
+  const t = canvas(w, h);
+  const lines = String(value).split('\n');
+  const size = Math.min(h * (lines.length > 1 ? 0.4 : 0.72), (w * (boxed ? 1.2 : 1.45)) / Math.max(...lines.map((l) => l.length)));
+  lines.forEach((line, i) =>
+    text(t.ctx, line, w / 2, h / 2 + (i - (lines.length - 1) / 2) * size * 1.05, size, '#ffffff', 'center', weight),
+  );
+  if (boxed) rounded(t.ctx, 3, 3, w - 6, h - 6, 3, null, '#ffffff', 3);
+  t.texture.anisotropy = 8;
+  legendCache.set(key, t.texture);
+  return t.texture;
+}
+function legendPlane(parent, value, x, y, z, w, h, color, boxed = false) {
+  const material = new THREE.MeshBasicMaterial({
+    map: legendTexture(value, w / h, 'bold', boxed),
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+    color: color.clone ? color.clone() : new THREE.Color(color),
+  });
+  return flatPlane(parent, w, h, x, y, z, material);
+}
+
+function glowCap(mat, highlight, pulse) {
+  mat.emissive.setHex(highlight ? HIGHLIGHT : 0);
+  mat.emissiveIntensity = highlight ? 0.55 + 1.1 * pulse : 0;
+}
+function halo(parent, w, h, x, y, z) {
+  const mesh = flatPlane(
+    parent,
+    w,
+    h,
+    x,
+    y,
+    z,
+    new THREE.MeshBasicMaterial({ color: 0xff7a2a, transparent: true, depthWrite: false, toneMapped: false }),
+  );
+  mesh.visible = false;
+  mesh.renderOrder = 1;
+  return mesh;
+}
+function tagAction(action, name, ...meshes) {
+  for (const m of meshes) {
+    m.userData.action = action;
+    m.name = name;
+  }
+}
+
+/** Airbus square lit pushbutton: blank when normal, legends light per state. */
+function airbusPb(f, M, controls, spec) {
+  const { action, name, x, y } = spec,
+    w = spec.w || 0.026,
+    h = spec.h || 0.026;
+  box(f.s, w + 0.008, h + 0.008, 0.005, x, y, 0.0025, M.bezel);
+  const mat = satin(0x15181b, 0.3, 0.15);
+  const cap = box(f.d, w, h, 0.012, x, y, 0.009, mat);
+  const lower = legendPlane(f.d, spec.lower || 'ON', x, y - h * 0.22, 0.0158, w * 0.8, h * 0.34, LIT.dim);
+  const upper = spec.upper ? legendPlane(f.d, spec.upper, x, y + h * 0.22, 0.0158, w * 0.86, h * 0.34, LIT.dim) : null;
+  const ring = halo(f.d, w + 0.02, h + 0.02, x, y, 0.0058);
+  tagAction(action, name, cap, lower, ...(upper ? [upper] : []));
+  const offStyle = spec.lower === 'OFF';
+  const upperColor = LIT[spec.upperColor || 'amber'];
+  const apply = (on, highlight, pulse, s) => {
+    lower.material.color.copy(offStyle ? (on ? LIT.dim : LIT.white) : on ? LIT.blue : LIT.dim);
+    if (upper) upper.material.color.copy(spec.upperOn?.(s) ? upperColor : LIT.dim);
+    glowCap(mat, highlight, pulse);
+    ring.visible = highlight;
+    ring.material.opacity = 0.25 + 0.55 * pulse;
+  };
+  if (action) controls.push({ action, mat, cap, indicator: spec.indicator, set: apply });
+  return { cap, apply };
+}
+
+/** Unlit decorative pushbutton (part of the merged structure). */
+function decoPb(f, M, x, y, w = 0.026, h = 0.026) {
+  box(f.s, w + 0.008, h + 0.008, 0.005, x, y, 0.0025, M.bezel);
+  box(f.s, w, h, 0.011, x, y, 0.0085, M.plate);
+}
+
+/** FCU / EFIS style pushbutton with a green bar light. */
+function fcuPb(f, M, controls, { action, name, x, y, label, indicator, w = 0.03, h = 0.017 }) {
+  box(f.s, w + 0.006, h + 0.006, 0.004, x, y, 0.002, M.bezel);
+  const mat = satin(0x2a2f34, 0.45, 0.12);
+  const cap = box(f.d, w, h, 0.012, x, y, 0.008, mat);
+  const tag = legendPlane(f.d, label, x, y - h * 0.16, 0.0148, w * 0.78, h * 0.5, new THREE.Color(0.85, 0.87, 0.86));
+  const bar = flatPlane(f.d, w * 0.5, 0.0024, x, y + h * 0.28, 0.0148, glowMat(LIT.fcuDim));
+  const ring = halo(f.d, w + 0.016, h + 0.016, x, y, 0.0045);
+  tagAction(action, name, cap, tag, bar);
+  if (action)
+    controls.push({
+      action,
+      mat,
+      cap,
+      indicator,
+      set: (on, highlight, pulse) => {
+        bar.material.color.copy(on ? LIT.fcu : LIT.fcuDim);
+        glowCap(mat, highlight, pulse);
+        ring.visible = highlight;
+        ring.material.opacity = 0.25 + 0.55 * pulse;
+      },
+    });
+  return cap;
+}
+function glowMat(color) {
+  return new THREE.MeshBasicMaterial({ color: color.clone(), toneMapped: false });
+}
+
+/** Rotary knob with pointer; optional action and indicator rotation. */
+function deckKnob(f, M, controls, { action, name, x, y, r = 0.014, depth = 0.016, angles = null, indicator, ringLight }) {
+  const skirt = cylinder(f.s, r * 1.18, r * 1.25, 0.004, x, y, 0.002, M.bezel, 24);
+  skirt.rotation.x = Math.PI / 2;
+  if (!action) {
+    const k = cylinder(f.s, r * 0.92, r, depth, x, y, depth / 2 + 0.002, M.knob, 24);
+    k.rotation.x = Math.PI / 2;
+    box(f.s, r * 0.18, r * 0.85, 0.002, x, y + r * 0.45, depth + 0.0025, M.metal);
+    return null;
+  }
+  const pivot = new THREE.Group();
+  pivot.position.set(x, y, 0);
+  f.d.add(pivot);
+  const mat = satin(0x1b1e21, 0.4, 0.3);
+  const k = cylinder(pivot, r * 0.92, r, depth, 0, 0, depth / 2 + 0.002, mat, 24);
+  k.rotation.x = Math.PI / 2;
+  const mark = box(pivot, r * 0.2, r * 0.85, 0.002, 0, r * 0.45, depth + 0.0025, basic(0xf3f5f2));
+  let lamp = null;
+  if (ringLight) {
+    lamp = new THREE.Mesh(new THREE.RingGeometry(r * 1.28, r * 1.48, 28), glowMat(LIT.fcuDim));
+    lamp.position.set(x, y, 0.0045);
+    f.d.add(lamp);
+  }
+  tagAction(action, name, k, mark);
+  controls.push({
+    action,
+    mat,
+    cap: k,
+    indicator,
+    set: (on, highlight, pulse) => {
+      if (angles) pivot.rotation.z = on ? angles[1] : angles[0];
+      if (lamp) lamp.material.color.copy(on ? LIT.fcu : LIT.fcuDim);
+      glowCap(mat, highlight, pulse);
+    },
+  });
+  return pivot;
+}
+
+/** Toggle switch: the lever points to +local Y when on. */
+function toggleSwitch(f, M, controls, { action, name, x, y, indicator, size = 1 }) {
+  const nut = cylinder(f.s, 0.008 * size, 0.008 * size, 0.005, x, y, 0.0025, M.metal, 16);
+  nut.rotation.x = Math.PI / 2;
+  const pivot = new THREE.Group();
+  pivot.position.set(x, y, 0.005);
+  f.d.add(pivot);
+  const mat = satin(0xc5cbce, 0.25, 0.85);
+  const shaft = rod(pivot, v3(0, 0, 0), v3(0, 0, 0.024 * size), 0.0024 * size, mat, 0.0019 * size);
+  const tip = sphere(pivot, 0.0042 * size, 0.0042 * size, 0.0058 * size, 0, 0, 0.026 * size, mat, 10);
+  const hit = box(f.d, 0.026 * size, 0.034 * size, 0.032 * size, x, y, 0.016 * size, M.pick);
+  tagAction(action, name, shaft, tip, hit);
+  controls.push({
+    action,
+    mat,
+    cap: shaft,
+    indicator,
+    set: (on, highlight, pulse) => {
+      pivot.rotation.x = on ? -0.55 : 0.55;
+      glowCap(mat, highlight, pulse);
+    },
+  });
+}
+
+// --- Faceplate painting --------------------------------------------------------
+function engrave(ctx, value, x, y, size, align = 'center', color = '#e9eef0', weight = 'bold') {
+  text(ctx, value, x, y, size, color, align, weight);
+}
+function panelModule(ctx, x, y, w, h, title, s = 1) {
+  rounded(ctx, x, y, w, h, 6 * s, '#30363c', '#4b545b', 2 * s);
+  if (!title) return;
+  ctx.font = 'bold ' + Math.round(17 * s) + 'px Arial';
+  const tw = ctx.measureText(title).width;
+  const cx = x + w / 2,
+    ty = y + 15 * s;
+  path(
+    ctx,
+    [
+      [x + 10 * s, ty + 7 * s],
+      [x + 10 * s, ty],
+      [cx - tw / 2 - 8 * s, ty],
+    ],
+    '#dfe5e8',
+    1.6 * s,
+  );
+  path(
+    ctx,
+    [
+      [cx + tw / 2 + 8 * s, ty],
+      [x + w - 10 * s, ty],
+      [x + w - 10 * s, ty + 7 * s],
+    ],
+    '#dfe5e8',
+    1.6 * s,
+  );
+  engrave(ctx, title, cx, ty, 17 * s);
+}
+function faceplate(f, w, h, px, py, paint, z = 0.0015, x = 0, y = 0) {
+  const t = canvas(px, py);
+  paint(t.ctx, px / w, t);
+  t.texture.anisotropy = 8;
+  const mat = new THREE.MeshStandardMaterial({ map: t.texture, roughness: 0.62, metalness: 0.08 });
+  return flatPlane(f.s, w, h, x, y, z, mat);
+}
+
+// --- Display units --------------------------------------------------------------
+function landscapeInto(t, x, y, w, h, drawer, s, clipTop = 0) {
+  const { ctx } = t;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(w / 512, h / 384);
+  ctx.beginPath();
+  ctx.rect(0, clipTop, 512, 384 - clipTop);
+  ctx.clip();
+  drawer({ ctx, w: 512, h: 384 }, s);
+  ctx.restore();
+}
+
+function drawFma(ctx, s, y0, h) {
+  const cols = [0, 104, 208, 314, 410, 512],
+    air = !s.grounded,
+    G = '#3df07a',
+    B = '#3fd7ff',
+    W = '#f2f4f2';
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, y0, DU_W, h);
+  for (let i = 1; i < 5; i++)
+    path(
+      ctx,
+      [
+        [cols[i], y0 + 8],
+        [cols[i], y0 + h - 8],
+      ],
+      '#b9c2c5',
+      2,
+    );
+  const thr = s.autothrottle ? (air ? 'SPEED' : 'THR IDLE') : (s.throttle || 0) > 0.96 ? 'MAN TOGA' : '';
+  const vert = s.approach ? 'G/S' : s.altHold ? 'ALT' : s.ap ? 'V/S' : !air && (s.throttle || 0) > 0.9 ? 'SRS' : '';
+  const vertArm = s.approach ? '' : s.ap && !s.altHold ? 'ALT' : s.nav && !s.approach ? '' : '';
+  const lat = s.approach ? 'LOC' : s.nav ? 'NAV' : s.hdgHold ? 'HDG' : !air && (s.throttle || 0) > 0.9 ? 'RWY' : '';
+  const latArm = s.hdgHold && !s.nav && !s.approach && s.toWaypoint ? 'NAV' : '';
+  const column = (i, lines) =>
+    lines.forEach(([value, color], j) => {
+      if (value) text(ctx, value, (cols[i] + cols[i + 1]) / 2, y0 + 22 + j * 25, j ? 20 : 22, color, 'center', 'bold');
+    });
+  column(0, [[thr, G]]);
+  column(1, [
+    [vert, G],
+    [vertArm, B],
+  ]);
+  column(2, [
+    [lat, G],
+    [latArm, B],
+  ]);
+  column(3, s.approach ? [['CAT 3', W], ['DUAL', W]] : []);
+  column(4, [
+    [s.ap ? 'AP1' : '', W],
+    ['1 FD 2', W],
+    [s.autothrottle ? 'A/THR' : '', W],
+  ]);
+}
+
+function drawPfdDu(t, s) {
+  const { ctx } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, DU_W, DU_H);
+  if (!displayPower(s)) return;
+  landscapeInto(t, 0, 62, 512, 384, drawPfd, s, 34);
+  drawFma(ctx, s, 0, 92);
+  const y = 452,
+    C = '#3fd7ff',
+    G = '#3df07a',
+    W = '#e9eef0';
+  path(
+    ctx,
+    [
+      [12, y],
+      [500, y],
+    ],
+    '#3b4b55',
+    2,
+  );
+  text(ctx, 'SPD', 18, y + 30, 18, W);
+  text(ctx, Math.round(s.targetSpeed || 0), 72, y + 30, 26, s.autothrottle ? '#ff6bf0' : C, 'left', 'bold');
+  text(ctx, 'M ' + (s.mach || 0).toFixed(3).slice(1), 256, y + 30, 24, G, 'center', 'bold');
+  text(ctx, 'ALT', 360, y + 30, 18, W);
+  text(ctx, Math.round(s.targetAlt || 0), 494, y + 30, 26, C, 'right', 'bold');
+  text(ctx, 'V/S', 18, y + 68, 18, W);
+  const fpm = Math.round(((s.vs || 0) * 196.85) / 50) * 50;
+  text(ctx, (fpm > 0 ? '+' : '') + fpm, 72, y + 68, 24, G, 'left', 'bold');
+  text(ctx, 'GS', 360, y + 68, 18, W);
+  text(ctx, Math.round(s.groundSpeed || 0), 494, y + 68, 24, G, 'right', 'bold');
+  rounded(ctx, 14, y + 92, 150, 34, 3, null, C, 2);
+  text(ctx, 'QNH 1013', 89, y + 109, 22, C, 'center', 'bold');
+  text(ctx, 'SAT ' + Math.round(s.outsideTemp ?? 15) + '°C', 494, y + 109, 20, W, 'right');
+  path(
+    ctx,
+    [
+      [12, y + 140],
+      [500, y + 140],
+    ],
+    '#3b4b55',
+    2,
+  );
+  const alert = s.warning || (s.stall ? 'STALL' : s.overspeed ? 'OVERSPEED' : '');
+  if (alert) text(ctx, alert, 256, y + 180, 26, '#ff3b30', 'center', 'bold');
+  else if (s.approach && s.toWaypoint)
+    text(ctx, 'LS  ' + s.toWaypoint + '  ' + (s.toDistance || 0).toFixed(1) + ' NM', 256, y + 180, 22, '#ff6bf0', 'center', 'bold');
+  else if (s.toWaypoint)
+    text(ctx, s.toWaypoint + '  ' + (s.toDistance || 0).toFixed(1) + ' NM', 256, y + 180, 22, G, 'center', 'bold');
+}
+
+function drawVd(ctx, s, y0, h) {
+  const x0 = 70,
+    x1 = 498,
+    top = y0 + 24,
+    bottom = y0 + h - 34;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, y0, DU_W, h);
+  path(
+    ctx,
+    [
+      [0, y0 + 2],
+      [DU_W, y0 + 2],
+    ],
+    '#5d6e78',
+    2,
+  );
+  const alt = feet(s.alt),
+    span = 6000,
+    lo = Math.max(-1000, Math.floor((alt - span * 0.42) / 500) * 500),
+    hi = lo + span;
+  const Y = (a) => bottom - ((a - lo) / span) * (bottom - top),
+    X = (nm) => x0 + (nm / 20) * (x1 - x0);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, top, x1 - x0, bottom - top);
+  ctx.clip();
+  if (lo < 0) {
+    ctx.fillStyle = '#5a3a1c';
+    ctx.fillRect(x0, Y(0), x1 - x0, bottom - Y(0) + 2);
+  }
+  const target = s.targetAlt || 0;
+  if (target > lo && target < hi) {
+    ctx.setLineDash([10, 8]);
+    path(
+      ctx,
+      [
+        [x0, Y(target)],
+        [x1, Y(target)],
+      ],
+      '#3fd7ff',
+      2,
+    );
+    ctx.setLineDash([]);
+  }
+  const gs = Math.max(s.groundSpeed || 0, 60),
+    perNm = (((s.vs || 0) * 196.85) / gs) * 60;
+  path(
+    ctx,
+    [
+      [X(0), Y(alt)],
+      [X(20), Y(alt + perNm * 20)],
+    ],
+    '#3df07a',
+    2.5,
+  );
+  if (s.toWaypoint && s.toDistance < 20) {
+    const x = X(s.toDistance);
+    path(
+      ctx,
+      [
+        [x, top],
+        [x, bottom],
+      ],
+      '#3a4a52',
+      1,
+    );
+    text(ctx, s.toWaypoint, x + 5, top + 12, 15, '#3df07a');
+  }
+  ctx.restore();
+  for (let a = Math.ceil(lo / 1000) * 1000; a <= hi; a += 1000) {
+    path(
+      ctx,
+      [
+        [x0 - 8, Y(a)],
+        [x0, Y(a)],
+      ],
+      '#d8e0e2',
+      2,
+    );
+    text(ctx, a, x0 - 12, Y(a), 15, '#d8e0e2', 'right');
+  }
+  path(
+    ctx,
+    [
+      [x0, top],
+      [x0, bottom],
+      [x1, bottom],
+    ],
+    '#d8e0e2',
+    2,
+  );
+  for (let nm = 0; nm <= 20; nm += 5) {
+    path(
+      ctx,
+      [
+        [X(nm), bottom],
+        [X(nm), bottom + 7],
+      ],
+      '#d8e0e2',
+      2,
+    );
+    text(ctx, nm, X(nm), bottom + 18, 15, '#9fb4bc', 'center');
+  }
+  const ay = Y(alt);
+  path(
+    ctx,
+    [
+      [x0 + 2, ay - 9],
+      [x0 + 20, ay],
+      [x0 + 2, ay + 9],
+    ],
+    '#ffd84d',
+    3,
+  );
+  text(ctx, 'VD', 20, y0 + 20, 16, '#9fb4bc');
+}
+
+function drawNdDu(t, s) {
+  const { ctx } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, DU_W, DU_H);
+  if (!displayPower(s)) return;
+  landscapeInto(t, 0, 8, 512, 440, drawNd, s);
+  drawVd(ctx, s, 452, DU_H - 452);
+}
+
+function drawEwd(t, s) {
+  const { ctx } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, DU_W, DU_H);
+  if (!displayPower(s)) return;
+  const G = '#3df07a',
+    C = '#3fd7ff',
+    W = '#e5ebee',
+    A = '#ffad1f';
+  const air = !s.grounded;
+  text(ctx, 'THR LIM', 16, 22, 18, W);
+  text(ctx, air ? 'CL' : 'TOGA', 116, 22, 22, C, 'left', 'bold');
+  text(ctx, (air ? 92.4 : 100).toFixed(1) + '%', 496, 22, 22, G, 'right', 'bold');
+  for (let i = 0; i < 4; i++) {
+    const n1 = clamp(Number(s.engines?.[i]) || 0, 0, 1.1),
+      cx = 64 + i * 128,
+      cy = 104,
+      r = 47;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, Math.PI * 0.78, Math.PI * 2.05);
+    ctx.strokeStyle = '#d8dfe2';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    const red = Math.PI * 0.78 + Math.PI * 1.27;
+    path(
+      ctx,
+      [
+        [cx + Math.cos(red) * (r - 7), cy + Math.sin(red) * (r - 7)],
+        [cx + Math.cos(red) * (r + 5), cy + Math.sin(red) * (r + 5)],
+      ],
+      '#ff3b30',
+      4,
+    );
+    const a = Math.PI * 0.78 + (n1 / 1.1) * Math.PI * 1.27;
+    path(
+      ctx,
+      [
+        [cx, cy],
+        [cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3)],
+      ],
+      G,
+      4,
+    );
+    const lever = Math.PI * 0.78 + clamp(Number(s.throttle) || 0, 0, 1) * Math.PI * 1.27;
+    circle(ctx, cx + Math.cos(lever) * (r + 9), cy + Math.sin(lever) * (r + 9), 5, C, 2.5);
+    rounded(ctx, cx - 40, cy + 26, 80, 32, 3, null, '#7b8b93', 2);
+    text(ctx, (n1 * 100).toFixed(1), cx + 34, cy + 43, 25, n1 > 0.03 ? G : '#8a989e', 'right', 'bold');
+    const egt = n1 > 0.04 ? Math.round(380 + 560 * Math.pow(n1, 1.4)) : Math.round(s.outsideTemp ?? 15);
+    const ey = 236;
+    ctx.beginPath();
+    ctx.arc(cx, ey, 32, Math.PI, Math.PI * 2);
+    ctx.strokeStyle = '#d8dfe2';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    const ea = Math.PI + clamp(egt / 1050, 0, 1) * Math.PI;
+    path(
+      ctx,
+      [
+        [cx, ey],
+        [cx + Math.cos(ea) * 29, ey + Math.sin(ea) * 29],
+      ],
+      G,
+      3,
+    );
+    text(ctx, egt, cx, ey + 20, 21, G, 'center', 'bold');
+  }
+  text(ctx, 'N1', 256, 186, 20, W, 'center', 'bold');
+  text(ctx, '%', 256, 205, 16, C, 'center');
+  text(ctx, 'EGT °C', 256, 275, 17, W, 'center');
+  path(
+    ctx,
+    [
+      [10, 296],
+      [502, 296],
+    ],
+    '#5d6e78',
+    2,
+  );
+  text(ctx, 'FOB', 18, 326, 20, W);
+  text(ctx, ((s.fuel || 0) / 1000).toFixed(1), 170, 326, 26, G, 'right', 'bold');
+  text(ctx, 'T', 178, 326, 18, C);
+  text(ctx, 'GW', 18, 360, 20, W);
+  text(ctx, ((s.mass || 0) / 1000).toFixed(1), 170, 360, 24, G, 'right', 'bold');
+  text(ctx, 'T', 178, 360, 18, C);
+  // Slat / flap indication.
+  const idx = (() => {
+    const list = [0, 8, 15, 20, 30, 40];
+    let best = 0;
+    for (let i = 0; i < list.length; i++) if (Math.abs(list[i] - (s.flapTarget ?? s.flaps ?? 0)) < Math.abs(list[best] - (s.flapTarget ?? s.flaps ?? 0))) best = i;
+    return best;
+  })();
+  const ext = clamp((s.flaps || 0) / 40, 0, 1);
+  text(ctx, 'S', 300, 318, 18, W, 'center', 'bold');
+  text(ctx, 'F', 470, 318, 18, W, 'center', 'bold');
+  path(
+    ctx,
+    [
+      [340, 322],
+      [420, 322],
+      [432, 326],
+      [340, 330],
+    ],
+    null,
+    1,
+    '#8d9ba1',
+  );
+  path(
+    ctx,
+    [
+      [338, 324],
+      [338 - ext * 28, 324 + ext * 14],
+    ],
+    G,
+    5,
+  );
+  path(
+    ctx,
+    [
+      [430, 326],
+      [430 + ext * 30, 326 + ext * 20],
+    ],
+    G,
+    5,
+  );
+  const moving = Math.abs((s.flaps || 0) - (s.flapTarget ?? s.flaps ?? 0)) > 0.3;
+  text(ctx, FLAP_NAMES[idx], 386, 362, 26, moving ? C : G, 'center', 'bold');
+  path(
+    ctx,
+    [
+      [10, 386],
+      [502, 386],
+    ],
+    '#5d6e78',
+    2,
+  );
+  const lines = [];
+  if (s.warning) lines.push([s.warning, '#ff3b30']);
+  if (s.stall) lines.push(['STALL', '#ff3b30']);
+  if (s.overspeed) lines.push(['OVERSPEED', '#ff3b30']);
+  for (const [key, value] of Object.entries(s.failures || {}))
+    if (value && lines.length < 4) lines.push([key.toUpperCase() + ' FAULT', A]);
+  const memo = [];
+  if (s.brake) memo.push('PARK BRK');
+  if (s.spoiler) memo.push(air ? 'SPEED BRK' : 'GND SPLRS');
+  if (s.apuRpm > 0.85) memo.push('APU AVAIL');
+  else if (s.apu) memo.push('APU START');
+  if (s.autobrake) memo.push('AUTO BRK MAX');
+  if (s.antiIce) memo.push('ENG A.ICE');
+  if (s.crossfeed) memo.push('FUEL X FEED');
+  if (s.transferLeft || s.transferRight) memo.push('FUEL TRANSFER');
+  if (s.lights) memo.push('LDG LT');
+  if (s.reverse) memo.push('REV');
+  if (!s.engineRunning?.some(Boolean) && s.battery) memo.push('ENG START');
+  lines.forEach(([value, color], i) => text(ctx, value, 20, 418 + i * 32, 22, color, 'left', 'bold'));
+  memo.slice(0, 8).forEach((value, i) =>
+    text(ctx, value, lines.length ? 300 : 20 + (i >= 6 ? 260 : 0), 418 + ((lines.length ? i : i % 6) * 32), 22, G, 'left', 'bold'),
+  );
+}
+
+function drawSd(t, s) {
+  const { ctx } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, DU_W, DU_H);
+  if (!displayPower(s)) return;
+  const G = '#3df07a',
+    C = '#3fd7ff',
+    W = '#e5ebee',
+    A = '#ffad1f';
+  text(ctx, 'FUEL', 256, 26, 26, W, 'center', 'bold');
+  path(
+    ctx,
+    [
+      [216, 42],
+      [296, 42],
+    ],
+    W,
+    2,
+  );
+  const max = 125000;
+  const tanks = [
+    ['L', s.fuelLeft ?? (s.fuel || 0) / 2, 40],
+    ['R', s.fuelRight ?? (s.fuel || 0) / 2, 300],
+  ];
+  for (const [name, kg, x] of tanks) {
+    rounded(ctx, x, 70, 172, 150, 6, null, '#a8b5ba', 2);
+    const fill = clamp(kg / max, 0, 1);
+    ctx.fillStyle = 'rgba(61,240,122,0.22)';
+    ctx.fillRect(x + 3, 70 + 147 - 144 * fill, 166, 144 * fill);
+    text(ctx, name + ' WING', x + 86, 92, 18, W, 'center');
+    text(ctx, Math.round(kg / 100) * 100, x + 86, 150, 28, G, 'center', 'bold');
+    text(ctx, 'KG', x + 86, 180, 16, C, 'center');
+  }
+  // Feed pumps and cross-feed valve.
+  for (let i = 0; i < 4; i++) {
+    const x = 84 + i * 115,
+      y = 262;
+    circle(ctx, x, y, 17, s.pump ? G : A, 3);
+    path(
+      ctx,
+      s.pump
+        ? [
+            [x, y - 17],
+            [x, y + 17],
+          ]
+        : [
+            [x - 17, y],
+            [x + 17, y],
+          ],
+      s.pump ? G : A,
+      3,
+    );
+    text(ctx, i + 1, x, y + 34, 17, W, 'center');
+  }
+  path(
+    ctx,
+    [
+      [84, 315],
+      [428, 315],
+    ],
+    s.crossfeed ? G : '#5d6e78',
+    3,
+  );
+  circle(ctx, 256, 315, 15, s.crossfeed ? G : W, 3);
+  path(
+    ctx,
+    s.crossfeed
+      ? [
+          [241, 315],
+          [271, 315],
+        ]
+      : [
+          [256, 300],
+          [256, 330],
+        ],
+    s.crossfeed ? G : W,
+    3,
+  );
+  text(ctx, 'X FEED', 256, 343, 15, W, 'center');
+  if (s.transferLeft || s.transferRight) {
+    const dir = s.transferLeft ? -1 : 1;
+    path(
+      ctx,
+      [
+        [256 - dir * 60, 236],
+        [256 + dir * 60, 236],
+        [256 + dir * 48, 228],
+      ],
+      G,
+      3,
+    );
+  }
+  text(ctx, 'FF', 30, 375, 18, W);
+  text(ctx, Math.round(s.fuelFlow || 0), 200, 375, 22, G, 'right', 'bold');
+  text(ctx, 'KG/H', 208, 375, 15, C);
+  path(
+    ctx,
+    [
+      [10, 396],
+      [502, 396],
+    ],
+    '#5d6e78',
+    2,
+  );
+  text(ctx, 'HYD', 128, 420, 22, W, 'center', 'bold');
+  [
+    ['GREEN', s.greenPressure],
+    ['YELLOW', s.yellowPressure],
+  ].forEach(([name, p], i) => {
+    const x = 60 + i * 140,
+      ok = (p || 0) > 0.8;
+    text(ctx, name, x, 450, 17, W, 'center');
+    text(ctx, Math.round(((p || 0) * 5000) / 50) * 50, x, 482, 24, ok ? G : A, 'center', 'bold');
+    text(ctx, 'PSI', x, 506, 14, C, 'center');
+  });
+  text(ctx, 'ELEC', 384, 420, 22, W, 'center', 'bold');
+  const gen = s.alternator && s.engines?.some((v) => v > 0.15);
+  text(ctx, 'BAT', 330, 452, 17, W);
+  text(ctx, Math.round((s.batteryCharge ?? 0) * 100) + '%', 492, 452, 20, s.battery ? G : A, 'right', 'bold');
+  text(ctx, 'GEN 1-4', 330, 480, 17, W);
+  text(ctx, gen ? 'ON' : 'OFF', 492, 480, 20, gen ? G : A, 'right', 'bold');
+  text(ctx, 'APU', 330, 508, 17, W);
+  text(ctx, Math.round((s.apuRpm || 0) * 100) + '%', 492, 508, 20, s.apuRpm > 0.85 ? G : W, 'right', 'bold');
+  path(
+    ctx,
+    [
+      [10, 590],
+      [502, 590],
+    ],
+    '#5d6e78',
+    2,
+  );
+  const tat = Math.round((s.outsideTemp ?? 15) + (s.mach || 0) * (s.mach || 0) * 40);
+  text(ctx, 'TAT', 18, 616, 17, W);
+  text(ctx, (tat > 0 ? '+' : '') + tat + ' °C', 150, 616, 20, G, 'right');
+  text(ctx, 'SAT', 18, 646, 17, W);
+  const sat = Math.round(s.outsideTemp ?? 15);
+  text(ctx, (sat > 0 ? '+' : '') + sat + ' °C', 150, 646, 20, G, 'right');
+  text(ctx, 'CAB ALT', 200, 616, 17, W);
+  text(ctx, Math.round(s.cabinAltitude || 0), 380, 616, 20, G, 'right');
+  text(ctx, 'FT', 386, 616, 15, C);
+  text(ctx, 'GW', 200, 646, 17, W);
+  text(ctx, Math.round(s.mass || 0), 380, 646, 20, G, 'right');
+  text(ctx, 'KG', 386, 646, 15, C);
+}
+
+function drawMfd(t, s) {
+  const { ctx } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, DU_W, DU_H);
+  if (!displayPower(s)) return;
+  ['FMS', 'ATCCOM', 'SURV', 'FCU BKUP'].forEach((tab, i) => {
+    const x = 6 + i * 126;
+    rounded(ctx, x, 6, 120, 36, 4, i ? '#1c2328' : '#3a4650', i ? '#4c5961' : '#dfe6e9', 2);
+    text(ctx, tab, x + 60, 25, 18, i ? '#9fb0b7' : '#ffffff', 'center', 'bold');
+  });
+  landscapeInto(t, 0, 50, 512, 384, (shim, st) => drawFms(shim, st, true), s);
+  ['ACTIVE', 'POSITION', 'SEC INDEX', 'DATA', 'F-PLN', 'PERF', 'FUEL&LOAD', 'WIND'].forEach((key, i) => {
+    const x = 8 + (i % 4) * 125,
+      y = 452 + Math.floor(i / 4) * 52;
+    rounded(ctx, x, y, 118, 42, 4, '#1c2328', '#5d6e78', 2);
+    text(ctx, key, x + 59, y + 21, 17, i === 0 ? '#3fd7ff' : '#d0d8db', 'center', 'bold');
+  });
+  rounded(ctx, 8, 570, 496, 44, 4, '#0b1014', '#5d6e78', 2);
+  text(ctx, s.toWaypoint ? 'DIR TO ' + s.toWaypoint : 'ENTER ROUTE', 22, 592, 19, '#ffffff');
+  text(ctx, 'CLICK OR PRESS F2 FOR FLIGHT COMPUTER', 256, 645, 15, '#7d939c', 'center');
+}
+
+function drawOit(t, s) {
+  const { ctx, w, h } = t;
+  ctx.fillStyle = '#05080b';
+  ctx.fillRect(0, 0, w, h);
+  if (!displayPower(s)) return;
+  ctx.fillStyle = '#1b2a3a';
+  ctx.fillRect(0, 0, w, 44);
+  text(ctx, 'ONBOARD INFORMATION', 16, 22, 20, '#e8eef2', 'left', 'bold');
+  text(ctx, 'OIT', w - 16, 22, 20, '#7fb6e0', 'right', 'bold');
+  ['AIRPORT MAP', 'CHARTS', 'PERFORMANCE', 'E-LOGBOOK', 'MANUALS', 'WEATHER'].forEach((item, i) => {
+    const x = 18 + (i % 3) * 162,
+      y = 70 + Math.floor(i / 3) * 140;
+    rounded(ctx, x, y, 150, 122, 8, i ? '#16212b' : '#24425e', i ? '#33475a' : '#7fb6e0', 2);
+    text(ctx, item, x + 75, y + 96, 16, '#dbe6ee', 'center', 'bold');
+    circle(ctx, x + 75, y + 46, 24, '#7fb6e0', 3);
+  });
+  text(ctx, 'Tap to open the moving map', w / 2, h - 18, 15, '#7d939c', 'center');
+}
+
+function drawSfd(t, s) {
+  const { ctx, w, h } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, w, h);
+  if (!displayPower(s)) return;
+  attitude(ctx, 58, 34, 140, 160, s);
+  ctx.fillStyle = '#222b31';
+  ctx.fillRect(4, 34, 52, 160);
+  ctx.fillRect(200, 34, 52, 160);
+  rounded(ctx, 4, 100, 52, 28, 3, '#000', '#fff', 2);
+  text(ctx, Math.round(s.ias || 0), 30, 115, 19, '#fff', 'center', 'bold');
+  rounded(ctx, 200, 100, 52, 28, 3, '#000', '#fff', 2);
+  text(ctx, Math.round(feet(s.alt) / 10) * 10, 226, 115, 15, '#fff', 'center', 'bold');
+  text(ctx, 'STBY', 128, 16, 16, '#9fb4bc', 'center', 'bold');
+  text(ctx, headingText(s), 128, 222, 22, '#fff', 'center', 'bold');
+  text(ctx, 'QNH 1013', 128, 246, 14, '#3fd7ff', 'center');
+}
+
+function drawSnd(t, s) {
+  const { ctx, w, h } = t;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, w, h);
+  if (!displayPower(s)) return;
+  const cx = w / 2,
+    cy = h / 2 + 8,
+    r = 96,
+    hd = s.heading || 0;
+  circle(ctx, cx, cy, r, '#d8dfe2', 2);
+  for (let d = 0; d < 360; d += 10) {
+    const a = (d - hd - 90) * DEG,
+      l = d % 30 === 0 ? 13 : 7;
+    path(
+      ctx,
+      [
+        [cx + Math.cos(a) * r, cy + Math.sin(a) * r],
+        [cx + Math.cos(a) * (r - l), cy + Math.sin(a) * (r - l)],
+      ],
+      '#d8dfe2',
+      2,
+    );
+    if (d % 30 === 0) text(ctx, d / 10, cx + Math.cos(a) * (r - 26), cy + Math.sin(a) * (r - 26), 16, '#d8dfe2', 'center');
+  }
+  if (s.toWaypoint) {
+    const a = ((s.toHeading || 0) - hd - 90) * DEG;
+    path(
+      ctx,
+      [
+        [cx - Math.cos(a) * (r - 30), cy - Math.sin(a) * (r - 30)],
+        [cx + Math.cos(a) * (r - 30), cy + Math.sin(a) * (r - 30)],
+      ],
+      '#3df07a',
+      3,
+    );
+  }
+  path(
+    ctx,
+    [
+      [cx, cy - 12],
+      [cx + 10, cy + 10],
+      [cx - 10, cy + 10],
+      [cx, cy - 12],
+    ],
+    '#ffd84d',
+    2.5,
+  );
+  path(
+    ctx,
+    [
+      [cx, 6],
+      [cx - 7, 18],
+      [cx + 7, 18],
+      [cx, 6],
+    ],
+    null,
+    1,
+    '#ffd84d',
+  );
+  text(ctx, 'STBY NAV', 10, 14, 13, '#9fb4bc');
+}
+
+/** Display unit: black bezel and an emissive canvas. Redrawn every `every` display ticks. */
+function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase = 0, action = null, bezel = 0.024 }) {
+  box(f.s, w + bezel, h + bezel * 1.25, 0.022, x, y, 0.011, M.bezel);
+  const t = canvas(cw, ch);
+  t.texture.anisotropy = 8;
+  const mat = new THREE.MeshBasicMaterial({ map: t.texture, toneMapped: false });
+  const mesh = flatPlane(f.d, w, h, x, y, 0.0235, mat);
+  mesh.name = name;
+  if (action) mesh.userData.action = action;
+  let blank = false;
+  return {
+    t,
+    mesh,
+    every,
+    phase,
+    draw: (s) => {
+      const powered = displayPower(s);
+      if (!powered && blank) return;
+      drawer(t, s);
+      blank = !powered;
+      t.texture.needsUpdate = true;
+    },
+  };
+}
+
+// --- Structure -------------------------------------------------------------------
+function deckShell(S, M) {
+  const c = DECK_C,
+    L = c - DECK_HALF,
+    R = c + DECK_HALF;
+  // Windscreen: 4 forward panes in a shallow V, raked back, slim pillars.
+  const px = [L, c - 0.92, c, c + 0.92, R],
+    pz = [-0.62, -0.92, -1.06, -0.92, -0.62],
+    yb = -0.1,
+    yt = 0.3,
+    rake = 0.3;
+  const B = px.map((x, i) => v3(x, yb, pz[i])),
+    T = px.map((x, i) => v3(x, yt, pz[i] + rake));
+  for (let i = 0; i < 4; i++) {
+    quad(S, B[i], B[i + 1], T[i + 1], T[i], M.glass);
+    // Glareshield top up to the pane, and the header above it.
+    const F0 = v3(px[i], -0.085, -0.64),
+      F1 = v3(px[i + 1], -0.085, -0.64);
+    quad(S, F0, F1, B[i + 1], B[i], M.glare);
+    quad(S, T[i], T[i + 1], v3(px[i + 1], DECK_CEIL, T[i + 1].z), v3(px[i], DECK_CEIL, T[i].z), M.wall);
+    rod(S, B[i], B[i + 1], 0.012, M.frame);
+    rod(S, T[i], T[i + 1], 0.016, M.frame);
+  }
+  for (let i = 0; i < 5; i++) {
+    const r = i === 2 ? 0.024 : i % 4 === 0 ? 0.03 : 0.028;
+    rod(S, B[i], T[i], r, M.pillar);
+  }
+  // Side walls with two windows each (forward trapezoid, aft sliding window).
+  for (const side of [-1, 1]) {
+    const x = side < 0 ? L : R,
+      wx = x + side * 0.015;
+    const wall = (z0, z1, y0, y1) => slab(S, wx - 0.015, wx + 0.015, y0, y1, z0, z1, M.wall);
+    wall(-0.95, 1.0, DECK_FLOOR, yb);
+    wall(-0.36, 1.0, yt, DECK_CEIL);
+    wall(0.4, 1.0, yb, yt);
+    wall(-0.02, 0.05, yb, yt);
+    wall(0.05, 0.4, yb, -0.06);
+    wall(0.05, 0.4, 0.26, yt);
+    const a = v3(x, yb, -0.62),
+      b = v3(x, yt, -0.32),
+      d = v3(x, yb, -0.02),
+      e = v3(x, yt, -0.02);
+    quad(S, a, d, e, b, M.glass);
+    quad(S, v3(x, -0.06, 0.05), v3(x, -0.06, 0.4), v3(x, 0.26, 0.4), v3(x, 0.26, 0.05), M.glass);
+    // Window frames and the sliding-window handle.
+    for (const [p, q] of [
+      [a, d],
+      [b, e],
+      [v3(x, -0.06, 0.05), v3(x, -0.06, 0.4)],
+      [v3(x, 0.26, 0.05), v3(x, 0.26, 0.4)],
+      [v3(x, -0.06, 0.4), v3(x, 0.26, 0.4)],
+    ])
+      rod(S, p.clone().setX(x - side * 0.005), q.clone().setX(x - side * 0.005), 0.011, M.frame);
+    slab(S, x - side * 0.022 - 0.008, x - side * 0.022 + 0.008, 0.02, 0.14, 0.372, 0.388, M.metal);
+    // Lining above the windscreen corner and the window sill.
+    slab(S, Math.min(x, x - side * 0.09), Math.max(x, x - side * 0.09), yb - 0.04, yb, -0.6, 0.45, M.panel);
+  }
+  // Floor, ceiling, rear wall with door, and a dark bulkhead behind the panels.
+  slab(S, L, R, DECK_FLOOR - 0.02, DECK_FLOOR, -0.98, 1.02, M.floor);
+  slab(S, L, R, DECK_CEIL, DECK_CEIL + 0.02, -1.0, 1.02, M.wall);
+  slab(S, L, R, DECK_FLOOR, DECK_CEIL, 1.0, 1.03, M.wall);
+  slab(S, c - 0.33, c + 0.33, DECK_FLOOR, 0.42, 0.985, 1.0, M.door);
+  slab(S, c + 0.2, c + 0.28, -0.2, -0.17, 0.96, 0.985, M.metal);
+  slab(S, L, R, DECK_FLOOR, -0.12, -0.99, -0.95, M.frame);
+  // Ceiling coves either side of the overhead.
+  for (const side of [-1, 1]) {
+    const x0 = c + side * 0.46,
+      x1 = c + side * DECK_HALF;
+    quad(S, v3(x0, 0.5, -0.78), v3(x1, 0.3, -0.36), v3(x1, 0.3, 1.0), v3(x0, 0.5, 1.0), M.wall);
+    quad(S, v3(x0, 0.5, -0.78), v3(x0, DECK_CEIL, -0.78), v3(x0, DECK_CEIL, 1.0), v3(x0, 0.5, 1.0), M.wall);
+  }
+}
+
+function deckSeat(S, M, x) {
+  slab(S, x - 0.06, x + 0.06, DECK_FLOOR, -0.86, 0.1, 0.32, M.seatFrame);
+  slab(S, x - 0.22, x + 0.22, DECK_FLOOR, DECK_FLOOR + 0.04, -0.15, 0.55, M.metal);
+  const pan = box(S, 0.46, 0.11, 0.52, x, -0.8, 0.16, M.seat);
+  pan.rotation.x = 0.06;
+  box(S, 0.42, 0.04, 0.44, x, -0.735, 0.15, M.seatPad).rotation.x = 0.06;
+  const back = box(S, 0.46, 0.78, 0.13, x, -0.34, 0.46, M.seat);
+  back.rotation.x = -0.12;
+  box(S, 0.4, 0.66, 0.04, x, -0.35, 0.395, M.seatPad).rotation.x = -0.12;
+  box(S, 0.3, 0.2, 0.12, x, 0.13, 0.52, M.seat).rotation.x = -0.12;
+  for (const side of [-1, 1]) {
+    slab(S, x + side * 0.25 - 0.03, x + side * 0.25 + 0.03, -0.58, -0.53, -0.02, 0.44, M.seatPad);
+    slab(S, x + side * 0.25 - 0.012, x + side * 0.25 + 0.012, -0.72, -0.58, 0.32, 0.36, M.seatFrame);
+  }
+}
+
+// --- Panel painting helpers for static faceplates --------------------------------
+function paintKccu(ctx, k) {
+  ctx.fillStyle = '#25292d';
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  const W = ctx.canvas.width;
+  const key = (x, y, w, h, label, color = '#3a4047') => {
+    rounded(ctx, x, y, w, h, 4, color, '#14171a', 2);
+    if (label) text(ctx, label, x + w / 2, y + h / 2, Math.min(16, h * 0.5), '#e8ecee', 'center', 'bold');
+  };
+  const rows = ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM./'];
+  rows.forEach((row, r) =>
+    row.split('').forEach((ch, i) => key(10 + i * 24 + r * 6, 100 + r * 30, 21, 26, ch)),
+  );
+  key(30, 222, 160, 26, 'SPACE');
+  ['DIR', 'PERF', 'INIT', 'DATA', 'F-PLN', 'NAV', 'FUEL', 'SEC'].forEach((label, i) =>
+    key(10 + (i % 4) * 60, 10 + Math.floor(i / 4) * 40, 54, 32, label, '#2f363c'),
+  );
+  text(ctx, 'KCCU', W / 2, 272, 16, '#9aa7ad', 'center', 'bold');
+  rounded(ctx, 60, 300, 136, 120, 18, '#1b1e21', '#3a4047', 3);
+}
+
 function cockpitJet() {
   const cockpit = new THREE.Group();
   cockpit.name = 'A380 flight deck';
-  const controls = [],
-    instruments = [];
-  const { gray, trim, frame } = panelGeometry(cockpit, true);
-  const top = -0.217,
-    z = -1.268;
-  row(
-    cockpit,
-    [
-      ['battery', 'BAT'],
-      ['apu', 'APU'],
-      ['hyd', 'HYD'],
-      ['pump', 'PUMPS'],
-      ['crossfeed', 'X FEED'],
-      ['avionics', 'AVIONICS'],
-      ['lights', 'LIGHTS'],
-    ],
-    top,
-    z,
-    -1.095,
-    -0.028,
-    0.052,
-    controls,
+  const S = new THREE.Group(),
+    M = deckMaterials(),
+    controls = [],
+    instruments = [],
+    animators = [];
+  const c = DECK_C,
+    L = c - DECK_HALF,
+    R = c + DECK_HALF;
+  deckShell(S, M);
+  deckSeat(S, M, 0);
+  deckSeat(S, M, 2 * c);
+
+  // ---- Glareshield: body, FCU (centre), EFIS control panels and master lights.
+  slab(S, L, R, -0.163, -0.085, -0.7, -0.64, M.glare);
+  slab(S, L, R, -0.163, -0.11, -0.8, -0.7, M.glare);
+  const GS = deckFrame(S, cockpit, c, -0.124, -0.6395);
+  const fcuW = 0.8,
+    fcuH = 0.074;
+  faceplate(
+    { s: GS.s },
+    fcuW,
+    fcuH,
+    1280,
+    125,
+    (ctx, k) => {
+      ctx.fillStyle = '#2a2f34';
+      ctx.fillRect(0, 0, 1280, 125);
+      const X = (x) => (x / fcuW + 0.5) * 1280,
+        Y = (y) => (0.5 - y / fcuH) * 125;
+      for (const [x, label] of [
+        [-0.33, 'SPD  MACH'],
+        [-0.17, 'HDG  TRK'],
+        [0.15, 'ALT'],
+        [0.345, 'V/S  FPA'],
+      ])
+        engrave(ctx, label, X(x), Y(-0.03), 13);
+      engrave(ctx, 'LOC', X(-0.07), Y(0.003), 13);
+      engrave(ctx, 'APPR', X(0.255), Y(0.003), 13);
+      engrave(ctx, 'EXPED', X(0.255), Y(0.03), 12, 'center', '#aeb8bd');
+      engrave(ctx, 'METRIC ALT', X(0.06), Y(0.034), 11, 'center', '#aeb8bd');
+      path(
+        ctx,
+        [
+          [X(-0.105), 8],
+          [X(-0.105), 117],
+        ],
+        '#4b545b',
+        2,
+      );
+      path(
+        ctx,
+        [
+          [X(0.1), 8],
+          [X(0.1), 117],
+        ],
+        '#4b545b',
+        2,
+      );
+    },
+    0.0008,
   );
-  row(
-    cockpit,
-    [
-      ['ap', 'AP'],
-      ['nav', 'NAV'],
-      ['approach', 'APPR'],
-      ['altHold', 'ALT'],
-      ['hdgHold', 'HDG'],
-      ['fms', 'FMS'],
-    ],
-    top,
-    z,
-    0.02,
-    1.095,
-    0.052,
-    controls,
-  );
-  // Separate electronic displays are emissive and remain legible under any lighting.
-  const sw = 0.43,
-    sh = 0.304;
-  for (const [i, name, drawer] of [
-    [0, 'Primary flight display', drawPfd],
-    [1, 'Navigation display', drawNd],
-    [2, 'Electronic centralized aircraft monitor', (t, s) => drawEcam(t, s, true)],
-    [3, 'Multifunction display', (t, s) => drawFms(t, s, true)],
+  slab(GS.s, -fcuW / 2 - 0.006, fcuW / 2 + 0.006, -fcuH / 2 - 0.004, fcuH / 2 + 0.004, -0.004, 0.0005, M.bezel);
+  // FCU LCD windows share one small canvas with four cells.
+  const lcd = canvas(768, 64);
+  const lcdMat = new THREE.MeshBasicMaterial({ map: lcd.texture, toneMapped: false });
+  const lcdX = [-0.33, -0.17, 0.15, 0.345];
+  lcdX.forEach((x, i) => {
+    const g = new THREE.PlaneGeometry(0.075, 0.025);
+    const uv = g.attributes.uv;
+    for (let j = 0; j < uv.count; j++) uv.setX(j, (i + uv.getX(j)) / 4);
+    const m = new THREE.Mesh(g, lcdMat);
+    m.position.set(x, 0.019, 0.0028);
+    GS.d.add(m);
+    box(GS.s, 0.081, 0.031, 0.002, x, 0.019, 0.0006, M.bezel);
+  });
+  let lcdKey = '';
+  instruments.push({
+    every: 3,
+    phase: 1,
+    draw: (s) => {
+      const powered = displayPower(s);
+      const spd = powered ? String(Math.round(s.targetSpeed || 0)).padStart(3, '0') : '';
+      const managedLat = s.nav || s.approach;
+      const hdg = powered ? (managedLat ? '---' : String(Math.round(s.targetHdg || 0) % 360).padStart(3, '0')) : '';
+      const alt = powered ? String(Math.round(s.targetAlt || 0)).padStart(5, '0') : '';
+      const fpm = Math.round(((s.vs || 0) * 196.85) / 100) * 100;
+      const vs = powered ? (s.ap && !s.altHold && !s.approach ? (fpm >= 0 ? '+' : '-') + String(Math.abs(fpm)).padStart(4, '0') : '-----') : '';
+      const key = [spd, hdg, alt, vs, s.autothrottle, managedLat, s.altHold, powered].join('|');
+      if (key === lcdKey) return;
+      lcdKey = key;
+      const ctx = lcd.ctx;
+      ctx.fillStyle = '#0a0c0b';
+      ctx.fillRect(0, 0, 768, 64);
+      if (!powered) {
+        lcd.texture.needsUpdate = true;
+        return;
+      }
+      const amber = '#ffcf8a';
+      const cell = (i, label, value, dot) => {
+        const x = i * 192;
+        text(ctx, label, x + 10, 14, 14, amber, 'left', 'bold');
+        text(ctx, value, x + 182, 38, 40, amber, 'right', 'bold');
+        if (dot) circle(ctx, x + 22, 44, 7, null, 1, amber);
+      };
+      cell(0, 'SPD', spd, s.autothrottle);
+      cell(1, 'HDG', hdg, managedLat);
+      cell(2, 'ALT  LVL/CH', alt, s.altHold);
+      cell(3, 'V/S', vs, false);
+      lcd.texture.needsUpdate = true;
+    },
+  });
+  deckKnob(GS, M, controls, { name: 'SPD knob', x: -0.33, y: -0.008, r: 0.013 });
+  deckKnob(GS, M, controls, {
+    action: 'hdgHold',
+    name: 'HDG knob (heading hold)',
+    x: -0.17,
+    y: -0.008,
+    r: 0.013,
+    ringLight: true,
+  });
+  deckKnob(GS, M, controls, {
+    action: 'altHold',
+    name: 'ALT knob (altitude hold)',
+    x: 0.15,
+    y: -0.008,
+    r: 0.013,
+    ringLight: true,
+  });
+  deckKnob(GS, M, controls, { name: 'V/S knob', x: 0.345, y: -0.008, r: 0.013 });
+  fcuPb(GS, M, controls, { action: 'nav', name: 'LOC / NAV', x: -0.07, y: -0.019, label: 'LOC' });
+  fcuPb(GS, M, controls, { action: 'ap', name: 'AP 1', x: -0.025, y: 0.016, label: 'AP1' });
+  fcuPb(GS, M, controls, { action: 'ap', name: 'AP 2', x: 0.025, y: 0.016, label: 'AP2' });
+  fcuPb(GS, M, controls, { action: 'autothrottle', name: 'A/THR', x: 0.0, y: -0.019, label: 'A/THR' });
+  fcuPb(GS, M, controls, { action: 'approach', name: 'APPR', x: 0.255, y: -0.019, label: 'APPR' });
+  decoPb(GS, M, 0.255, 0.016, 0.03, 0.014);
+  decoPb(GS, M, 0.06, 0.016, 0.022, 0.012);
+  // EFIS control panels at each end, ahead of each pilot.
+  for (const side of [-1, 1]) {
+    const ex = side * 0.74;
+    const EF = deckFrame(S, cockpit, c + ex, -0.124, -0.6395);
+    faceplate(EF, 0.32, 0.074, 512, 125, (ctx) => {
+      ctx.fillStyle = '#2a2f34';
+      ctx.fillRect(0, 0, 512, 125);
+      engrave(ctx, 'QNH', 70, 16, 14);
+      rounded(ctx, 30, 26, 84, 28, 3, '#0a0c0b', '#111', 1);
+      text(ctx, '1013', 108, 41, 22, '#ffcf8a', 'right', 'bold');
+      engrave(ctx, 'STD', 72, 113, 12);
+      engrave(ctx, 'FD', 128, 46, 12, 'right');
+      engrave(ctx, 'LS', 128, 90, 12, 'right');
+      engrave(ctx, 'ND MODE', 285, 16, 13);
+      engrave(ctx, 'ROSE  ARC  PLAN', 285, 113, 11, 'center', '#aeb8bd');
+      engrave(ctx, 'RANGE NM', 410, 16, 13);
+      engrave(ctx, '10  20  40  80', 410, 113, 11, 'center', '#aeb8bd');
+      path(
+        ctx,
+        [
+          [215, 8],
+          [215, 117],
+        ],
+        '#4b545b',
+        2,
+      );
+    });
+    slab(EF.s, -0.166, 0.166, -0.039, 0.039, -0.004, 0.0005, M.bezel);
+    deckKnob(EF, M, controls, { x: -0.115, y: -0.012, r: 0.013 });
+    decoPb(EF, M, -0.055, 0.01, 0.022, 0.012);
+    decoPb(EF, M, -0.055, -0.016, 0.022, 0.012);
+    deckKnob(EF, M, controls, { x: 0.018, y: 0.0, r: 0.014 });
+    deckKnob(EF, M, controls, { x: 0.098, y: 0.0, r: 0.014 });
+    // MASTER WARN / MASTER CAUT, outboard of each EFIS panel.
+    const wx = c + side * 0.97;
+    const warn = new THREE.MeshBasicMaterial({ map: legendTexture('MASTER\nWARN', 1.3, 'bold', true), toneMapped: false, color: LIT.dim.clone() });
+    const caut = new THREE.MeshBasicMaterial({ map: legendTexture('MASTER\nCAUT', 1.3, 'bold', true), toneMapped: false, color: LIT.dim.clone() });
+    slab(S, wx - 0.045, wx + 0.045, -0.158, -0.09, -0.646, -0.638, M.bezel);
+    flatPlane(cockpit, 0.036, 0.028, wx - 0.021, -0.124, -0.6372, warn);
+    flatPlane(cockpit, 0.036, 0.028, wx + 0.021, -0.124, -0.6372, caut);
+    animators.push((s, pulse, blink) => {
+      const w = Boolean(s.warning || s.stall || s.overspeed),
+        f = Object.values(s.failures || {}).some(Boolean);
+      warn.color.copy(w && blink < 0.75 ? LIT.red : LIT.dim);
+      caut.color.copy(f && !w ? LIT.amber : LIT.dim);
+    });
+  }
+
+  // ---- Main instrument panel: PFD, ND | SFD | EWD | SND | ND, PFD.
+  const MIP = deckFrame(S, cockpit, c, -0.34, -0.76, -0.16);
+  slab(MIP.s, -DECK_HALF, DECK_HALF, -0.13, 0.165, -0.06, 0, M.panel);
+  slab(MIP.s, -DECK_HALF, DECK_HALF, 0.155, 0.17, -0.06, 0.012, M.frame);
+  const du = { w: 0.165, h: 0.217, cw: DU_W, ch: DU_H };
+  const upper = [
+    [-0.665, 'Captain PFD', drawPfdDu, 2, 0],
+    [-0.47, 'Captain ND', drawNdDu, 3, 1],
+    [0, 'Engine and warning display', drawEwd, 3, 2],
+    [0.47, 'First officer ND', drawNdDu, 3, 0],
+    [0.665, 'First officer PFD', drawPfdDu, 2, 1],
+  ];
+  for (const [x, name, drawer, every, phase] of upper)
+    instruments.push(displayUnit(MIP, M, { ...du, x, y: 0.012, drawer, name, every, phase }));
+  instruments.push(displayUnit(MIP, M, { x: -0.235, y: 0.04, w: 0.085, h: 0.085, cw: 256, ch: 256, drawer: drawSfd, name: 'Standby flight display', every: 4, phase: 3 }));
+  instruments.push(displayUnit(MIP, M, { x: 0.235, y: 0.04, w: 0.085, h: 0.085, cw: 256, ch: 256, drawer: drawSnd, name: 'Standby navigation display', every: 6, phase: 2 }));
+  // Small panel details: DU brightness knobs, loudspeaker grilles.
+  for (const x of [-0.765, -0.565, 0.565, 0.765, -0.1, 0.1]) deckKnob(MIP, M, controls, { x, y: -0.105, r: 0.008, depth: 0.01 });
+  for (const x of [-0.95, 0.95]) {
+    slab(MIP.s, x - 0.07, x + 0.07, -0.05, 0.08, 0, 0.004, M.plate);
+    for (let i = 0; i < 6; i++) slab(MIP.s, x - 0.055, x + 0.055, -0.035 + i * 0.019, -0.03 + i * 0.019, 0.004, 0.006, M.bezel);
+  }
+
+  // ---- Lower centre panel: MFD 1 | SD | MFD 2, gear lever, autobrake.
+  const LCP = deckFrame(S, cockpit, c, -0.58, -0.71, -0.55);
+  slab(LCP.s, -0.4, 0.4, -0.125, 0.122, -0.06, 0, M.panel);
+  instruments.push(displayUnit(LCP, M, { ...du, x: -0.2, y: -0.004, drawer: drawMfd, name: 'Captain MFD', every: 6, phase: 4, action: 'fms' }));
+  instruments.push(displayUnit(LCP, M, { ...du, x: 0, y: -0.004, drawer: drawSd, name: 'System display', every: 5, phase: 3, action: 'systems' }));
+  instruments.push(displayUnit(LCP, M, { ...du, x: 0.2, y: -0.004, drawer: drawMfd, name: 'First officer MFD', every: 6, phase: 1, action: 'fms' }));
+  // Landing gear lever with wheel knob and three gear lights.
+  slab(LCP.s, 0.315, 0.385, -0.11, 0.07, 0, 0.003, M.plate);
+  slab(LCP.s, 0.343, 0.357, -0.085, 0.045, 0.003, 0.004, M.bezel);
+  const gearLights = new THREE.MeshBasicMaterial({ map: legendTexture('▼ ▼ ▼', 2.4), transparent: true, depthWrite: false, toneMapped: false, color: LIT.dim.clone() });
+  flatPlane(LCP.d, 0.06, 0.022, 0.35, 0.098, 0.004, gearLights);
+  slab(LCP.s, 0.315, 0.385, 0.084, 0.112, 0, 0.003, M.bezel);
+  const gearPivot = new THREE.Group();
+  gearPivot.position.set(0.35, -0.02, 0.004);
+  LCP.d.add(gearPivot);
+  const gearMat = satin(0xdfe3e2, 0.4, 0.1);
+  const gearArm = box(gearPivot, 0.008, 0.008, 0.05, 0, 0, 0.025, M.metal);
+  const gearKnob = cylinder(gearPivot, 0.017, 0.017, 0.012, 0, 0, 0.055, gearMat, 22);
+  gearKnob.rotation.x = Math.PI / 2;
+  const gearHit = box(gearPivot, 0.05, 0.05, 0.07, 0, 0, 0.035, M.pick);
+  tagAction('gear', 'LDG GEAR lever', gearArm, gearKnob, gearHit);
+  controls.push({
+    action: 'gear',
+    mat: gearMat,
+    cap: gearKnob,
+    indicator: (s) => (s.gearTarget ?? s.gear) > 0.5,
+    set: (down, highlight, pulse, s) => {
+      gearPivot.rotation.x = down ? 0.55 : -0.55;
+      gearPivot.position.y = down ? -0.06 : 0.02;
+      const g = s.gear ?? 1;
+      gearLights.color.copy(g > 0.99 ? LIT.green : g > 0.01 ? LIT.red : LIT.dim);
+      glowCap(gearMat, highlight, pulse);
+    },
+  });
+  legendPlane(LCP.s, 'LDG GEAR', 0.35, -0.118, 0.004, 0.06, 0.011, new THREE.Color(0.9, 0.92, 0.92));
+  legendPlane(LCP.s, 'UP', 0.375, 0.05, 0.004, 0.016, 0.009, new THREE.Color(0.9, 0.92, 0.92));
+  legendPlane(LCP.s, 'DN', 0.375, -0.09, 0.004, 0.016, 0.009, new THREE.Color(0.9, 0.92, 0.92));
+  slab(LCP.s, -0.385, -0.315, -0.11, 0.07, 0, 0.003, M.plate);
+  legendPlane(LCP.s, 'AUTO BRK', -0.35, 0.05, 0.004, 0.06, 0.011, new THREE.Color(0.9, 0.92, 0.92));
+  legendPlane(LCP.s, 'DISARM   MAX', -0.35, -0.04, 0.004, 0.064, 0.009, new THREE.Color(0.75, 0.8, 0.82));
+  deckKnob(LCP, M, controls, {
+    action: 'autobrake',
+    name: 'AUTO BRK selector',
+    x: -0.35,
+    y: 0.0,
+    r: 0.016,
+    depth: 0.02,
+    angles: [0.7, -0.7],
+  });
+
+  // ---- Lower front: knee panels, kick plates, rudder pedals.
+  for (const [x0, x1] of [
+    [L, c - 0.4],
+    [c + 0.4, R],
   ]) {
-    const x = (i - 1.5) * 0.455;
-    const instrument = screen(cockpit, x, -0.42, -1.26, sw, sh, drawer, name);
-    if (i === 3) instrument.mesh.userData.action = 'fms';
-    instruments.push(instrument);
+    slab(S, x0, x1, DECK_FLOOR, -0.47, -0.8, -0.74, M.panel);
+    slab(S, x0, x1, DECK_FLOOR, -1.05, -0.74, -0.7, M.console);
   }
-  label(cockpit, 'CAPT', -0.686, -0.594, -1.25, 0.21, 0.026);
-  label(cockpit, 'NAVIGATION', -0.228, -0.594, -1.25, 0.31, 0.026);
-  label(cockpit, 'ECAM', 0.228, -0.594, -1.25, 0.22, 0.026);
-  label(cockpit, 'FMS / MFD', 0.686, -0.594, -1.25, 0.27, 0.026);
-  row(
-    cockpit,
-    [
-      ['start1', 'ENG 1', (s) => s.engines?.[0] > 0.15],
-      ['start2', 'ENG 2', (s) => s.engines?.[1] > 0.15],
-      ['start3', 'ENG 3', (s) => s.engines?.[2] > 0.15],
-      ['start4', 'ENG 4', (s) => s.engines?.[3] > 0.15],
-      ['fuel', 'FUEL', (s) => s.fuelOn],
-      ['start', 'START', (s) => s.engines?.some((v) => v > 0.15)],
-    ],
-    -0.649,
-    z,
-    -1.09,
-    1.09,
-    0.052,
-    controls,
+  const pedals = [];
+  for (const px of [0, 2 * c])
+    for (const side of [-1, 1]) {
+      const g = new THREE.Group();
+      g.position.set(px + side * 0.12, -1.07, -0.64);
+      cockpit.add(g);
+      box(g, 0.02, 0.16, 0.02, 0, 0.05, -0.03, M.metal);
+      box(g, 0.09, 0.17, 0.018, 0, 0.0, 0, M.rubber).rotation.x = -0.45;
+      pedals.push({ g, side });
+    }
+
+  // ---- Centre pedestal: wide forward section (thrust quadrant, KCCUs), narrower aft section.
+  slab(S, c - 0.4, c + 0.4, DECK_FLOOR, -0.69, -0.68, -0.15, M.console);
+  slab(S, c - 0.25, c + 0.25, DECK_FLOOR, -0.69, -0.15, 0.75, M.console);
+  const PD = deckFrame(S, cockpit, c, -0.6895, 0.035, -Math.PI / 2);
+  // Pedestal local frame: +x starboard, +y forward, +z up; y spans [-0.715, 0.715].
+  const leverTop = (r, length) => 0.44 - Math.sin(r) * length;
+  faceplate(
+    PD,
+    0.8,
+    0.53,
+    1024,
+    678,
+    (ctx) => {
+      const X = (x) => (x / 0.8 + 0.5) * 1024,
+        Y = (y) => (0.5 - (y - 0.45) / 0.53) * 678;
+      ctx.fillStyle = '#23282d';
+      ctx.fillRect(0, 0, 1024, 678);
+      panelModule(ctx, X(-0.215), Y(0.67), X(0.215) - X(-0.215), Y(0.235) - Y(0.67), 'THRUST LEVERS', 1.2);
+      for (const x of [-0.075, -0.025, 0.025, 0.075, -0.17, 0.17])
+        rounded(ctx, X(x) - 9, Y(0.6), 18, Y(0.29) - Y(0.6), 8, '#090a0b', '#3a4148', 2);
+      for (const [th, value] of [
+        [1, 'TOGA'],
+        [0.88, 'FLX MCT'],
+        [0.7, 'CL'],
+        [0, 'IDLE'],
+      ]) {
+        const y = Y(leverTop(0.25 - th * 0.7, 0.16));
+        path(
+          ctx,
+          [
+            [X(-0.1), y],
+            [X(0.1), y],
+          ],
+          '#e9eef0',
+          2,
+        );
+        engrave(ctx, value, X(-0.104), y, 13, 'right');
+      }
+      engrave(ctx, 'REV', X(-0.104), Y(0.33), 13, 'right', '#ffad1f');
+      engrave(ctx, 'SPEED BRK', X(-0.17), Y(0.62), 13);
+      engrave(ctx, 'RET', X(-0.186), Y(leverTop(-0.3, 0.13)), 13, 'right');
+      engrave(ctx, '1/2', X(-0.186), Y(leverTop(0, 0.13)), 13, 'right');
+      engrave(ctx, 'FULL', X(-0.186), Y(leverTop(0.3, 0.13)), 13, 'right');
+      engrave(ctx, 'FLAPS', X(0.17), Y(0.65), 13);
+      FLAP_NAMES.forEach((value, i) => engrave(ctx, value, X(0.186), Y(leverTop(-0.3 + i * 0.12, 0.13)), 13, 'left'));
+      for (const side of [-1, 1]) rounded(ctx, X(side * 0.315) - 112, Y(0.6), 224, Y(0.25) - Y(0.6), 10, '#1a1d20', '#3a4148', 3);
+    },
+    0.0008,
+    0,
+    0.45,
   );
-  row(
-    cockpit,
-    [
-      ['flapsUp', 'FLAP −'],
-      ['flapsDown', 'FLAP +'],
-      ['gear', 'GEAR', (s) => s.gear > 0.5],
-      ['brake', 'PARK BRK'],
-      ['spoiler', 'SPOILER'],
-      ['reverse', 'REVERSE'],
-      ['trimDown', 'TRIM −'],
-      ['trimUp', 'TRIM +'],
-    ],
-    -0.722,
-    z,
-    -1.09,
-    1.09,
-    0.052,
-    controls,
+  faceplate(
+    PD,
+    0.5,
+    0.9,
+    640,
+    1152,
+    (ctx) => {
+      const X = (x) => (x / 0.5 + 0.5) * 640,
+        Y = (y) => (0.5 - (y + 0.265) / 0.9) * 1152;
+      ctx.fillStyle = '#23282d';
+      ctx.fillRect(0, 0, 640, 1152);
+      panelModule(ctx, X(-0.13), Y(0.18), X(0.13) - X(-0.13), Y(-0.085) - Y(0.18), 'ENG', 1.1);
+      for (let i = 0; i < 4; i++) {
+        const x = -0.075 + i * 0.05;
+        engrave(ctx, String(i + 1), X(x), Y(0.168) + 4, 13);
+        engrave(ctx, 'ON', X(x + 0.019), Y(0.11), 10, 'center', '#aeb8bd');
+        engrave(ctx, 'OFF', X(x + 0.019), Y(0.075), 10, 'center', '#aeb8bd');
+      }
+      engrave(ctx, 'MASTER', X(0), Y(0.043), 12);
+      engrave(ctx, 'CRANK', X(-0.07), Y(-0.03), 12);
+      engrave(ctx, 'NORM', X(0), Y(0.0), 12);
+      engrave(ctx, 'IGN START', X(0.075), Y(-0.03), 12);
+      engrave(ctx, 'MODE', X(0), Y(-0.07), 12);
+      panelModule(ctx, X(-0.24), Y(0.18), X(-0.145) - X(-0.24), Y(0.0) - Y(0.18), 'TRIM', 0.85);
+      engrave(ctx, 'NOSE DN', X(-0.1925), Y(0.143), 11);
+      engrave(ctx, 'NOSE UP', X(-0.1925), Y(0.028), 11);
+      panelModule(ctx, X(0.145), Y(0.18), X(0.24) - X(0.145), Y(0.0) - Y(0.18), 'PARK BRK', 0.85);
+      engrave(ctx, 'OFF', X(0.192), Y(0.135), 11);
+      engrave(ctx, 'ON', X(0.225), Y(0.03), 11);
+      panelModule(ctx, X(-0.24), Y(-0.095), X(0.24) - X(-0.24), Y(-0.225) - Y(-0.095), 'ECP', 1);
+      ['ENG', 'BLEED', 'PRESS', 'EL/AC', 'EL/DC', 'FUEL', 'HYD', 'WHEEL', 'F/CTL', 'DOOR'].forEach((key, i) => {
+        const x = X(-0.19 + (i % 5) * 0.095),
+          y = Y(-0.14 - Math.floor(i / 5) * 0.045);
+        rounded(ctx, x - 26, y - 13, 52, 26, 4, '#3a4047', '#121416', 2);
+        text(ctx, key, x, y, 12, '#e8ecee', 'center', 'bold');
+      });
+      for (const side of [-1, 1]) {
+        const x0 = X(side < 0 ? -0.24 : 0.005),
+          x1 = X(side < 0 ? -0.005 : 0.24),
+          w = x1 - x0;
+        panelModule(ctx, x0, Y(-0.24), w, Y(-0.405) - Y(-0.24), side < 0 ? 'RMP 1' : 'RMP 2', 0.9);
+        for (const [j, freq] of (side < 0 ? ['118.700', '121.900'] : ['121.500', '123.450']).entries()) {
+          const wx = x0 + 10 + j * (w / 2 - 4);
+          rounded(ctx, wx, Y(-0.272), w / 2 - 16, 34, 4, '#0a0c0b', '#111', 1);
+          text(ctx, freq, wx + w / 2 - 22, Y(-0.272) + 17, 24, '#ffcf8a', 'right', 'bold');
+        }
+        ['VHF1', 'VHF2', 'VHF3', 'HF', 'NAV'].forEach((key, i) => {
+          const x = x0 + 26 + i * ((w - 52) / 4);
+          rounded(ctx, x - 22, Y(-0.33) - 13, 44, 26, 4, '#3a4047', '#121416', 2);
+          text(ctx, key, x, Y(-0.33), 11, '#e8ecee', 'center', 'bold');
+        });
+        panelModule(ctx, x0, Y(-0.42), w, Y(-0.565) - Y(-0.42), side < 0 ? 'ACP 1' : 'ACP 2', 0.9);
+      }
+      panelModule(ctx, X(-0.24), Y(-0.58), X(0.24) - X(-0.24), Y(-0.705) - Y(-0.58), 'SURV', 1);
+      rounded(ctx, X(-0.07), Y(-0.615), X(0.07) - X(-0.07), 40, 4, '#0a0c0b', '#111', 1);
+      text(ctx, '2000', X(0.06), Y(-0.615) + 20, 30, '#ffcf8a', 'right', 'bold');
+    },
+    0.0008,
+    0,
+    -0.265,
   );
-  // Four throttle levers and spoiler/flap slots at the lower center pedestal.
-  const handles = [];
-  box(cockpit, 0.6, 0.13, 0.51, 0, -0.85, -1.05, trim).rotation.x = -0.19;
+  for (const side of [-1, 1]) {
+    const x0 = side < 0 ? -0.24 : 0.005;
+    deckKnob(PD, M, controls, { x: x0 + 0.19, y: -0.375, r: 0.013, depth: 0.014 });
+    for (let i = 0; i < 6; i++) deckKnob(PD, M, controls, { x: x0 + 0.025 + i * 0.037, y: -0.5, r: 0.0065, depth: 0.01 });
+  }
+  deckKnob(PD, M, controls, { x: 0.16, y: -0.655, r: 0.012, depth: 0.012 });
+  // Thrust levers with reverser latches.
+  const thrustPivots = [];
   for (let i = 0; i < 4; i++) {
-    const x = (i - 1.5) * 0.12;
-    box(cockpit, 0.031, 0.13, 0.026, x, -0.81, -1.232, basic(0x0b1217));
+    const x = -0.075 + i * 0.05;
     const pivot = new THREE.Group();
-    pivot.position.set(x, -0.89, -1.14);
-    cockpit.add(pivot);
-    rod(pivot, v3(0, 0, 0), v3(0, 0.11, 0), 0.014, frame);
-    box(pivot, 0.075, 0.033, 0.051, 0, 0.11, 0, gray);
-    handles.push(pivot);
+    pivot.position.set(x, 0.44, -0.07);
+    PD.d.add(pivot);
+    rod(pivot, v3(0, 0, 0), v3(0, 0, 0.16), 0.0075, M.metal);
+    const grip = box(pivot, 0.042, 0.03, 0.05, 0, -0.004, 0.17, M.knob);
+    grip.name = 'Thrust lever ' + (i + 1);
+    const latchMat = satin(0xd9dcdc, 0.35, 0.3);
+    const latch = box(pivot, 0.03, 0.012, 0.022, 0, 0.024, 0.15, latchMat);
+    latch.rotation.x = 0.5;
+    tagAction('reverse', 'REV latch ' + (i + 1), latch);
+    controls.push({
+      action: 'reverse',
+      mat: latchMat,
+      cap: latch,
+      set: (on, highlight, pulse) => {
+        latch.rotation.x = on ? 1.2 : 0.5;
+        glowCap(latchMat, highlight, pulse);
+      },
+    });
+    thrustPivots.push(pivot);
   }
-  const stick = new THREE.Group();
-  stick.position.set(-1.14, -0.59, -1.02);
-  cockpit.add(stick);
-  sphere(stick, 0.075, 0.043, 0.075, 0, 0, 0, trim, 16);
-  rod(stick, v3(0, 0, 0), v3(0.025, 0.1, -0.018), 0.024, gray);
-  sphere(stick, 0.033, 0.052, 0.037, 0.025, 0.102, -0.018, trim, 12);
-  sphere(stick, 0.012, 0.008, 0.012, 0.025, 0.151, -0.019, satin(0xc65048), 10);
-  return { cockpit, controls, instruments, handles, stick };
+  const padControl = (action, name, label, x, y, w, h) => {
+    const mat = satin(0x3a4047, 0.5, 0.1);
+    const pad = box(PD.d, w, h, 0.008, x, y, 0.004, mat);
+    const tag = legendPlane(PD.d, label, x, y, 0.009, w * 0.86, h * 0.7, new THREE.Color(0.92, 0.94, 0.94));
+    const ring = halo(PD.d, w + 0.012, h + 0.012, x, y, 0.0012);
+    tagAction(action, name, pad, tag);
+    controls.push({
+      action,
+      mat,
+      cap: pad,
+      indicator: () => false,
+      set: (on, highlight, pulse) => {
+        glowCap(mat, highlight, pulse);
+        ring.visible = highlight;
+        ring.material.opacity = 0.25 + 0.55 * pulse;
+      },
+    });
+  };
+  // TOGA / IDLE detent tabs act as power shortcuts.
+  padControl('full', 'TOGA detent', 'TOGA', 0.124, leverTop(-0.45, 0.16), 0.032, 0.018);
+  padControl('idle', 'IDLE detent', 'IDLE', 0.124, leverTop(0.25, 0.16), 0.032, 0.018);
+  // Speedbrake (left) and flap (right) levers.
+  const lever = (x, action, name, handle) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, 0.44, -0.06);
+    PD.d.add(pivot);
+    const mat = satin(handle, 0.45, 0.15);
+    rod(pivot, v3(0, 0, 0), v3(0, 0, 0.13), 0.0065, M.metal);
+    const grip = box(pivot, 0.04, 0.026, 0.02, 0, 0, 0.14, mat);
+    const hit = box(pivot, 0.05, 0.05, 0.06, 0, 0, 0.13, M.pick);
+    if (action) tagAction(action, name, grip, hit);
+    else grip.name = name;
+    return { pivot, mat, grip };
+  };
+  const speedbrake = lever(-0.17, 'spoiler', 'SPEED BRAKE lever', 0x5a6168);
+  controls.push({
+    action: 'spoiler',
+    mat: speedbrake.mat,
+    cap: speedbrake.grip,
+    set: (on, highlight, pulse) => {
+      speedbrake.pivot.rotation.x = on ? 0.3 : -0.3;
+      glowCap(speedbrake.mat, highlight, pulse);
+    },
+  });
+  const flap = lever(0.17, null, 'FLAPS lever', 0xe4e6e3);
+  animators.push((s) => {
+    const list = [0, 8, 15, 20, 30, 40],
+      target = s.flapTarget ?? s.flaps ?? 0;
+    let idx = 0;
+    for (let i = 0; i < list.length; i++) if (Math.abs(list[i] - target) < Math.abs(list[idx] - target)) idx = i;
+    flap.pivot.rotation.x = -0.3 + idx * 0.12;
+  });
+  // Push the pad ahead of the flap lever to retract, the pad behind it to extend.
+  padControl('flapsUp', 'FLAPS up one step', 'UP ▲', 0.17, 0.628, 0.036, 0.022);
+  padControl('flapsDown', 'FLAPS down one step', 'DN ▼', 0.17, 0.262, 0.036, 0.022);
+  // KCCUs: keyboard and cursor control units, both open the flight computer.
+  const kccuTex = canvas(256, 448);
+  paintKccu(kccuTex.ctx);
+  kccuTex.texture.anisotropy = 8;
+  const kccuMat = new THREE.MeshStandardMaterial({ map: kccuTex.texture, roughness: 0.6, metalness: 0.05 });
+  for (const side of [-1, 1]) {
+    const x = side * 0.315;
+    const base = box(PD.d, 0.16, 0.3, 0.02, x, 0.44, 0.01, M.console);
+    const top = flatPlane(PD.d, 0.155, 0.29, x, 0.44, 0.0205, kccuMat);
+    const ball = sphere(PD.d, 0.018, 0.018, 0.012, x, 0.352, 0.022, satin(0x6b7884, 0.2, 0.3), 16);
+    const kMat = satin(0x25292d, 0.6, 0.05);
+    const rest = box(PD.d, 0.15, 0.04, 0.03, x, 0.27, 0.015, kMat);
+    tagAction('fms', side < 0 ? 'Captain KCCU' : 'First officer KCCU', base, top, ball, rest);
+    controls.push({ action: 'fms', mat: kMat, cap: rest, indicator: () => false, set: (on, highlight, pulse) => glowCap(kMat, highlight, pulse) });
+  }
+  // ENG MASTER switches 1-4 with FIRE / FAULT lights.
+  for (let i = 0; i < 4; i++) {
+    const x = -0.075 + i * 0.05,
+      action = 'start' + (i + 1);
+    slab(PD.s, x - 0.014, x + 0.014, 0.06, 0.125, 0, 0.006, M.bezel);
+    const pivot = new THREE.Group();
+    pivot.position.set(x, 0.0925, 0.006);
+    PD.d.add(pivot);
+    const mat = satin(0xe0e3e2, 0.35, 0.2);
+    rod(pivot, v3(0, 0, 0), v3(0, 0, 0.032), 0.004, M.metal);
+    const head = box(pivot, 0.022, 0.012, 0.016, 0, 0, 0.038, mat);
+    const hit = box(PD.d, 0.036, 0.07, 0.05, x, 0.0925, 0.025, M.pick);
+    const lamp = new THREE.MeshBasicMaterial({ map: legendTexture('FIRE\nFAULT', 1.2, 'bold', true), toneMapped: false, color: LIT.dim.clone() });
+    flatPlane(PD.d, 0.024, 0.02, x, 0.142, 0.0012, lamp);
+    tagAction(action, 'ENG ' + (i + 1) + ' MASTER', head, hit);
+    controls.push({
+      action,
+      mat,
+      cap: head,
+      indicator: (s) => s.engines?.[i] > 0.15,
+      set: (on, highlight, pulse, s) => {
+        const set = Boolean(s.engineRunning?.[i] || s.engineStarting?.[i]);
+        pivot.rotation.x = set ? -0.5 : 0.5;
+        const fire = s.failures?.['engineFire' + (i + 1)],
+          fault = s.failures?.['engine' + (i + 1)];
+        lamp.color.copy(fire ? LIT.red : fault ? LIT.amber : LIT.dim);
+        glowCap(mat, highlight, pulse);
+      },
+    });
+  }
+  deckKnob(PD, M, controls, {
+    action: 'start',
+    name: 'ENG START selector',
+    x: 0,
+    y: -0.035,
+    r: 0.019,
+    depth: 0.022,
+    indicator: (s) => s.engineStarting?.some(Boolean),
+    angles: [0, -0.75],
+  });
+  // Pitch trim rocker (front half nose down, rear half nose up).
+  for (const [action, y, tilt, name] of [
+    ['trimDown', 0.1, 0.22, 'PITCH TRIM nose down'],
+    ['trimUp', 0.07, -0.22, 'PITCH TRIM nose up'],
+  ]) {
+    const mat = satin(0x3a4047, 0.45, 0.1);
+    const half = box(PD.d, 0.036, 0.03, 0.012, -0.1925, y, 0.008, mat);
+    half.rotation.x = tilt;
+    const ring = halo(PD.d, 0.048, 0.04, -0.1925, y, 0.0012);
+    tagAction(action, name, half);
+    controls.push({
+      action,
+      mat,
+      cap: half,
+      indicator: () => false,
+      set: (on, highlight, pulse) => {
+        glowCap(mat, highlight, pulse);
+        ring.visible = highlight;
+        ring.material.opacity = 0.25 + 0.55 * pulse;
+      },
+    });
+  }
+  // Parking brake handle (turns clockwise to ON).
+  const parkPivot = new THREE.Group();
+  parkPivot.position.set(0.1925, 0.08, 0.004);
+  PD.d.add(parkPivot);
+  const parkMat = satin(0x1d2023, 0.45, 0.2);
+  const parkBase = cylinder(parkPivot, 0.02, 0.022, 0.016, 0, 0, 0.008, M.bezel, 20);
+  parkBase.rotation.x = Math.PI / 2;
+  const parkHandle = box(parkPivot, 0.018, 0.064, 0.024, 0, 0, 0.026, parkMat);
+  const parkHit = box(parkPivot, 0.06, 0.07, 0.05, 0, 0, 0.02, M.pick);
+  tagAction('brake', 'PARK BRK handle', parkHandle, parkBase, parkHit);
+  controls.push({
+    action: 'brake',
+    mat: parkMat,
+    cap: parkHandle,
+    set: (on, highlight, pulse) => {
+      parkPivot.rotation.z = on ? -Math.PI / 2 : 0;
+      glowCap(parkMat, highlight, pulse);
+    },
+  });
+
+  // ---- Side consoles: sidesticks, tillers, OITs.
+  const sticks = [];
+  for (const side of [-1, 1]) {
+    const pilotX = side < 0 ? 0 : 2 * c,
+      wallX = side < 0 ? L : R,
+      inner = pilotX + side * 0.3;
+    slab(S, Math.min(wallX, inner), Math.max(wallX, inner), DECK_FLOOR, -0.43, -0.74, 0.55, M.console);
+    slab(S, Math.min(wallX, inner), Math.max(wallX, inner), -0.43, -0.425, -0.74, 0.55, M.plate);
+    const sx = pilotX + side * 0.42;
+    // Armrest and sidestick.
+    slab(S, sx - 0.05, sx + 0.05, -0.425, -0.39, -0.12, 0.25, M.seatPad);
+    const stick = new THREE.Group();
+    stick.position.set(sx, -0.42, -0.25);
+    cockpit.add(stick);
+    sphere(S, 0.045, 0.012, 0.05, sx, -0.423, -0.25, M.bezel, 18);
+    sphere(stick, 0.03, 0.025, 0.032, 0, 0.012, 0, M.rubber, 14);
+    const shaft = rod(stick, v3(0, 0, 0), v3(0, 0.07, -0.004), 0.011, M.knob);
+    const grip = sphere(stick, 0.021, 0.055, 0.026, 0, 0.11, -0.008, M.knob, 16);
+    grip.rotation.x = -0.18;
+    sphere(stick, 0.0065, 0.0045, 0.0065, side * -0.012, 0.155, -0.01, satin(0xc23a32, 0.4, 0.1), 10);
+    sphere(stick, 0.006, 0.01, 0.006, 0, 0.12, -0.034, M.bezel, 8);
+    shaft.name = grip.name = side < 0 ? 'Captain sidestick' : 'First officer sidestick';
+    sticks.push(stick);
+    // Nosewheel steering tiller.
+    const tiller = cylinder(S, 0.035, 0.035, 0.012, sx + side * 0.02, -0.418, -0.52, M.knob, 20);
+    tiller.rotation.z = side * 0.25;
+    box(S, 0.01, 0.03, 0.01, sx + side * 0.02, -0.395, -0.495, M.knob);
+    // Outboard wall: dark lower lining, oxygen mask stowage, document pocket, reading light.
+    const wx = wallX - side * 0.004;
+    slab(S, Math.min(wx, wx - side * 0.006), Math.max(wx, wx - side * 0.006), -0.425, -0.16, -0.74, 0.5, M.plate);
+    slab(S, Math.min(wallX, wallX - side * 0.1), Math.max(wallX, wallX - side * 0.1), -0.425, -0.31, 0.12, 0.34, M.console);
+    slab(S, Math.min(wallX, wallX - side * 0.102), Math.max(wallX, wallX - side * 0.102), -0.36, -0.33, 0.14, 0.2, M.chrome);
+    legendPlane(cockpit, 'OXY', wallX - side * 0.1025, -0.375, 0.23, 0.05, 0.016, new THREE.Color(0.9, 0.92, 0.92)).rotation.y = side * -Math.PI / 2;
+    slab(S, Math.min(wallX, wallX - side * 0.03), Math.max(wallX, wallX - side * 0.03), -0.3, -0.18, -0.05, 0.1, M.frame);
+    const lamp = cylinder(S, 0.018, 0.022, 0.03, wallX - side * 0.04, 0.22, 0.12, M.metal, 16);
+    lamp.rotation.z = side * 0.9;
+    // OIT on the outboard console, angled towards the pilot.
+    const OF = deckFrame(S, cockpit, wallX - side * 0.07, -0.335, -0.6, -0.3, -side * 1.0);
+    slab(OF.s, -0.098, 0.098, -0.075, 0.075, -0.03, 0, M.bezel);
+    instruments.push(displayUnit(OF, M, { x: 0, y: 0, w: 0.17, h: 0.1275, cw: 512, ch: 384, drawer: drawOit, name: side < 0 ? 'Captain OIT' : 'First officer OIT', every: 24, phase: side < 0 ? 5 : 17, action: 'map', bezel: 0.012 }));
+  }
+
+  // ---- Overhead panel.
+  const OH = deckFrame(S, cockpit, c, 0.445, -0.31, 1.33);
+  const ohW = 0.86,
+    ohH = 0.92;
+  slab(OH.s, -ohW / 2 - 0.02, ohW / 2 + 0.02, -ohH / 2 - 0.02, ohH / 2 + 0.02, -0.09, -0.002, M.panel);
+  const OX = (x) => (x / ohW + 0.5) * 1024,
+    OY = (y) => (0.5 - y / ohH) * 1096;
+  const ohLabels = [];
+  const label = (value, x, y, size = 14, color = '#e9eef0') => ohLabels.push([value, x, y, size, color]);
+  const modules = [
+    [-0.42, -0.15, 0.25, 0.445, 'ADIRS'],
+    [-0.42, -0.15, 0.07, 0.235, 'FLT CTL'],
+    [-0.42, -0.15, -0.21, 0.055, 'HYD'],
+    [-0.42, -0.15, -0.445, -0.225, 'ENG'],
+    [-0.135, 0.135, 0.25, 0.445, 'ELEC'],
+    [-0.135, 0.135, 0.07, 0.235, 'AIR'],
+    [-0.135, 0.135, -0.21, 0.055, 'FUEL'],
+    [-0.135, 0.135, -0.445, -0.225, 'APU'],
+    [0.15, 0.42, 0.25, 0.445, 'CABIN PRESS'],
+    [0.15, 0.42, 0.07, 0.235, 'AVIONICS'],
+    [0.15, 0.42, -0.21, 0.055, 'EXT LT'],
+    [0.15, 0.42, -0.445, -0.225, 'SIGNS'],
+  ];
+  const pb = (spec) => {
+    airbusPb(OH, M, controls, spec);
+    label(spec.title || spec.name, spec.x, spec.y + 0.025, 13);
+  };
+  const deco = (title, x, y) => {
+    decoPb(OH, M, x, y);
+    label(title, x, y + 0.025, 12, '#c8d0d4');
+  };
+  // ELEC
+  pb({ action: 'battery', name: 'BAT', x: -0.08, y: 0.31, lower: 'OFF', upper: 'FAULT', upperOn: (s) => s.failures?.electrical });
+  pb({ action: 'alternator', name: 'ENG GEN', x: 0.0, y: 0.31, lower: 'OFF', upper: 'FAULT', upperOn: (s) => s.failures?.electrical });
+  deco('EXT PWR', 0.08, 0.31);
+  deco('ESS BAT', -0.08, 0.37);
+  deco('APU GEN', 0.0, 0.37);
+  deco('BUS TIE', 0.08, 0.37);
+  // AIR
+  pb({ action: 'bleed', name: 'ENG BLEED', x: -0.08, y: 0.13, lower: 'OFF', upper: 'FAULT', upperOn: (s) => s.failures?.pressurisation });
+  deco('PACK 1', 0.0, 0.13);
+  deco('PACK 2', 0.08, 0.13);
+  // FUEL
+  for (let i = 0; i < 4; i++)
+    pb({ action: 'pump', name: 'FEED ' + (i + 1) + ' PUMP', title: 'FEED ' + (i + 1), x: -0.09 + i * 0.06, y: -0.02, lower: 'OFF', upper: 'FAULT', upperOn: (s) => s.failures?.fuel });
+  pb({ action: 'crossfeed', name: 'X FEED', x: -0.07, y: -0.09, lower: 'ON', upper: 'OPEN', upperColor: 'green', upperOn: (s) => s.crossfeed });
+  pb({ action: 'fuel', name: 'MAIN SUPPLY', x: 0.07, y: -0.09, lower: 'ON', indicator: (s) => s.fuelOn, upper: 'LO PR', upperOn: (s) => s.fuelOn && !s.pump });
+  pb({ action: 'transferLeft', name: 'XFR L', x: -0.07, y: -0.16, lower: 'ON' });
+  pb({ action: 'transferRight', name: 'XFR R', x: 0.07, y: -0.16, lower: 'ON' });
+  label('FUEL SUPPLY', 0.0, -0.09, 11, '#aeb8bd');
+  // APU
+  pb({ action: 'apu', name: 'APU MASTER SW', title: 'MASTER SW', x: -0.05, y: -0.32, lower: 'ON', upper: 'FAULT', upperOn: (s) => s.failures?.electrical && s.apu });
+  const apuStart = airbusPb(OH, M, controls, { name: 'APU START', x: 0.05, y: -0.32, lower: 'ON', upper: 'AVAIL', upperColor: 'green', upperOn: (s) => s.apuRpm > 0.85 });
+  label('START', 0.05, -0.295, 13);
+  animators.push((s) => apuStart.apply(Boolean(s.apu && s.apuRpm < 0.85), false, 0, s));
+  deco('APU BLEED', 0.0, -0.39);
+  // HYD
+  pb({ action: 'hyd', name: 'ENG PUMPS', x: -0.285, y: -0.03, lower: 'OFF', upper: 'FAULT', upperOn: (s) => s.failures?.hydraulic });
+  pb({ action: 'greenPump', name: 'GREEN ELEC PUMP', title: 'G ELEC', x: -0.35, y: -0.12, lower: 'ON', upper: 'FAULT', upperOn: (s) => s.failures?.green });
+  pb({ action: 'yellowPump', name: 'YELLOW ELEC PUMP', title: 'Y ELEC', x: -0.22, y: -0.12, lower: 'ON', upper: 'FAULT', upperOn: (s) => s.failures?.yellow });
+  // ENG
+  pb({ action: 'antiIce', name: 'ENG ANTI ICE', title: 'ANTI ICE', x: -0.35, y: -0.3, lower: 'ON', upper: 'FAULT', upperOn: (s) => s.failures?.icing });
+  deco('WING A.ICE', -0.22, -0.3);
+  for (let i = 0; i < 4; i++) deco('MAN ' + (i + 1), -0.375 + i * 0.06, -0.39);
+  // AVIONICS
+  pb({ action: 'avionics', name: 'AVIONICS', title: 'AVIONICS', x: 0.2, y: 0.13, lower: 'ON', upper: 'FAULT', upperOn: (s) => s.failures?.avionics });
+  deco('EXTRACT', 0.29, 0.13);
+  deco('FANS', 0.375, 0.13);
+  // EXT LT toggles
+  ['STROBE', 'BEACON', 'NAV', 'LAND'].forEach((title, i) => {
+    const x = 0.19 + i * 0.065;
+    toggleSwitch(OH, M, controls, { action: 'lights', name: title + ' lights', x, y: -0.07 });
+    label(title, x, -0.025, 12);
+  });
+  // ADIRS / FLT CTL / PRESS / SIGNS decorative content.
+  for (let i = 0; i < 3; i++) {
+    deckKnob(OH, M, controls, { x: -0.36 + i * 0.075, y: 0.32, r: 0.014, depth: 0.014 });
+    label('IR ' + (i + 1), -0.36 + i * 0.075, 0.352, 12);
+    label('OFF NAV ATT', -0.36 + i * 0.075, 0.287, 9, '#aeb8bd');
+  }
+  for (let i = 0; i < 3; i++) {
+    deco('PRIM ' + (i + 1), -0.37 + i * 0.055, 0.17);
+    deco('SEC ' + (i + 1), -0.37 + i * 0.055, 0.11);
+  }
+  deckKnob(OH, M, controls, { x: 0.22, y: 0.33, r: 0.016, depth: 0.016 });
+  label('LDG ELEV', 0.22, 0.365, 12);
+  deco('MODE SEL', 0.31, 0.33);
+  deco('DITCHING', 0.38, 0.33);
+  for (const [i, title] of ['SEAT BELTS', 'NO SMOKING', 'EMER EXIT LT'].entries()) {
+    const x = 0.2 + i * 0.09;
+    const nut = cylinder(OH.s, 0.008, 0.008, 0.005, x, -0.33, 0.0025, M.metal, 16);
+    nut.rotation.x = Math.PI / 2;
+    rod(OH.s, v3(x, -0.33, 0.005), v3(x, -0.318, 0.026), 0.0022, M.chrome);
+    label(title, x, -0.295, 11);
+  }
+  faceplate(OH, ohW, ohH, 1024, 1096, (ctx) => {
+    ctx.fillStyle = '#6a7884';
+    ctx.fillRect(0, 0, 1024, 1096);
+    for (const [x0, x1, y0, y1, title] of modules) panelModule(ctx, OX(x0), OY(y1), OX(x1) - OX(x0), OY(y0) - OY(y1), title, 1.05);
+    for (const [value, x, y, size, color] of ohLabels) engrave(ctx, value, OX(x), OY(y), size * 1.2, 'center', color);
+  });
+
+  mergeStatic(S, cockpit);
+  cockpit.traverse((o) => {
+    if (o.material === M.pick) o.visible = false;
+  });
+  function animate(s, dt, pulse, blink) {
+    const throttle = clamp(Number(s.throttle) || 0, 0, 1);
+    for (const pivot of thrustPivots) pivot.rotation.x = s.reverse ? 0.55 : 0.25 - throttle * 0.7;
+    const pitch = clamp(Number(s.elevator) || 0, -1, 1),
+      roll = clamp(Number(s.aileron) || 0, -1, 1);
+    for (const stick of sticks) stick.rotation.set(-pitch * 0.26, 0, roll * -0.28);
+    const rudder = clamp(Number(s.rudder) || 0, -1, 1);
+    for (const { g, side } of pedals) g.position.z = -0.64 + side * rudder * 0.035;
+    for (const a of animators) a(s, pulse, blink);
+  }
+  return { cockpit, controls, instruments, handles: [], animate };
 }
 
 function gaugeFace(t, s, key) {
@@ -1719,6 +3476,7 @@ export function createAircraft(type) {
   const model = jet ? makeJet() : makeCessna();
   const flightdeck = buildCockpit(jet);
   let displayTime = 1,
+    displayTick = 0,
     propAngle = 0,
     engineAngles = [0, 0, 0, 0],
     blinkTime = 0;
@@ -1761,13 +3519,19 @@ export function createAircraft(type) {
           : 2.1
         : 0;
     });
+    const pulse = 0.5 + 0.5 * Math.sin(blinkTime * Math.PI * 4);
     for (const c of flightdeck.controls) {
       const value = c.indicator ? c.indicator(s) : s[c.action];
       const on = Boolean(value);
-      const highlight = c.action === s.guideAction;
+      const highlight = Boolean(c.action) && c.action === s.guideAction;
+      if (c.set) {
+        c.set(on, highlight, pulse, s);
+        continue;
+      }
       c.mat.emissive?.setHex(highlight ? 0xff631e : on ? 0x22794d : 0x000000);
       if (c.mat.emissiveIntensity !== undefined) c.mat.emissiveIntensity = highlight ? 0.8 : on ? 0.6 : 0;
     }
+    flightdeck.animate?.(s, elapsed, pulse, blinkTime);
     for (const pivot of flightdeck.handles) pivot.rotation.x = -(Number(s.throttle) || 0) * 0.82 + 0.25;
     if (flightdeck.throttleKnob)
       flightdeck.throttleKnob.position.z = -1.22 + (1 - (Number(s.throttle) || 0)) * 0.075;
@@ -1777,10 +3541,13 @@ export function createAircraft(type) {
       flightdeck.yoke.rotation.z = -(Number(s.aileron) || 0) * 0.65;
       flightdeck.yoke.position.z = -1.08 + (Number(s.elevator) || 0) * 0.055;
     }
+    // Displays redraw on a ~30 Hz tick; each one every `every` ticks, staggered by `phase`.
     displayTime += elapsed;
-    if (displayTime >= 0.065) {
-      displayTime = 0;
-      for (const instrument of flightdeck.instruments) instrument.draw(s);
+    if (displayTime >= 1 / 30) {
+      displayTime = displayTick === 0 ? 0 : displayTime % (1 / 30);
+      for (const instrument of flightdeck.instruments)
+        if (displayTick === 0 || (displayTick + (instrument.phase || 0)) % (instrument.every || 2) === 0) instrument.draw(s);
+      displayTick++;
     }
   }
   function dispose() {
@@ -1802,6 +3569,7 @@ export function createAircraft(type) {
     geometries.forEach((g) => g.dispose());
     textures.forEach((t) => t.dispose());
     materials.forEach((m) => m.dispose());
+    if (jet) legendCache.clear();
   }
   update({ gear: 1 }, 0);
   return { exterior: model.exterior, cockpit: flightdeck.cockpit, update, dispose };
