@@ -15,6 +15,35 @@ vec3 air(vec3 d){
  return mix(c,horizon,min(.82,${haze}*550.));
 }
 `;
+// NOAA solar position (general solar position approximation). Returns the
+// unit vector to the sun in the local frame: +X east, +Y up, -Z north.
+// The time-of-day presets are UTC hours on a fixed equinox day.
+export const SUN_DAY = 265;
+export function sunDirection(lat, lon, utcHours, out, day = SUN_DAY) {
+  const d = day + Math.floor(utcHours / 24),
+    h = ((utcHours % 24) + 24) % 24,
+    g = ((2 * Math.PI) / 365) * (d - 1 + (h - 12) / 24);
+  const eqtime =
+    229.18 *
+    (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+  const decl =
+    0.006918 -
+    0.399912 * Math.cos(g) +
+    0.070257 * Math.sin(g) -
+    0.006758 * Math.cos(2 * g) +
+    0.000907 * Math.sin(2 * g) -
+    0.002697 * Math.cos(3 * g) +
+    0.00148 * Math.sin(3 * g);
+  const solarMinutes = h * 60 + eqtime + 4 * lon,
+    hourAngle = ((solarMinutes / 4 - 180) * Math.PI) / 180,
+    phi = (lat * Math.PI) / 180;
+  const sinEl = Math.sin(phi) * Math.sin(decl) + Math.cos(phi) * Math.cos(decl) * Math.cos(hourAngle),
+    el = Math.asin(Math.max(-1, Math.min(1, sinEl)));
+  // Azimuth from north, clockwise.
+  const az =
+    Math.atan2(Math.sin(hourAngle), Math.cos(hourAngle) * Math.sin(phi) - Math.tan(decl) * Math.cos(phi)) + Math.PI;
+  return out.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+}
 const vertexShader = `varying vec2 uv0;
 void main(){uv0=uv;gl_Position=vec4(position.xy,0.,1.);}`;
 const common = `

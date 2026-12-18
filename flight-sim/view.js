@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { Atmosphere } from './atmosphere.js';
+import { Atmosphere, sunDirection } from './atmosphere.js';
 import { createAircraft } from './aircraft.js';
 import { Heathrow } from './airport.js';
 import { World } from './world.js';
@@ -63,8 +63,8 @@ function lit(ambient = 1) {
   scene.sun = sun;
   scene.light = (f) => {
     sun.position.copy(f.sunDir).add(sun.target.position);
-    sky.intensity = (0.23 + f.sun * 1.62) * ambient;
-    sun.intensity = f.sun * 2.13;
+    sky.intensity = (0.23 + f.sun * 1.62) * ambient * (1 + f.sunDim * 0.45);
+    sun.intensity = f.sun * 2.13 * (1 - f.sunDim);
   };
   return scene;
 }
@@ -106,7 +106,7 @@ export class View {
     this.index = 0;
     this.hit = new T.Raycaster();
     this.pointer = new T.Vector2();
-    this.frame = { time: 0, drift: V(), sunDir: V(), quality: 2, weather: 'scattered' };
+    this.frame = { time: 0, drift: V(), sunDir: V(), quality: 2, weather: 'scattered', sunDim: 0 };
     this.planes = {};
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -198,10 +198,11 @@ export class View {
       wind: settings.wind,
       windSpeed: settings.windSpeed,
     });
-    const daytime = preview ? 10 : settings.hour + f.time / 3600 + (s.lon + 0.45) / 15;
-    const angle = ((daytime - 6) * Math.PI) / 12;
-    f.sunDir.set(Math.cos(angle), Math.sin(angle) * 0.79, 0.36).normalize();
+    if (!preview) sunDirection(s.lat, s.lon, settings.hour + f.time / 3600, f.sunDir);
     f.sun = clamp((f.sunDir.y + 0.09) * 2.7, 0.025, 1);
+    // Thick cloud diffuses the sun: less direct light, more sky fill.
+    const cover = { clear: 0, scattered: 0.41, overcast: 0.82, storm: 0.96, fog: 0.68 }[f.weather] ?? 0.4;
+    f.sunDim = preview ? 0 : 0.78 * clamp((cover - 0.45) / 0.5, 0, 1);
     if (preview) f.sunDir.set(-0.46, 0.68, 0.54).normalize();
     this.model.sun.target.position.set(0, preview ? 3400 : s.alt, 0);
     this.model.light(f);

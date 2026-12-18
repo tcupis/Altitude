@@ -57,9 +57,53 @@ function waveTexture(size = 256) {
   return tex;
 }
 
+// Tileable fractal value noise for close-range ground detail; each channel is
+// an independent pattern with a different grain.
+function detailTexture(size = 256) {
+  let seed = 4242;
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const data = new Uint8Array(size * size * 4);
+  const smooth = (t) => t * t * (3 - 2 * t);
+  for (let channel = 0; channel < 4; channel++) {
+    const field = new Float32Array(size * size);
+    let amplitude = 1,
+      total = 0;
+    for (let cells = [8, 4, 16, 32][channel]; cells <= size / 2; cells *= 2) {
+      const grid = Array.from({ length: cells * cells }, rnd);
+      const at = (x, y) => grid[((y + cells) % cells) * cells + ((x + cells) % cells)];
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const gx = (x / size) * cells,
+            gy = (y / size) * cells,
+            ix = Math.floor(gx),
+            iy = Math.floor(gy),
+            fx = smooth(gx - ix),
+            fy = smooth(gy - iy);
+          const top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * fx,
+            bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * fx;
+          field[y * size + x] += (top + (bottom - top) * fy) * amplitude;
+        }
+      }
+      total += amplitude;
+      amplitude *= 0.55;
+    }
+    for (let i = 0; i < field.length; i++) data[i * 4 + channel] = Math.round((field[i] / total) * 255);
+  }
+  const tex = new THREE.DataTexture(data, size, size);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 // Uniforms shared by every terrain tile; updated once per frame.
 export const terrainUniforms = {
   waveMap: { value: null },
+  detailMap: { value: null },
+  uNight: { value: 0 },
   uTime: { value: 0 },
   uDrift: { value: new THREE.Vector2() },
   uWind: { value: new THREE.Vector2(1, 0) },
@@ -78,6 +122,8 @@ const WRAP = 4096;
 export function updateTerrainUniforms(frame, settings = {}) {
   const u = terrainUniforms;
   u.waveMap.value ??= waveTexture();
+  u.detailMap.value ??= detailTexture();
+  u.uNight.value = 1 - Math.min(1, Math.max(0, (frame.sun - 0.06) / 0.3));
   u.uTime.value = frame.time % 3600;
   u.uDrift.value.set(frame.drift.x % WRAP, frame.drift.z % WRAP);
   u.uSun.value.copy(frame.sunDir);
@@ -91,12 +137,12 @@ export function updateTerrainUniforms(frame, settings = {}) {
   // Wind is the direction it blows from; waves travel downwind.
   const to = (((settings.wind ?? 90) + 180) * Math.PI) / 180;
   u.uWind.value.set(Math.sin(to), -Math.cos(to));
-  u.uSunPower.value = frame.sun * 2.13;
+  u.uSunPower.value = frame.sun * 2.13 * (1 - (frame.sunDim ?? 0));
 }
 
 const fragmentHead = `
-uniform sampler2D dataMap, waveMap;
-uniform float uTime, uLight, uHaze, uCover, uRough, uStorm, uSunPower;
+uniform sampler2D dataMap, waveMap, detailMap;
+uniform float uNight, uTime, uLight, uHaze, uCover, uRough, uStorm, uSunPower;
 uniform vec2 uDrift, uWind;
 uniform vec3 uSun;
 varying vec3 vSurfacePos;
@@ -104,7 +150,31 @@ ${airGLSL('uSun', 'uLight', 'uHaze')}
 vec2 waveSlope(vec2 p){return texture2D(waveMap,p).rg*2.-1.;}
 `;
 
+// Close-range breakup of the photo texture, stronger on vegetation.
+const groundDetail = `#include <map_fragment>
+{
+ vec4 surface0=texture2D(dataMap,vMapUv);
+ float near0=1.-smoothstep(120.,3200.,length(vViewPosition));
+ if(near0>0.){
+  vec2 q=vSurfacePos.xz+uDrift;
+  vec4 a=texture2D(detailMap,q/23.),b=texture2D(detailMap,q/151.);
+  float veg=smoothstep(.35,.95,surface0.b);
+  float n=mix(a.r*.55+b.g*.45,a.a*.4+a.r*.3+b.b*.3,veg)-.5;
+  diffuseColor.rgb*=1.+n*mix(.22,.5,veg)*near0*(1.-surface0.r);
+ }
+}`;
+
 const waterShading = `
+{
+ vec4 lights=texture2D(dataMap,vMapUv);
+ if(uNight>0.&&lights.g>.02){
+  // Street and building light: warm sodium and white LED, sparkling in places.
+  vec2 q=vSurfacePos.xz+uDrift;
+  float sparkle=smoothstep(.42,.8,texture2D(detailMap,q/17.).g)*smoothstep(.3,.7,texture2D(detailMap,q/97.).r);
+  vec3 tint=mix(vec3(1.,.48,.16),vec3(1.,.8,.55),smoothstep(.45,.75,texture2D(detailMap,q/400.).b));
+  outgoingLight+=tint*pow(lights.g,2.2)*(.06+1.5*sparkle)*uNight*.8*(1.-lights.r);
+ }
+}
 {
  vec4 surface=texture2D(dataMap,vMapUv);
  float wet=smoothstep(.08,.6,surface.r);
@@ -168,6 +238,7 @@ export function terrainMaterial(map, data) {
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + fragmentHead)
+      .replace('#include <map_fragment>', groundDetail)
       .replace('#include <opaque_fragment>', waterShading);
   };
   return material;
