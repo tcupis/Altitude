@@ -11,7 +11,8 @@ ENTRY = "flight_simulator.html"
 
 class Handler(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
-                      ".js": "text/javascript", ".pbf": "application/octet-stream"}
+                      ".js": "text/javascript", ".pbf": "application/octet-stream",
+                      ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".webp": "image/webp"}
 
     def translate_path(self, path):
         name = unquote(urlsplit(path).path).lstrip("/") or ENTRY
