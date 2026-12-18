@@ -1,0 +1,57 @@
+[
+  {
+    "name": "london",
+    "file": "heights-london.bin",
+    "width": 2704,
+    "rows": 1735,
+    "west": -0.2165096050997876,
+    "south": 51.456674782039364,
+    "east": 0.017618608974473243,
+    "north": 51.55027308989367,
+    "spacing": 6
+  },
+  {
+    "name": "heathrow",
+    "file": "heights-heathrow.bin",
+    "width": 2230,
+    "rows": 1648,
+    "west": -0.534785017180632,
+    "south": 51.406478937693436,
+    "east": -0.2129971307669221,
+    "north": 51.55467480152637,
+    "spacing": 10
+  },
+  {
+    "name": "city",
+    "file": "heights-city.bin",
+    "width": 1011,
+    "rows": 526,
+    "west": -0.10656831697184269,
+    "south": 51.50743197805731,
+    "east": -0.06279484668795703,
+    "north": 51.521617193975814,
+    "spacing": 3
+  },
+  {
+    "name": "london-bridge",
+    "file": "heights-london-bridge.bin",
+    "width": 674,
+    "rows": 351,
+    "west": -0.09974180139318761,
+    "south": 51.49856429531323,
+    "east": -0.07056680641225586,
+    "north": 51.508020938007924,
+    "spacing": 3
+  },
+  {
+    "name": "canary-wharf",
+    "file": "heights-canary-wharf.bin",
+    "width": 679,
+    "rows": 518,
+    "west": -0.03495313869804306,
+    "south": 51.49748066055717,
+    "east": -0.005570989866988978,
+    "north": 51.511445936296084,
+    "spacing": 3
+  }
+]

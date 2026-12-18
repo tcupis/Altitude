@@ -1,0 +1,181 @@
+﻿<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Altitude · Flight Simulator</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Cpath fill='%23ff632d' d='M1 50 32 5 57 50 33 33z'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="flight-sim/ui.css" />
+    <script type="importmap">
+      { "imports": { "three": "./flight-sim/vendor/three.module.min.js" } }
+    </script>
+  </head>
+  <body>
+    <canvas id="sky"></canvas>
+    <div id="menu">
+      <header>
+        <div class="brand">
+          <svg width="46" height="40" viewBox="0 0 55 44" fill="currentColor">
+            <path d="M0 41 27.5 2 55 41 27.5 26z" />
+            <path d="M15 42l12.5-10 13 10-13-4z" /></svg
+          >ALTITUDE
+        </div>
+        <span class="brandSub">Flight simulator</span>
+        <div class="grow"></div>
+        <button class="top" data-open="controls"><i data-icon="stick"></i>Controls</button>
+        <button class="top" data-open="settings"><i data-icon="settings"></i>Settings</button>
+        <button class="top" id="sound" aria-label="Toggle sound" title="Toggle sound">
+          <i data-icon="sound"></i>
+        </button>
+      </header>
+      <div id="chooser">
+        <div id="airText">
+          <div class="overline"><b></b> SELECT AIRCRAFT <span id="count">01 / 02</span></div>
+          <div class="airTitle">
+            <h1 id="planeTitle">Airbus A380</h1>
+            <div class="arrows">
+              <button id="prev" aria-label="Previous aircraft"><i data-icon="left"></i></button
+              ><button id="next" aria-label="Next aircraft"><i data-icon="right"></i></button>
+            </div>
+          </div>
+          <div class="details" id="specs"></div>
+        </div>
+      </div>
+      <aside id="setup" class="panel">
+        <div class="row">
+          <h2>Flight setup</h2>
+          <button
+            class="flat"
+            data-open="flight"
+            title="Advanced flight settings"
+            aria-label="Advanced flight settings"
+          >
+            <i data-icon="tune"></i>
+          </button>
+        </div>
+        <button id="location" data-open="airport">
+          <svg class="mapArt" viewBox="0 0 300 110" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <pattern id="grid" width="15" height="15" patternUnits="userSpaceOnUse">
+                <path d="M0 15V0H15" stroke="#abc3da" stroke-opacity=".14" fill="none" />
+              </pattern>
+            </defs>
+            <rect width="300" height="110" fill="url(#grid)" />
+            <g
+              transform="translate(177,29) rotate(-21 60 35)"
+              stroke="#a2c4dc"
+              fill="none"
+              stroke-linecap="round"
+            >
+              <path stroke-width="3.6" d="M-7 0H131M-2 64H129" />
+              <path
+                d="M-6 1V8H121V2M3 62V55H122V62M2 55V9M10 8V55M14 8V55M21 8V55M32 8V45L42 55M119 55V9M95 8V55M75 8V55M69 8V55M44 9V47H66M49 9V16H65V9M32 45H13M4 14H30M75 37H116M21 19H30V46H20M2 5H124M126 3V61"
+                opacity=".78"
+              />
+              <path
+                stroke-width="4"
+                d="M17 21V44M24 22V42M39 21V41M55 24V37H46M47 30H62M82 16V31M102 17V30M83 43H110"
+              />
+            </g>
+          </svg>
+          <div class="tag">DEPARTURE <i data-icon="upRight"></i></div>
+          <strong>LHR <span>EGLL</span></strong>
+          <div>London Heathrow</div>
+        </button>
+        <div class="field">
+          <label for="start">Start position</label>
+          <div class="select">
+            <i data-icon="takeoff"></i
+            ><select id="start">
+              <option value="runway">Runway 09R</option>
+              <option value="09L">Runway 09L</option>
+              <option value="27R">Runway 27R</option>
+              <option value="27L">Runway 27L</option>
+              <option value="gate">Gate · Cold and dark</option>
+              <option value="stand">Gate · Engines running</option>
+              <option value="air">Airborne · London</option>
+              <option value="final">Final approach · 27L</option></select
+            ><i data-icon="down"></i>
+          </div>
+        </div>
+        <div class="row fields">
+          <div class="field">
+            <label for="weather">Weather</label>
+            <div class="select">
+              <i data-icon="cloud"></i
+              ><select id="weather">
+                <option value="scattered">Scattered</option>
+                <option value="clear">Clear</option>
+                <option value="overcast">Overcast</option>
+                <option value="storm">Storm</option>
+                <option value="fog">Fog</option></select
+              ><i data-icon="down"></i>
+            </div>
+          </div>
+          <div class="field">
+            <label for="hour">Time of day</label>
+            <div class="select">
+              <i data-icon="sun"></i
+              ><select id="hour">
+                <option value="9">Morning</option>
+                <option value="12">Noon</option>
+                <option value="17">Afternoon</option>
+                <option value="18.5">Sunset</option>
+                <option value="23">Night</option>
+                <option value="5.75">Dawn</option></select
+              ><i data-icon="down"></i>
+            </div>
+          </div>
+        </div>
+        <label class="row guideLabel"
+          ><i data-icon="book"></i>Beginner guide
+          <div class="grow"></div>
+          <input id="guide" type="checkbox" checked
+        /></label>
+        <button id="launch" class="primary" disabled>Start flight<i data-icon="takeoff"></i></button>
+      </aside>
+      <footer>
+        <span><i data-icon="mouse"></i> Drag to rotate</span><span id="ready">Loading aircraft…</span>
+      </footer>
+    </div>
+    <div id="play" hidden>
+      <div id="bar" class="glass">
+        <button data-open="pause" title="Pause (Esc)" aria-label="Pause"><i data-icon="pause"></i></button
+        ><span id="identity"></span><span class="grow"></span>
+        <button id="camera"><i data-icon="camera"></i><span>Chase</span></button
+        ><button data-open="map"><i data-icon="map"></i>Map</button
+        ><button data-open="systems"><i data-icon="tune"></i>Systems</button
+        ><button data-open="fms"><i data-icon="route"></i>FMS</button
+        ><button id="coach"><i data-icon="book"></i>Guide</button
+        ><button data-open="controls" title="Controls"><i data-icon="stick"></i></button>
+      </div>
+      <div id="hints" class="glass"></div>
+      <div id="status"></div>
+      <div id="hud" class="glass"></div>
+      <div id="credits">
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener"
+          >© OpenStreetMap contributors</a
+        >
+        · <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ·
+        <a href="https://openmaptiles.org" target="_blank" rel="noopener">© OpenMapTiles</a> ·
+        <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen / AWS</a>
+      </div>
+    </div>
+    <dialog id="modal" class="panel">
+      <div class="row">
+        <h2 id="modalTitle"></h2>
+        <button id="close" class="flat" aria-label="Close"><i data-icon="close"></i></button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+    <div id="toast" role="status"></div>
+    <script>
+      if (location.protocol === 'file:')
+        document.getElementById('ready').textContent = 'Open via local HTTP · See flight-sim/README.md';
+    </script>
+    <script type="module" src="flight-sim/main.js"></script>
+  </body>
+</html>
