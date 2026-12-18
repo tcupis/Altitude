@@ -20,6 +20,12 @@ import { SEED_VECTOR, SEED_DEM } from './seed-index.js';
 
 const TERRARIUM = 'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/';
 const TILE_JSON = 'https://tiles.openfreemap.org/planet';
+// Sentinel-2 cloudless 2016 by EOX IT Services GmbH (CC BY 4.0). Real 10 m data
+// stops at zoom 13; deeper tiles crop and enlarge their zoom-13 parent.
+const IMAGERY = 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/';
+const IMAGERY_ZOOM = 13;
+const IMAGERY_CACHE_LIMIT = 48;
+const imageryCache = new Map();
 const DEM_CACHE_LIMIT = 72;
 const demCache = new Map();
 let vectorTemplate;
@@ -39,6 +45,34 @@ async function response(url) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Resolves to { bitmap, sx, sy, size } (a source rectangle) or null when unavailable.
+async function imagery(z, x, y) {
+  const iz = Math.min(z, IMAGERY_ZOOM),
+    shift = z - iz,
+    ix = x >> shift,
+    iy = y >> shift,
+    key = `${iz}/${ix}/${iy}`;
+  let entry = imageryCache.get(key);
+  if (!entry) {
+    entry = response(`${IMAGERY}${iz}/${iy}/${ix}.jpg`)
+      .then((r) => r.blob())
+      .then((blob) => createImageBitmap(blob));
+    entry.catch(() => imageryCache.delete(key));
+    imageryCache.set(key, entry);
+    if (imageryCache.size > IMAGERY_CACHE_LIMIT) {
+      const oldest = imageryCache.keys().next().value;
+      imageryCache.get(oldest).then((b) => b.close(), () => {});
+      imageryCache.delete(oldest);
+    }
+  } else {
+    imageryCache.delete(key);
+    imageryCache.set(key, entry);
+  }
+  const bitmap = await entry;
+  const size = bitmap.width >> shift;
+  return { bitmap, sx: (x - (ix << shift)) * size, sy: (y - (iy << shift)) * size, size };
 }
 
 async function template() {
@@ -180,7 +214,7 @@ function paintPolygons(ctx, features, size, color) {
   }
 }
 
-function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
+function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
   const size = z === 14 ? 768 : z >= 10 ? 512 : 256;
   const canvas = new OffscreenCanvas(size, size),
     ctx = canvas.getContext('2d');
@@ -234,6 +268,17 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
   }
   baseCtx.putImageData(pixels, 0, 0);
   ctx.drawImage(base, 0, 0, size, size);
+  if (photo) {
+    // Sentinel-2 composites are dark and saturated next to the sky and models.
+    ctx.filter = 'brightness(1.16) saturate(0.82) contrast(1.06)';
+    ctx.imageSmoothingQuality = 'high';
+    try {
+      ctx.drawImage(photo.bitmap, photo.sx, photo.sy, photo.size, photo.size, 0, 0, size, size);
+    } catch {
+      photo = null; // evicted from the cache meanwhile: keep the painted cover
+    }
+    ctx.filter = 'none';
+  }
   // The special airport's runways, taxiways and structures are supplied separately.
   const [nwX, nwY] = tileXY(AIRPORT.maxLat, AIRPORT.minLon, z);
   const [seX, seY] = tileXY(AIRPORT.minLat, AIRPORT.maxLon, z);
@@ -242,9 +287,11 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
   ctx.rect(0, 0, size, size);
   ctx.rect((nwX - x) * size, (nwY - y) * size, (seX - nwX) * size, (seY - nwY) * size);
   ctx.clip('evenodd');
-  paintPolygons(ctx, layers.landuse, size, (f) => LANDUSE[f.properties.class]);
-  paintPolygons(ctx, layers.park, size, () => '#789052');
-  paintPolygons(ctx, layers.landcover, size, (f) => LANDCOVER[f.properties.class]);
+  if (!photo) {
+    paintPolygons(ctx, layers.landuse, size, (f) => LANDUSE[f.properties.class]);
+    paintPolygons(ctx, layers.park, size, () => '#789052');
+    paintPolygons(ctx, layers.landcover, size, (f) => LANDCOVER[f.properties.class]);
+  }
   paintPolygons(ctx, layers.water, size, () => '#386d87');
   ctx.lineJoin = ctx.lineCap = 'round';
   for (const river of layers.waterway || []) {
@@ -266,6 +313,8 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
     (f) => f.type === 2 && ROAD[f.properties.class] && f.properties.brunnel !== 'tunnel',
   );
   roads.sort((a, b) => ROAD[a.properties.class] - ROAD[b.properties.class]);
+  // Over imagery the mapped roads sharpen what the 10 m photo blurs, so soften them.
+  if (photo) ctx.globalAlpha = 0.72;
   for (const road of roads) {
     const cls = road.properties.class;
     if ((cls === 'path' || cls === 'track') && z < 13) continue;
@@ -278,7 +327,9 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
     ctx.lineWidth = width;
     ctx.stroke();
   }
+  if (photo) ctx.globalAlpha = 0.35;
   paintPolygons(ctx, layers.building, size, () => '#90887d');
+  ctx.globalAlpha = 1;
   ctx.restore();
   // A fine-grained, low-contrast colour breakup removes the flat map appearance.
   const noiseCanvas = new OffscreenCanvas(128, 128),
@@ -287,7 +338,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
   for (let i = 0; i < grain.data.length; i += 4) {
     const shade = random() > 0.5 ? 255 : 0;
     grain.data[i] = grain.data[i + 1] = grain.data[i + 2] = shade;
-    grain.data[i + 3] = Math.round(random() * 22);
+    grain.data[i + 3] = Math.round(random() * (photo ? 12 : 22));
   }
   noiseCtx.putImageData(grain, 0, 0);
   ctx.fillStyle = ctx.createPattern(noiseCanvas, 'repeat');
@@ -514,7 +565,12 @@ async function makeTile({ z, x, y, id, exclusions }) {
     dShift = 2 ** (z - dZoom);
   const dx = Math.floor(x / dShift),
     dy = Math.floor(y / dShift);
-  const [demResult, vectorResult] = await Promise.allSettled([getDEM(dZoom, dx, dy), vectorTile(z, x, y)]);
+  const [demResult, vectorResult, imageryResult] = await Promise.allSettled([
+    getDEM(dZoom, dx, dy),
+    vectorTile(z, x, y),
+    imagery(z, x, y),
+  ]);
+  const photo = imageryResult.status === 'fulfilled' ? imageryResult.value : null;
   const dem = demResult.status === 'fulfilled' ? demResult.value : null;
   const layers = vectorResult.status === 'fulfilled' ? vectorResult.value : {};
   const space = tileSpace(z, x, y);
@@ -532,7 +588,7 @@ async function makeTile({ z, x, y, id, exclusions }) {
       heights[j * size + i] = flattenHeight(...space.geo(u, v), Math.max(0, rawHeights(u, v)));
     }
   }
-  const { texture, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem));
+  const { texture, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem), photo);
   if (z >= 13) await lidar;
   const details = buildDetails(
     z,

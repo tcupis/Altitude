@@ -16,7 +16,8 @@ import {
 import { terrainMaterial, surfaceTexture, updateTerrainUniforms } from './terrain-material.js';
 
 export const SCENERY_ATTRIBUTION =
-  '© OpenStreetMap contributors · OpenFreeMap · © OpenMapTiles · Elevation: Mapzen/AWS Terrain Tiles';
+  '© OpenStreetMap contributors · OpenFreeMap · © OpenMapTiles · Elevation: Mapzen/AWS Terrain Tiles · ' +
+  'Imagery: Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)';
 const CACHE_LIMIT = 110;
 const MAX_ACTIVE_REQUESTS = 6;
 
