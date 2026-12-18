@@ -195,6 +195,8 @@ export class View {
       heading: s.heading,
       project: projector(s.lat, s.lon),
       weather: settings.weather,
+      wind: settings.wind,
+      windSpeed: settings.windSpeed,
     });
     const daytime = preview ? 10 : settings.hour + f.time / 3600 + (s.lon + 0.45) / 15;
     const angle = ((daytime - 6) * Math.PI) / 12;

@@ -13,6 +13,7 @@ import {
   sampleSurface,
   seededRandom,
 } from './geo/geodesy.js';
+import { terrainMaterial, surfaceTexture, updateTerrainUniforms } from './terrain-material.js';
 
 export const SCENERY_ATTRIBUTION =
   '© OpenStreetMap contributors · OpenFreeMap · © OpenMapTiles · Elevation: Mapzen/AWS Terrain Tiles';
@@ -332,6 +333,7 @@ export class World {
     this.jobs.delete(result.id);
     if (!tile || tile.job !== result.id || this.tiles.get(tile.key) !== tile) {
       result.texture?.close();
+      result.data?.close();
       return;
     }
     tile.pending = false;
@@ -356,9 +358,14 @@ export class World {
       texture.generateMipmaps = true;
       texture.anisotropy = 4;
       texture.needsUpdate = true;
-      tile.material = new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide });
+      tile.material = result.data
+        ? terrainMaterial(texture, surfaceTexture(result.data))
+        : new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide });
       tile.mesh.material = tile.material;
-    } else result.texture.close();
+    } else {
+      result.texture.close();
+      result.data?.close();
+    }
     if (result.vector && (result.dem || !tile.dem)) {
       if (tile.details) {
         tile.group.remove(tile.details);
@@ -391,6 +398,11 @@ export class World {
     const texture = tile.material.map;
     texture.dispose();
     texture.image?.close();
+    const data = tile.material.userData.dataMap;
+    if (data) {
+      data.dispose();
+      data.image?.close();
+    }
     tile.material.dispose();
     tile.material = null;
   }
@@ -406,6 +418,7 @@ export class World {
   update(frame, dt) {
     if (this.disposed || !Number.isFinite(frame.lat) || !Number.isFinite(frame.lon)) return;
     this.tick++;
+    updateTerrainUniforms(frame, frame);
     const quality = clamp(Number(frame.quality ?? 1), 0, 2);
     const time = performance.now();
     const moved =
@@ -450,7 +463,10 @@ export class World {
     this.disposed = true;
     this.worker?.terminate();
     this.worker = null;
-    for (const result of this.results) result.texture?.close();
+    for (const result of this.results) {
+      result.texture?.close();
+      result.data?.close();
+    }
     this.jobs.clear();
     this.queue.length = this.results.length = 0;
     for (const tile of [...this.tiles.values()]) this.disposeTile(tile);

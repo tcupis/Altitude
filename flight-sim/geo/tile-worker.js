@@ -188,6 +188,8 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
   const base = new OffscreenCanvas(baseSize, baseSize),
     baseCtx = base.getContext('2d');
   const pixels = baseCtx.createImageData(baseSize, baseSize);
+  const sea = baseCtx.createImageData(baseSize, baseSize);
+  let seaPixels = 0;
   const random = seededRandom(z * 1000003 + x * 1297 + y);
   const lat = Math.abs(space.lat);
   for (let py = 0; py < baseSize; py++) {
@@ -215,12 +217,15 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
         g += (220 - g) * amount;
         b += (222 - b) * amount;
       }
+      const i = (py * baseSize + px) * 4;
       if (hasDEM && h < -1) {
         r = 42;
         g = 87;
         b = 108;
+        sea.data[i] = 255;
+        seaPixels++;
       }
-      const i = (py * baseSize + px) * 4;
+      sea.data[i + 3] = 255;
       pixels.data[i] = r + noise + field;
       pixels.data[i + 1] = g + noise + field;
       pixels.data[i + 2] = b + noise + field * 0.5;
@@ -287,6 +292,49 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM) {
   noiseCtx.putImageData(grain, 0, 0);
   ctx.fillStyle = ctx.createPattern(noiseCanvas, 'repeat');
   ctx.fillRect(0, 0, size, size);
+  const data = paintData(z, x, y, space, size >> 1, layers, seaPixels ? sea : null);
+  return { texture: canvas.transferToImageBitmap(), data };
+}
+
+const VEGETATION = { wood: 255, grass: 170, wetland: 140, farmland: 110, sand: 20, rock: 30 };
+const URBAN = { residential: 60, industrial: 70, commercial: 70, retail: 70, farmland: 110, allotments: 120 };
+const GLOW = { motorway: 210, trunk: 190, primary: 170, secondary: 135, tertiary: 115, minor: 80, residential: 80, service: 45 };
+// Per-tile surface data for the terrain shader, in linear channels:
+// R water (polygons, rivers and DEM sea), G night lighting (roads and buildings),
+// B vegetation (255 wood, 170 grass, 110 fields, 60 built-up).
+function paintData(z, x, y, space, size, layers, sea) {
+  const canvas = new OffscreenCanvas(size, size),
+    ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  const blue = (v) => (v ? `rgb(0,0,${v})` : null);
+  paintPolygons(ctx, layers.landuse, size, (f) => blue(URBAN[f.properties.class]));
+  paintPolygons(ctx, layers.park, size, () => blue(170));
+  paintPolygons(ctx, layers.landcover, size, (f) => blue(VEGETATION[f.properties.class]));
+  ctx.globalCompositeOperation = 'lighter';
+  if (sea) {
+    const grid = new OffscreenCanvas(sea.width, sea.height);
+    grid.getContext('2d').putImageData(sea, 0, 0);
+    ctx.drawImage(grid, 0, 0, size, size);
+  }
+  paintPolygons(ctx, layers.water, size, () => '#f00');
+  ctx.lineJoin = ctx.lineCap = 'round';
+  for (const river of layers.waterway || []) {
+    if (river.type !== 2 || river.properties.brunnel === 'tunnel') continue;
+    path(ctx, river.paths, size, false);
+    ctx.strokeStyle = '#f00';
+    ctx.lineWidth = Math.max(0.75, ((river.properties.class === 'river' ? 8 : 2.5) / space.span) * size);
+    ctx.stroke();
+  }
+  for (const road of layers.transportation || []) {
+    const glow = GLOW[road.properties.class];
+    if (road.type !== 2 || !glow || road.properties.brunnel === 'tunnel') continue;
+    path(ctx, road.paths, size, false);
+    ctx.strokeStyle = `rgb(0,${glow},0)`;
+    ctx.lineWidth = Math.max(0.8, ((ROAD[road.properties.class] * 1.6) / space.span) * size);
+    ctx.stroke();
+  }
+  paintPolygons(ctx, layers.building, size, () => 'rgb(0,48,0)');
   return canvas.transferToImageBitmap();
 }
 
@@ -484,7 +532,7 @@ async function makeTile({ z, x, y, id, exclusions }) {
       heights[j * size + i] = flattenHeight(...space.geo(u, v), Math.max(0, rawHeights(u, v)));
     }
   }
-  const texture = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem));
+  const { texture, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem));
   if (z >= 13) await lidar;
   const details = buildDetails(
     z,
@@ -495,7 +543,7 @@ async function makeTile({ z, x, y, id, exclusions }) {
     layers,
     exclusions,
   );
-  const transfers = [heights.buffer, texture];
+  const transfers = [heights.buffer, texture, data];
   if (details) transfers.push(details.positions.buffer, details.colors.buffer);
   self.postMessage(
     {
@@ -506,6 +554,7 @@ async function makeTile({ z, x, y, id, exclusions }) {
       heights,
       size,
       texture,
+      data,
       details,
       dem: Boolean(dem),
       vector: vectorResult.status === 'fulfilled',

@@ -1,4 +1,20 @@
 import * as T from 'three';
+// The sky colour for a view direction. Shared with the terrain water shader so
+// reflections match the sky; the uniform names are parameters.
+export const airGLSL = (sun = 'sun', light = 'lightLevel', haze = 'haze') => `
+vec3 air(vec3 d){
+ float h=max(d.y+.025,0.);
+ float solar=max(dot(d,${sun}),0.);
+ float glow=pow(solar,7.);
+ vec3 zenith=mix(vec3(.009,.016,.044),vec3(.008,.097,.285),${light});
+ vec3 horizon=mix(vec3(.077,.102,.158),vec3(.405,.63,.88),${light});
+ float dusk=smoothstep(.0,.45,${light})*(1.-smoothstep(.45,.99,${light}));
+ horizon=mix(horizon,vec3(1.,.50,.24),dusk*(.52+.48*glow));
+ vec3 c=mix(horizon,zenith,1.-exp(-h*5.3));
+ c+=vec3(1.,.79,.5)*(.22*glow+.42*pow(solar,95.)+9.*pow(solar,2300.))*${light};
+ return mix(c,horizon,min(.82,${haze}*550.));
+}
+`;
 const vertexShader = `varying vec2 uv0;
 void main(){uv0=uv;gl_Position=vec4(position.xy,0.,1.);}`;
 const common = `
@@ -19,19 +35,7 @@ float rangeToLand(){
  if(preview&&texture2D(depths,uv0).r>=.99999)return 600000.;
  return depthRange(uv0);
 }
-vec3 air(vec3 d){
- float h=max(d.y+.025,0.);
- float solar=max(dot(d,sun),0.);
- float glow=pow(solar,7.);
- vec3 zenith=mix(vec3(.009,.016,.044),vec3(.008,.097,.285),lightLevel);
- vec3 horizon=mix(vec3(.077,.102,.158),vec3(.405,.63,.88),lightLevel);
- float dusk=smoothstep(.0,.45,lightLevel)*(1.-smoothstep(.45,.99,lightLevel));
- horizon=mix(horizon,vec3(1.,.50,.24),dusk*(.52+.48*glow));
- vec3 c=mix(horizon,zenith,1.-exp(-h*5.3));
- c+=vec3(1.,.79,.5)*(.22*glow+.42*pow(solar,95.)+9.*pow(solar,2300.))*lightLevel;
- return mix(c,horizon,min(.82,haze*550.));
-}
-`;
+${airGLSL()}`;
 const clouds =
   common +
   `
