@@ -24,7 +24,7 @@ class Game {
       payloadPct: 45,
       unlimited: false,
       random: false,
-      quality: 1,
+      quality: 2,
       weather: 'scattered',
       hour: 9,
       wind: 90,
@@ -76,7 +76,34 @@ class Game {
     this.frames = 0;
     this.timings = [];
     this.frame = this.frame.bind(this);
+    if (new URLSearchParams(location.search).has('debug')) this.debugPanel();
     requestAnimationFrame(this.frame);
+  }
+  // ?debug: frame time, draw calls, triangles and GPU resource counts.
+  debugPanel() {
+    const el = document.createElement('pre');
+    el.style.cssText =
+      'position:fixed;left:8px;bottom:8px;z-index:99;margin:0;padding:6px 9px;font:11px/1.35 monospace;' +
+      'color:#d8f3ff;background:#0b1622cc;border-radius:6px;pointer-events:none';
+    document.body.append(el);
+    const times = [];
+    let last = performance.now();
+    const tick = (now) => {
+      times.push(now - last);
+      last = now;
+      if (times.length > 120) times.shift();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    setInterval(() => {
+      const t = [...times].sort((a, b) => a - b),
+        info = this.view.r.info;
+      el.textContent =
+        `${(1000 / (t[t.length >> 1] || 16.7)).toFixed(0)} fps · median ${(t[t.length >> 1] || 0).toFixed(1)} ms · p95 ` +
+        `${(t[Math.floor(t.length * 0.95)] || 0).toFixed(1)} ms\n${info.render.calls} draws · ` +
+        `${(info.render.triangles / 1000).toFixed(0)}k tris · ${info.memory.geometries} geo · ${info.memory.textures} tex` +
+        (this.view.world ? '\n' + this.view.world.stats : '');
+    }, 500);
   }
   get jet() {
     return this.type === 'a380';

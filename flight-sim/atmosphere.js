@@ -11,10 +11,13 @@ uniform float lightLevel, haze, clock, cover, base, thickness, farZ;
 uniform sampler2D depths;
 uniform bool preview;
 vec3 direction(){return normalize(orientation*vec3((uv0*2.-1.)*fov,-1.));}
+float depthRange(vec2 p){
+ float z=texture2D(depths,p).r;
+ return (exp2(z*log2(farZ+1.))-1.)*length(vec3((p*2.-1.)*fov,1.));
+}
 float rangeToLand(){
- if(preview)return 600000.;
- float z=texture2D(depths,uv0).r;
- return (exp2(z*log2(farZ+1.))-1.)*length(vec3((uv0*2.-1.)*fov,1.));
+ if(preview&&texture2D(depths,uv0).r>=.99999)return 600000.;
+ return depthRange(uv0);
 }
 vec3 air(vec3 d){
  float h=max(d.y+.025,0.);
@@ -25,7 +28,7 @@ vec3 air(vec3 d){
  float dusk=smoothstep(.0,.45,lightLevel)*(1.-smoothstep(.45,.99,lightLevel));
  horizon=mix(horizon,vec3(1.,.50,.24),dusk*(.52+.48*glow));
  vec3 c=mix(horizon,zenith,1.-exp(-h*5.3));
- c+=vec3(1.,.79,.5)*(.22*glow+.42*pow(solar,95.)+2.*pow(solar,2300.))*lightLevel;
+ c+=vec3(1.,.79,.5)*(.22*glow+.42*pow(solar,95.)+9.*pow(solar,2300.))*lightLevel;
  return mix(c,horizon,min(.82,haze*550.));
 }
 `;
@@ -86,15 +89,21 @@ const compose =
 uniform sampler2D terrain,cloudTex;
 uniform highp sampler3D field;
 uniform bool rain;
+uniform vec2 texel;
 float hash(vec2 a){return fract(sin(dot(a,vec2(3.12,69.35)))*48719.12);}
 void main(){
  vec3 d=direction(); vec3 sky=air(d);
  vec4 ground=texture2D(terrain,uv0);
  float r=rangeToLand();
+ // Multisampled edges resolve to one depth sample: use the nearest neighbour so
+ // aircraft silhouettes against the sky are not fogged to the horizon colour.
+ if(ground.a<.999&&ground.a>.001){
+   for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)r=min(r,depthRange(uv0+vec2(i,j)*texel));
+ }
  vec3 col=sky;
- if(!preview&&ground.a>.15){
+ if(ground.a>.001){
    float fog=1.-exp(-r*haze);
-   if(cover>0. && sun.y>0.02 && r<45000.){
+   if(!preview && cover>0. && sun.y>0.02 && r<45000.){
     vec3 hit=eye+d*r;
     float ray=(base+370.-hit.y)/sun.y;
     vec3 pos=hit+sun*ray+vec3(clock*9.,0.,clock*3.);
@@ -102,7 +111,9 @@ void main(){
     float cloud=texture(field,pos*.000011).r;
     ground.rgb*=1.-.31*smoothstep(.72-.39*cover,.88-.39*cover,cloud)*step(0.,ray);
    }
-   col=mix(ground.rgb,air(vec3(d.x,.025,d.z)),fog);
+   // The land target is premultiplied over a transparent clear: blend partial
+   // coverage (antialiased edges, the propeller disc) over the sky.
+   col=mix(ground.rgb,air(vec3(d.x,.025,d.z))*ground.a,fog)+sky*(1.-ground.a);
  }
  if(lightLevel<.27&&d.y>.0&&ground.a<.15){
    vec2 a=d.xz/(.16+d.y)*410.;
@@ -115,8 +126,54 @@ void main(){
   col+=.21*step(.953,hash(floor(q)))*(1.-smoothstep(.0,.46,abs(fract(q.x)-.5)))*fract(q.y);
  }
  gl_FragColor=vec4(col,1.);
- #include <colorspace_fragment>
 }`;
+// Environment cube for image-based lighting: the same sky, a dim ground below
+// the horizon and a grey cast that grows with cloud cover.
+const envSky =
+  common +
+  `
+varying vec3 dir0;
+void main(){
+ vec3 d=normalize(dir0);
+ vec3 c=air(d);
+ float l=dot(c,vec3(.2126,.7152,.0722));
+ c=mix(c,vec3(l)*vec3(.93,.96,1.),cover*.65);
+ vec3 ground=vec3(.072,.08,.066)*(lightLevel*1.6+.04);
+ c=mix(c,ground,smoothstep(.02,-.06,d.y));
+ gl_FragColor=vec4(c,1.);
+}`;
+const envVertex = `varying vec3 dir0;varying vec2 uv0;
+void main(){uv0=uv;dir0=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`;
+// Bloom: a 13-tap downsample chain and a tent upsample, after Jimenez (2014).
+const down = `varying vec2 uv0;
+uniform sampler2D src;uniform vec2 texel;uniform bool first;
+vec3 t(float x,float y){return texture2D(src,uv0+vec2(x,y)*texel).rgb;}
+void main(){
+ vec3 c=t(0.,0.)*.125+(t(-2.,2.)+t(2.,2.)+t(-2.,-2.)+t(2.,-2.))*.03125
+  +(t(0.,2.)+t(-2.,0.)+t(2.,0.)+t(0.,-2.))*.0625+(t(-1.,1.)+t(1.,1.)+t(-1.,-1.)+t(1.,-1.))*.125;
+ if(first)c=min(c,vec3(60.));
+ gl_FragColor=vec4(c,1.);
+}`;
+const up = `varying vec2 uv0;
+uniform sampler2D src;uniform vec2 texel;
+vec3 t(float x,float y){return texture2D(src,uv0+vec2(x,y)*texel).rgb;}
+void main(){
+ vec3 c=t(0.,0.)*4.+(t(-1.,0.)+t(1.,0.)+t(0.,-1.)+t(0.,1.))*2.+t(-1.,-1.)+t(1.,-1.)+t(-1.,1.)+t(1.,1.);
+ gl_FragColor=vec4(c/16.,1.);
+}`;
+const output = `varying vec2 uv0;
+uniform sampler2D hdr,bloom;uniform float strength;
+void main(){
+ vec3 c=mix(texture2D(hdr,uv0).rgb,texture2D(bloom,uv0).rgb,strength);
+ gl_FragColor=vec4(c,1.);
+ #include <tonemapping_fragment>
+ #include <colorspace_fragment>
+ float n=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+ gl_FragColor.rgb+=(n-.5)/255.;
+}`;
+const LEVELS = 6;
+const hdrTarget = (options = {}) =>
+  new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false, ...options });
 // Periodic value noise in a 3D texture, filtered in hardware.
 function volume() {
   const size = 64,
@@ -136,8 +193,16 @@ function volume() {
 export class Atmosphere {
   constructor(renderer) {
     this.r = renderer;
-    this.land = new T.WebGLRenderTarget(1, 1, { depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType) });
-    this.cloud = new T.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    // Linear HDR targets. The land target is multisampled and keeps its depth
+    // for fog, cloud occlusion and the aircraft, which shares it.
+    this.land = hdrTarget({
+      depthBuffer: true,
+      samples: 4,
+      depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType),
+    });
+    this.cloud = hdrTarget();
+    this.hdr = hdrTarget({ depthBuffer: true, samples: 4 });
+    this.chain = Array.from({ length: LEVELS }, () => hdrTarget());
     const values = {
       terrain: this.land.texture,
       depths: this.land.depthTexture,
@@ -147,6 +212,7 @@ export class Atmosphere {
       eye: new T.Vector3(),
       sun: new T.Vector3(),
       fov: new T.Vector2(),
+      texel: new T.Vector2(),
       cover: 0.5,
       clock: 0,
       steps: 38,
@@ -159,31 +225,93 @@ export class Atmosphere {
       preview: true,
     };
     this.u = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, { value: v }]));
-    const quad = (shader) =>
+    const plane = new T.PlaneGeometry(2, 2);
+    const quad = (shader, uniforms = this.u, extra = {}) =>
       new T.Mesh(
-        new T.PlaneGeometry(2, 2),
+        plane,
         new T.ShaderMaterial({
           vertexShader,
           fragmentShader: shader,
-          uniforms: this.u,
+          uniforms,
           depthTest: false,
           depthWrite: false,
+          ...extra,
         }),
       );
     this.sky = quad(clouds);
     this.final = quad(compose);
+    this.bu = { src: { value: null }, texel: { value: new T.Vector2() }, first: { value: false } };
+    this.down = quad(down, this.bu);
+    this.up = quad(up, this.bu, { blending: T.AdditiveBlending });
+    this.ou = {
+      hdr: { value: this.hdr.texture },
+      bloom: { value: this.chain[0].texture },
+      strength: { value: 0.05 },
+    };
+    this.out = quad(output.replace('texture2D(bloom,uv0).rgb', `texture2D(bloom,uv0).rgb/${LEVELS}.`), this.ou);
     this.flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 2);
     this.flat.position.z = 1;
+    // Sky environment for image-based lighting, refreshed as the sun moves.
+    this.envScene = new T.Scene();
+    this.envScene.add(
+      new T.Mesh(
+        new T.SphereGeometry(10, 48, 24),
+        new T.ShaderMaterial({
+          vertexShader: envVertex,
+          fragmentShader: envSky,
+          uniforms: this.u,
+          side: T.BackSide,
+          depthWrite: false,
+        }),
+      ),
+    );
+    this.cube = new T.WebGLCubeRenderTarget(64, { type: T.HalfFloatType });
+    this.cubeCam = new T.CubeCamera(1, 100, this.cube);
+    this.pmrem = new T.PMREMGenerator(renderer);
+    this.envTarget = null;
+    this.envSun = new T.Vector3(0, -1, 0);
+    this.envKey = '';
+    this.envTime = -1e9;
   }
-  draw(camera, world, frame, preview) {
-    const { r, u, land, cloud } = this;
+  get environment() {
+    return this.envTarget?.texture ?? null;
+  }
+  refreshEnvironment(frame, preview) {
+    const key = frame.weather + (preview ? 'p' : '');
+    if (
+      this.envTarget &&
+      key === this.envKey &&
+      this.envSun.distanceToSquared(frame.sunDir) < 1e-4 &&
+      frame.time - this.envTime < 5
+    )
+      return;
+    this.envKey = key;
+    this.envSun.copy(frame.sunDir);
+    this.envTime = frame.time;
+    this.u.preview.value = true;
+    this.cubeCam.update(this.r, this.envScene);
+    this.u.preview.value = preview;
+    this.envTarget = this.pmrem.fromCubemap(this.cube.texture, this.envTarget);
+  }
+  // scenes are drawn in order into the land target with the world camera;
+  // overlay is a [scene, camera] pair drawn over the composed image (the cockpit).
+  draw(camera, scenes, frame, preview, overlay) {
+    const { r, u, land, cloud, hdr } = this;
     const { width: w, height: h } = r.domElement;
+    const samples = frame.quality === 0 ? 0 : 4;
+    if (land.samples !== samples) {
+      land.dispose();
+      hdr.dispose();
+      land.samples = hdr.samples = samples;
+    }
     land.setSize(w, h);
+    hdr.setSize(w, h);
     const factor = preview ? 0.72 : [0.28, 0.47, 0.66][frame.quality];
     cloud.setSize(Math.ceil(w * factor), Math.ceil(h * factor));
     const f = Math.tan((camera.fov * Math.PI) / 360);
     camera.updateMatrixWorld();
     u.fov.value.set(f * camera.aspect, f);
+    u.texel.value.set(1 / w, 1 / h);
     u.orientation.value.setFromMatrix4(camera.matrixWorld);
     u.eye.value.copy(camera.position).add(frame.drift);
     u.sun.value.copy(frame.sunDir);
@@ -201,15 +329,49 @@ export class Atmosphere {
     u.base.value = preview ? 850 : frame.weather === 'storm' ? 450 : frame.weather === 'overcast' ? 670 : 1150;
     u.thickness.value = preview ? 1750 : frame.weather === 'storm' ? 4100 : 1750;
     u.rain.value = !preview && frame.weather === 'storm';
-    r.setRenderTarget(land);
+    this.refreshEnvironment(frame, preview);
     r.setClearColor(0, 0);
+    r.setRenderTarget(land);
     r.clear();
-    if (!preview) r.render(world, camera);
+    for (const scene of scenes) if (scene) r.render(scene, camera);
     r.setRenderTarget(cloud);
     r.clear();
     r.render(this.sky, this.flat);
-    r.setRenderTarget(null);
+    r.setRenderTarget(hdr);
     r.clear();
     r.render(this.final, this.flat);
+    if (overlay) {
+      r.clearDepth();
+      r.render(overlay[0], overlay[1]);
+    }
+    const bloom = frame.quality > 0;
+    if (bloom) this.bloom(w, h);
+    this.ou.strength.value = bloom ? 0.045 : 0;
+    r.setRenderTarget(null);
+    r.clear();
+    r.render(this.out, this.flat);
+  }
+  bloom(w, h) {
+    const { r, bu, chain } = this;
+    let src = this.hdr.texture,
+      sw = w,
+      sh = h;
+    for (let i = 0; i < LEVELS; i++) {
+      bu.src.value = src;
+      bu.texel.value.set(1 / sw, 1 / sh);
+      bu.first.value = i === 0;
+      sw = Math.max(1, sw >> 1);
+      sh = Math.max(1, sh >> 1);
+      chain[i].setSize(sw, sh);
+      r.setRenderTarget(chain[i]);
+      r.render(this.down, this.flat);
+      src = chain[i].texture;
+    }
+    for (let i = LEVELS - 1; i > 0; i--) {
+      bu.src.value = chain[i].texture;
+      bu.texel.value.set(1 / chain[i].width, 1 / chain[i].height);
+      r.setRenderTarget(chain[i - 1]);
+      r.render(this.up, this.flat);
+    }
   }
 }

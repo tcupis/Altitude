@@ -54,18 +54,21 @@ function shadowMap(jet) {
   return new T.CanvasTexture(canvas);
 }
 export const views = ['Chase', 'Cockpit', 'Wing', 'Fly-by', 'Orbit'];
-function lit() {
+// ambient scales the hemisphere fill: scenes lit by the sky environment map need less.
+function lit(ambient = 1) {
   const scene = new T.Scene(),
     sky = new T.HemisphereLight(0xe6f3ff, 0xb7bec9, 1.8),
     sun = new T.DirectionalLight(0xfff2df, 2.25);
-  scene.add(sky, sun);
+  scene.add(sky, sun, sun.target);
+  scene.sun = sun;
   scene.light = (f) => {
-    sun.position.copy(f.sunDir);
-    sky.intensity = 0.23 + f.sun * 1.62;
+    sun.position.copy(f.sunDir).add(sun.target.position);
+    sky.intensity = (0.23 + f.sun * 1.62) * ambient;
     sun.intensity = f.sun * 2.13;
   };
   return scene;
 }
+const SHADOW = [0, 2048, 4096];
 export class View {
   constructor(canvas) {
     this.canvas = canvas;
@@ -77,12 +80,25 @@ export class View {
     }));
     r.autoClear = false;
     r.info.autoReset = false;
+    r.toneMapping = T.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = T.PCFSoftShadowMap;
     this.atmos = new Atmosphere(r);
-    this.camera = new T.PerspectiveCamera(52, 1, 0.35, 350000);
+    this.camera = new T.PerspectiveCamera(52, 1, 0.35, 700000);
     this.deckCam = new T.PerspectiveCamera(65, 1, 0.012, 20);
     this.scene = lit();
-    this.model = lit();
-    this.deck = lit();
+    this.model = lit(0.45);
+    this.deck = lit(0.6);
+    // Receives the aircraft's shadow on the ground near the aircraft.
+    this.catcher = new T.Mesh(
+      new T.PlaneGeometry(1, 1),
+      new T.ShadowMaterial({ color: 0x0a1520, opacity: 0.55, depthWrite: false }),
+    );
+    this.catcher.rotation.x = -Math.PI / 2;
+    this.catcher.receiveShadow = true;
+    this.catcher.visible = false;
+    this.model.add(this.catcher);
     this.showcase = 0;
     this.yaw = 0;
     this.tilt = 0;
@@ -90,7 +106,7 @@ export class View {
     this.index = 0;
     this.hit = new T.Raycaster();
     this.pointer = new T.Vector2();
-    this.frame = { time: 0, drift: V(), sunDir: V(), quality: 1, weather: 'scattered' };
+    this.frame = { time: 0, drift: V(), sunDir: V(), quality: 2, weather: 'scattered' };
     this.planes = {};
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -141,6 +157,11 @@ export class View {
     this.type = type;
     this.jet = type === 'a380';
     this.active = this.planes[type] ??= createAircraft(type);
+    this.active.exterior.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = o.material;
+      o.castShadow = o.receiveShadow = !m.transparent && !m.isMeshBasicMaterial;
+    });
     this.model.add(this.active.exterior);
     this.deck.add(this.active.cockpit);
     this.showcase = 0;
@@ -180,9 +201,13 @@ export class View {
     f.sunDir.set(Math.cos(angle), Math.sin(angle) * 0.79, 0.36).normalize();
     f.sun = clamp((f.sunDir.y + 0.09) * 2.7, 0.025, 1);
     if (preview) f.sunDir.set(-0.46, 0.68, 0.54).normalize();
+    this.model.sun.target.position.set(0, preview ? 3400 : s.alt, 0);
     this.model.light(f);
     this.scene.light(f);
     this.deck.light(f);
+    const env = this.atmos.environment;
+    this.model.environment = this.deck.environment = this.scene.environment = env;
+    this.r.toneMappingExposure = 0.9 + (1 - f.sun) * 0.5;
     this.active.update(s, dt);
     plane.position.set(0, s.alt, 0);
     plane.rotation.set(s.pitch * DEG, -s.heading * DEG, -s.roll * DEG, 'YXZ');
@@ -214,6 +239,7 @@ export class View {
         'YXZ',
       );
       f.drift.set(0, 0, -f.time * 11);
+      this.catcher.visible = false;
     } else {
       f.drift.x += Math.sin(s.heading * DEG) * s.groundSpeed * 0.51444 * dt;
       f.drift.z -= Math.cos(s.heading * DEG) * s.groundSpeed * 0.51444 * dt;
@@ -225,7 +251,19 @@ export class View {
       nav.update(f, this.world);
       const ground = nav.ground(s, this.world),
         agl = s.alt - ground;
-      this.shadow.visible = agl < 200;
+      const sunUp = f.sunDir.y > 0.12 && f.sun > 0.1;
+      const catcher = f.quality > 0 && sunUp && agl < (jet ? 160 : 70);
+      this.catcher.visible = catcher;
+      if (catcher) {
+        const size = (jet ? 110 : 22) + agl * 1.2;
+        this.catcher.position.set(
+          (-f.sunDir.x / f.sunDir.y) * agl,
+          ground + 0.62,
+          (-f.sunDir.z / f.sunDir.y) * agl,
+        );
+        this.catcher.scale.set(size, size, 1);
+      }
+      this.shadow.visible = !catcher && agl < 200;
       this.shadow.position.set(-f.sunDir.x * agl, ground + 0.62, -f.sunDir.z * agl);
       this.shadow.material.map = this.shadows[this.type];
       this.shadow.rotation.z = -s.heading * DEG;
@@ -277,9 +315,36 @@ export class View {
       }
     }
     c.updateProjectionMatrix();
-    this.atmos.draw(c, this.scene, f, preview);
-    this.r.clearDepth();
-    if (show) this.r.render(this.model, c);
-    else this.r.render(this.deck, this.deckCam);
+    this.shadowSetup(f, preview, show, s);
+    const scenes = preview ? [this.model] : show ? [this.scene, this.model] : [this.scene];
+    this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam]);
+  }
+  // Fits a sun shadow camera around the aircraft (and its ground shadow when low).
+  shadowSetup(f, preview, show, s) {
+    const sun = this.model.sun,
+      size = SHADOW[f.quality],
+      on = show && size > 0 && f.sun > 0.08 && f.sunDir.y > 0.02;
+    sun.castShadow = on;
+    if (!on) return;
+    const sh = sun.shadow;
+    if (sh.mapSize.x !== size) {
+      sh.mapSize.set(size, size);
+      sh.map?.dispose();
+      sh.map = null;
+    }
+    sun.target.position.copy(this.active.exterior.position);
+    const radius = this.jet ? 46 : 7.5,
+      reach = this.catcher.visible ? this.catcher.scale.x : 0,
+      back = radius * 3 + 20;
+    sun.position.copy(f.sunDir).multiplyScalar(back).add(sun.target.position);
+    const cam = sh.camera;
+    cam.left = cam.bottom = -radius;
+    cam.right = cam.top = radius;
+    cam.near = 1;
+    cam.far = back + radius + reach / Math.max(f.sunDir.y, 0.12);
+    cam.updateProjectionMatrix();
+    sh.bias = -0.00025;
+    sh.normalBias = this.jet ? 0.06 : 0.012;
+    sh.radius = 2;
   }
 }
