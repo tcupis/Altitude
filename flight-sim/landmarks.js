@@ -1,345 +1,328 @@
 import * as T from 'three';
+import { buildingMaterial } from './geo/streaming.js';
+import { STYLE } from './geo/buildings.js';
+import { C, FLOOD, Shape, lattice, rect, ring, steps, suspension } from './landmark-shape.js';
+import { detailed } from './landmark-detail.js';
 
-// A compact collection of geographic silhouettes.  All dimensions are metres;
-// the detailed meshes are intentionally built from shared primitive geometry.
+// Well-known structures, modelled from their published dimensions in metres.
+// Each is one merged mesh drawn with the city facade shader, so glass, windows
+// and night lighting match the buildings around it. Models face north (-z) and
+// turn to `heading`; `clear` is the radius in which mapped buildings make way.
 const RAD = Math.PI / 180;
+const { PI, sin, cos, sqrt, min, max, hypot } = Math;
+
+const build = {
+  ...detailed,
+  eye(s) {
+    const R = 60, y = 68;
+    for (const z of [-1.6, 1.6]) s.line(steps(64, (t) => [cos(t * 2 * PI) * R, y + sin(t * 2 * PI) * R, z]), 0.35, C.white);
+    s.line(steps(64, (t) => [cos(t * 2 * PI) * (R - 3), y + sin(t * 2 * PI) * (R - 3), 0]), 0.35, C.white);
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * 2 * PI, p = [cos(a) * (R - 3), y + sin(a) * (R - 3), 0];
+      s.beam([0, y, i % 2 ? 4 : -4], p, 0.09, C.white);
+      for (const z of [-1.6, 1.6]) s.beam(p, [cos(a) * R, y + sin(a) * R, z], 0.16, C.white);
+    }
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * 2 * PI, x = cos(a) * (R + 2.8), cy = y + sin(a) * (R + 2.8);
+      s.lathe([[0.4, cy - 2], [1.9, cy - 1], [1.9, cy + 1], [0.4, cy + 2]], 8, C.deepGlass, FLOOD, { x, sz: 2 });
+    }
+    s.beam([0, y, -6], [0, y, 10], 1.8, C.white);
+    for (const x of [-18, 18]) s.beam([x, 0, 34], [0, y, 8], 1.3, C.white);
+    s.box(0, 6, 60, 10, 0, 5, C.steel);
+  },
+  shard(s) {
+    // Eight leaning planes that rise past each other and never meet.
+    const base = [[-30, -20], [-18, -31], [17, -30], [31, -17], [29, 19], [16, 30], [-19, 29], [-32, 15]];
+    const top = [304, 286, 306, 292, 309, 283, 300, 289];
+    const lean = (q, y) => [q[0] * (1 - y / 322), q[1] * (1 - y / 322)];
+    s.loft(base, base.map((q) => lean(q, 272)), 0, 272, 0xa9bcc4, STYLE.glass, { bay: 1.6 });
+    for (let i = 0; i < 8; i++) {
+      const a = base[i], b = base[(i + 1) % 8], mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2, l = hypot(mx, mz);
+      const off = [(mx / l) * 1.1, (mz / l) * 1.1], bands = 14;
+      const at = (q, y) => {
+        const p = lean(q, y);
+        return [p[0] + off[0], y, p[1] + off[1]];
+      };
+      const bays = Math.round(hypot(b[0] - a[0], b[1] - a[1]) / 1.6);
+      for (let k = 0; k < bands; k++) {
+        const y0 = (k / bands) * top[i], y1 = ((k + 1) / bands) * top[i], pts = [at(a, y0), at(b, y0), at(b, y1), at(a, y1)];
+        const uv = [[i * 40, y0 / 3.9], [i * 40 + bays, y0 / 3.9], [i * 40 + bays, y1 / 3.9], [i * 40, y1 / 3.9]];
+        s.face(pts, [off[0], 0, off[1]], i % 2 ? 0x93a9b3 : 0xb4c6cc, STYLE.glass, uv);
+        if (y1 > 260) s.face(pts, [-off[0], 0, -off[1]], C.deepGlass, STYLE.glass, uv);
+      }
+    }
+    s.beam([0, 268, 0], [0, 298, 0], 1.2, C.steel);
+  },
+  canada(s) {
+    s.box(0, 0, 60, 60, 0, 200, 0xb4bcbd, STYLE.office, { floor: 4, bay: 3 });
+    for (const x of [-1, 1]) for (const z of [-1, 1]) s.box(x * 27, z * 27, 10, 10, 0, 196, 0xa4acae, STYLE.office, { floor: 4, bay: 3 });
+    s.loft(rect(54, 54), rect(0.5, 0.5), 203, 240, 0xc4cdce, STYLE.slope);
+    s.box(0, 0, 54, 54, 200, 203, C.steel);
+  },
+  gherkin(s) {
+    const r = (y) => 28.3 * sqrt(max(0, 1 - ((y - 62) / (y < 62 ? 125 : 119)) ** 2));
+    const n = 24, levels = 22;
+    for (let k = 0; k < levels; k++) {
+      const y0 = (k / levels) * 180, y1 = ((k + 1) / levels) * 180;
+      for (let i = 0; i < n; i++) {
+        // Lozenge panels with the darker spiralling bands of the real tower.
+        const at = (j, kk, y) => {
+          const a = ((j + (kk % 2) * 0.5) / n) * 2 * PI, q = r(min(y, 179.5));
+          return [cos(a) * q, y, sin(a) * q];
+        };
+        const dark = (((i - Math.floor(k / 2)) % 6) + 6) % 6 < 1.5, c = dark ? 0x34454f : 0x9db3ba;
+        const a = (i / n) * 2 * PI, out = [cos(a), 0.2, sin(a)], e = k % 2 ? 1 : 0;
+        s.face([at(i, k, y0), at(i + 1, k, y0), at(i + e, k + 1, y1)], out, c, STYLE.glass);
+        s.face([at(i + e, k + 1, y1), at(i + e + 1, k + 1, y1), at(i + 1, k, y0)], out, c, STYLE.glass);
+      }
+    }
+  },
+  wembley(s) {
+    const oval = (r, y) => steps(47, (t) => {
+      const a = t * 2 * PI * (47 / 48);
+      return [cos(a) * r * 1.08, y, sin(a) * r * 0.92];
+    });
+    const band = (a, b, c, inward, style) => {
+      for (let i = 0; i < 48; i++) {
+        const j = (i + 1) % 48;
+        s.face([a[i], a[j], b[j], b[i]], inward ? [-a[i][0], 60, -a[i][2]] : [a[i][0], 20, a[i][2]], c, style);
+      }
+    };
+    band(oval(140, 0), oval(143, 40), C.steel, false, STYLE.office);
+    band(oval(143, 40), oval(84, 52), C.white, true);
+    band(oval(124, 36), oval(66, 4), C.red, true);
+    s.face(oval(66, 3), [0, 1, 0], C.grass, STYLE.blank);
+    const arch = (o) => steps(40, (t) => [(t * 2 - 1) * 157, sin(t * PI) ** 0.8 * 128 + 4, -70 - sin(t * PI) * 34 + o]);
+    for (const o of [-3, 3]) s.line(arch(o), 0.6, C.white);
+    const a = arch(-3), b = arch(3);
+    for (let i = 0; i < 40; i++) s.beam(a[i], b[i + 1], 0.35, C.white);
+    for (let i = 8; i <= 32; i += 2) s.beam(b[i], [((i / 40) * 2 - 1) * 120, 48, -60], 0.12, C.white);
+  },
+  o2(s) {
+    const r = (y) => 178 * sqrt(1 - y / 52);
+    s.lathe([0, 6, 14, 24, 34, 43, 50].map((y) => [max(6, r(y)), y]), 48, 0xe4e4df, FLOOD);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * 2 * PI, x = cos(a) * 100, z = sin(a) * 100, top = [x * 1.14, 100, z * 1.14];
+      s.beam([x, 26, z], top, 0.9, C.yellow);
+      for (const q of [0.45, 1.75]) s.beam(top, [x * q, q > 1 ? 2 : 47, z * q], 0.16, C.steel);
+    }
+  },
+  eiffel(s) {
+    const half = (y) => (y < 57 ? 62.5 - y * 0.49 : y < 115 ? 34.5 - (y - 57) * 0.25 : 2.6 + 17.4 * (1 - (y - 115) / 185) ** 1.9);
+    const leg = (y) => (y < 57 ? 25 - y * 0.16 : y < 115 ? 15.5 - (y - 57) * 0.09 : half(y));
+    lattice(s, half, leg, [0, 14, 28, 43, 57, 72, 86, 100, 115, 132, 150, 168, 186, 204, 222, 240, 258, 276], C.iron);
+    for (const [y, w, h] of [[55, 37, 5], [113, 21, 5], [274, 6.5, 8]]) s.box(0, 0, w * 2, w * 2, y, y + h, C.iron, FLOOD);
+    for (const t of [-1, 1])
+      for (const turned of [0, 1]) {
+        const arch = (r) => steps(18, (k) => {
+          const u = cos(k * PI) * r, y = 13 + sin(k * PI) * r, d = t * half(min(y, 56));
+          return turned ? [d, y, u] : [u, y, d];
+        });
+        s.line(arch(37), 0.9, C.iron);
+        s.line(arch(40), 0.7, C.iron);
+      }
+    s.lathe([[5, 282], [4, 292], [1.4, 300], [0.6, 330]], 8, C.iron, FLOOD);
+  },
+  tokyoTower(s) {
+    const half = (y) => 3 + 41 * (1 - y / 270) ** 2.1, leg = (y) => (y < 90 ? 12 - y * 0.08 : half(y));
+    const levels = steps(22, (t) => t * 250);
+    lattice(s, half, leg, levels, (y) => (Math.floor(y / 36) % 2 && y > 40 ? C.white : C.orange));
+    s.box(0, 0, 30, 30, 145, 156, C.white, STYLE.office);
+    s.lathe([[7, 222], [8, 225], [8, 232], [5, 236]], 12, C.white, STYLE.office);
+    s.lathe([[3, 250], [2.4, 285]], 6, C.orange, FLOOD);
+    s.lathe([[1.6, 285], [0.5, 333]], 6, C.white, FLOOD);
+    s.box(0, 0, 76, 60, 0, 18, C.pale, STYLE.office);
+  },
+  skytree(s) {
+    const r = (y) => 11 + 25 * (1 - y / 360) ** 1.35;
+    for (let k = 0; k < 24; k++) {
+      const y0 = k * 14.6, y1 = y0 + 14.6;
+      for (let i = 0; i < 12; i++) {
+        const at = (j, y) => [cos((j / 12) * 2 * PI) * r(y), y, sin((j / 12) * 2 * PI) * r(y)];
+        s.beam(at(i, y0), at(i, y1), 1.0, 0xc9d3d8);
+        s.beam(at(i, y0), at(i + 1, y1), 0.5, 0xc9d3d8);
+        s.beam(at(i + 1, y0), at(i, y1), 0.5, 0xc9d3d8);
+      }
+    }
+    s.lathe([[5, 0], [5, 350]], 10, 0x9fabb1, FLOOD);
+    s.lathe([[13, 338], [26, 346], [29, 356], [26, 366], [14, 372]], 24, 0x8fa1aa, STYLE.glass);
+    s.lathe([[9, 372], [9, 440]], 12, 0xc9d3d8, FLOOD);
+    s.lathe([[10, 438], [18, 446], [18, 455], [9, 462]], 20, 0x8fa1aa, STYLE.glass);
+    s.lathe([[5, 462], [4, 497], [3.2, 500], [2, 600], [0.6, 634]], 8, C.white, FLOOD);
+  },
+  pyramid(s) {
+    s.loft(rect(35, 35), rect(0.1, 0.1), 0, 21.6, 0xb9ccd2, STYLE.glass, { band: 4, floor: 1.9, bay: 1.9 });
+  },
+  empire(s) {
+    const o = { floor: 3.7, bay: 2.8 }, c = 0xbdb6a6;
+    for (const [w, d, a, b] of [[129, 57, 0, 24], [104, 50, 24, 80], [88, 46, 80, 100], [66, 42, 100, 278], [54, 38, 278, 300], [42, 32, 300, 320]])
+      s.box(0, 0, w, d, a, b, c, STYLE.office, o);
+    for (const x of [-1, 1]) s.box(x * 25, 0, 18, 46, 100, 262, 0xb3ac9c, STYLE.office, o);
+    s.loft(rect(16, 16), rect(11, 11), 320, 350, C.steel, STYLE.office, o);
+    s.lathe([[6.5, 350], [6, 370], [4.5, 377], [1.5, 382]], 12, C.steel, FLOOD);
+    s.lathe([[1.3, 381], [0.9, 420], [0.3, 443]], 6, C.steel, FLOOD);
+  },
+  wtc(s) {
+    const a = 31, q = 31;
+    s.loft(rect(a * 2, a * 2), rect(a * 2, a * 2), 0, 57, 0xaec0c8, STYLE.glass, { bay: 1.6 });
+    // Eight tall triangles turn the square base into a square set at 45 degrees.
+    const base = rect(a * 2, a * 2), top = [[0, -q], [q, 0], [0, q], [-q, 0]], y0 = 57, y1 = 417, n = 18;
+    const tri = (p0, p1, apex, up, c) => {
+      const lo = up ? y0 : y1, hi = up ? y1 : y0, w = hypot(p1[0] - p0[0], p1[1] - p0[1]) / 1.6;
+      for (let k = 0; k < n; k++) {
+        const at = (p, t) => [p[0] + (apex[0] - p[0]) * t, lo + (hi - lo) * t, p[1] + (apex[1] - p[1]) * t];
+        const t0 = k / n, t1 = (k + 1) / n, pts = [at(p0, t0), at(p1, t0), at(p1, t1), at(p0, t1)];
+        const uv = pts.map((p, i) => [(i === 0 || i === 3 ? 0.5 * (i ? t1 : t0) : 1 - 0.5 * (i === 2 ? t1 : t0)) * w, p[1] / 4]);
+        s.face(pts, [(p0[0] + p1[0]) / 2 + apex[0], 0, (p0[1] + p1[1]) / 2 + apex[1]], c, STYLE.glass, uv);
+      }
+    };
+    for (let i = 0; i < 4; i++) {
+      tri(base[i], base[(i + 1) % 4], top[i], true, 0xa5bac4);
+      tri(top[i], top[(i + 1) % 4], base[(i + 1) % 4], false, 0xc0d0d6);
+    }
+    s.loft(top, top, 417, 421, C.steel);
+    s.lathe([[14, 421], [14, 426]], 16, C.steel, FLOOD);
+    s.lathe([[2.6, 421], [1.8, 480], [0.4, 541]], 8, C.white, FLOOD);
+    for (let i = 0; i < 6; i++) s.beam([cos(i * 1.047) * 13, 426, sin(i * 1.047) * 13], [0, 470, 0], 0.15, C.steel);
+  },
+  chrysler(s) {
+    const o = { floor: 3.7, bay: 2.8 }, c = 0xc6c5c0;
+    for (const [w, a, b] of [[60, 0, 60], [48, 60, 90], [33, 90, 220], [27, 220, 246]]) s.box(0, 0, w, w, a, b, c, STYLE.office, o);
+    for (let k = 0; k < 7; k++) {
+      const w = 25 * (1 - k / 7.6) ** 0.8, y = 246 + k * 5.6;
+      s.loft(rect(w, w), rect(w * 0.9, w * 0.9), y, y + 5.6, 0xc9d0d2);
+      for (const t of [-1, 1])
+        for (const turned of [0, 1]) {
+          const arch = steps(8, (q) => [cos(q * PI) * w * 0.42, y + sin(q * PI) * 8, t * (w / 2 + 0.2)]);
+          s.line(arch.map((p) => (turned ? [p[2], p[1], p[0]] : p)), 0.35, 0xe4e8e8);
+        }
+    }
+    s.lathe([[2.4, 285], [1.4, 296], [0.1, 319]], 8, 0xd5dbdc, FLOOD);
+  },
+  brooklyn: (s) => suspension(s, { tower: 84, span: 486, side: 286, deck: 41, width: 26, colour: 0x8a8276, masonry: 0xa0917c, cable: 0.4 }),
+  goldenGate: (s) => suspension(s, { tower: 227, span: 1280, side: 343, deck: 75, width: 27, colour: C.golden, cable: 0.6 }),
+  rainbow: (s) => suspension(s, { tower: 126, span: 570, side: 114, deck: 54, width: 29, colour: C.white }),
+  burjKhalifa(s) {
+    const o = { floor: 3.9, bay: 1.5 };
+    // Wings step back in a spiral as the tower rises.
+    for (let w = 0; w < 3; w++) {
+      const a = (w / 3) * 2 * PI;
+      for (let k = 0; k < 7; k++) {
+        const r = 54 - k * 7, top = 90 + k * 78 + w * 26, size = 10.5 - k * 0.7;
+        s.loft(ring(10, size, a, cos(a) * r, sin(a) * r), ring(10, size * 0.97, a, cos(a) * r, sin(a) * r), 0, min(top, 610), k % 2 ? 0xaab9c0 : 0xbccad0, STYLE.glass, { ...o, band: 48 });
+      }
+    }
+    s.lathe([[17, 0], [16, 400], [13, 560], [11, 600], [9, 640], [6.5, 680], [4.5, 720]], 12, 0xb4c3c9, STYLE.glass, { ...o, band: 48 });
+    s.lathe([[3, 720], [2, 770], [0.4, 828]], 8, C.steel, FLOOD);
+  },
+  harbour(s) {
+    const R = 251, deck = 55, c = 0x6f7578;
+    const low = (z) => 10 + 106 * (1 - (z / R) ** 2), high = (z) => 67 + 67 * (1 - (z / R) ** 2) + 4 * (z / R) ** 8;
+    const n = 28, z = steps(n, (t) => (t * 2 - 1) * R);
+    for (const x of [-15, 15]) {
+      s.line(z.map((q) => [x, low(q), q]), 1.5, c);
+      s.line(z.map((q) => [x, high(q), q]), 1.2, c);
+      for (let i = 0; i <= n; i++) {
+        s.beam([x, low(z[i]), z[i]], [x, high(z[i]), z[i]], 0.6, c);
+        if (i < n) i < n / 2 ? s.beam([x, high(z[i]), z[i]], [x, low(z[i + 1]), z[i + 1]], 0.6, c) : s.beam([x, low(z[i]), z[i]], [x, high(z[i + 1]), z[i + 1]], 0.6, c);
+        s.beam([x, deck, z[i]], [x, low(z[i]), z[i]], 0.45, c);
+      }
+    }
+    for (const q of z) s.beam([-15, high(q), q], [15, high(q), q], 0.5, c);
+    s.box(0, 0, 49, 600, deck - 3, deck, c, FLOOD, { band: 60 });
+    s.box(0, 0, 46, 600, deck, deck + 0.3, C.road, STYLE.blank);
+    for (const t of [-1, 1]) {
+      for (const x of [-21, 21]) s.loft(rect(13, 20, x, t * 283), rect(10, 16, x, t * 283), 0, 89, 0xb5a893);
+    }
+  },
+  sydneyTower(s) {
+    s.lathe([[3.4, 60], [3.4, 250]], 10, C.gold, FLOOD);
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * 2 * PI, b = a + 2.2;
+      s.beam([cos(a) * 12, 60, sin(a) * 12], [cos(b) * 5, 246, sin(b) * 5], 0.12, C.steel);
+    }
+    s.lathe([[6, 244], [15, 252], [15.5, 262], [13, 268], [8, 274], [4, 282]], 20, C.gold, STYLE.office);
+    s.lathe([[1.6, 282], [0.4, 309]], 6, C.white, FLOOD);
+  },
+};
+
+// name, latitude, longitude, model, height, heading, clear radius. Positions
+// and headings are measured from the mapped footprints. Bridges add their deck
+// (heights above `base` at the middle and ends) so that mapped roads meet it; the last
+// list clears the map further out, as [x, z, radius] on the model's axes.
 const specs = [
-  ['Big Ben', 51.5007, -0.1246, 'clock', 96],
-  ['Palace of Westminster', 51.4995, -0.1248, 'parliament', 30],
-  ['London Eye', 51.5033, -0.1196, 'wheel', 135],
-  ['Tower Bridge', 51.5055, -0.0754, 'bridge', 65],
-  ['The Shard', 51.5045, -0.0865, 'shard', 310],
-  ['Canary Wharf', 51.5054, -0.0235, 'cluster', 235],
-  ['Wembley Stadium', 51.556, -0.2796, 'stadium', 52],
-  ['The O2', 51.503, 0.0032, 'dome', 50],
-  ['Eiffel Tower', 48.8584, 2.2945, 'eiffel', 330],
-  ['Arc de Triomphe', 48.8738, 2.295, 'arch', 50],
-  ['Louvre', 48.8606, 2.3376, 'louvre', 34],
-  ['Notre-Dame', 48.853, 2.3499, 'church', 69],
-  ['Statue of Liberty', 40.6892, -74.0445, 'statue', 93],
-  ['Empire State Building', 40.7484, -73.9857, 'spire', 443],
-  ['One World Trade Center', 40.7127, -74.0134, 'spire', 541],
-  ['Brooklyn Bridge', 40.7061, -73.9969, 'bridge', 84],
-  ['Burj Khalifa', 25.1972, 55.2744, 'spire', 828],
-  ['Burj Al Arab', 25.1412, 55.1853, 'sail', 321],
-  ['Palm Jumeirah', 25.1124, 55.139, 'palm', 35],
-  ['Museum of the Future', 25.219, 55.282, 'museum', 77],
-  ['Tokyo Tower', 35.6586, 139.7454, 'lattice', 333],
-  ['Tokyo Skytree', 35.7101, 139.8107, 'spire', 634],
-  ['Tokyo Station', 35.6812, 139.7671, 'station', 30],
-  ['Rainbow Bridge', 35.6366, 139.7638, 'bridge', 126],
-  ['Sydney Opera House', -33.8568, 151.2153, 'opera', 65],
-  ['Sydney Harbour Bridge', -33.8523, 151.2108, 'archbridge', 134],
-  ['Sydney Tower', -33.8705, 151.2089, 'spire', 309],
+  ['Elizabeth Tower', 51.500703, -0.124577, 'elizabeth', 98, 7, 12],
+  ['Victoria Tower', 51.498324, -0.125357, 'victoria', 99, 7, 16],
+  ['London Eye', 51.503345, -0.119672, 'eye', 135, 277, 30],
+  ['Tower Bridge', 51.505511, -0.075365, 'towerBridge', 66, 23, 45, { base: 2, half: 141, width: 18, mid: 10.2, end: 9.4 }, [[0, 41, 30], [0, -41, 30], [0, 140, 16], [0, -140, 16]]],
+  ['The Shard', 51.504500, -0.086413, 'shard', 310, 25, 42],
+  ['One Canada Square', 51.504933, -0.019520, 'canada', 240, 10, 42],
+  ["St Paul's Cathedral", 51.513784, -0.098393, 'paul', 111, 94, 62, null, [[0, 78, 44], [0, -66, 20]]],
+  ['30 St Mary Axe', 51.514471, -0.080330, 'gherkin', 180, 0, 30],
+  ['Wembley Stadium', 51.556036, -0.279600, 'wembley', 133, 0, 150],
+  ['The O2', 51.502937, 0.003200, 'o2', 100, 0, 170],
+  ['Eiffel Tower', 48.858265, 2.294500, 'eiffel', 330, 44, 70],
+  ['Arc de Triomphe', 48.873780, 2.295040, 'arc', 50, 295, 40],
+  ['Louvre Pyramid', 48.861011, 2.335860, 'pyramid', 22, 20, 22],
+  ['Notre-Dame', 48.852996, 2.349964, 'notreDame', 96, 115, 62, null, [[0, 60, 28], [0, -48, 28]]],
+  ['Statue of Liberty', 40.689250, -74.044536, 'liberty', 93, 147, 50],
+  ['Empire State Building', 40.748422, -73.985672, 'empire', 443, 299, 68],
+  ['One World Trade Center', 40.713000, -74.013188, 'wtc', 541, 27, 42],
+  ['Chrysler Building', 40.751602, -73.975331, 'chrysler', 319, 29, 34],
+  ['Brooklyn Bridge', 40.705668, -73.996379, 'brooklyn', 86, 316.4, 0, { base: 0, half: 529, width: 26, mid: 41.4, end: 41.4 }, [[0, 243, 24], [0, -243, 24]]],
+  ['Golden Gate Bridge', 37.819759, -122.478562, 'goldenGate', 227, 354.7, 0, { base: 0, half: 983, width: 27, mid: 75.4, end: 75.4 }, [[0, 640, 34], [0, -640, 34]]],
+  ['Burj Khalifa', 25.197218, 55.274161, 'burjKhalifa', 828, 333, 85],
+  ['Burj Al Arab', 25.141308, 55.185350, 'burjAlArab', 321, 150, 75],
+  ['Museum of the Future', 25.219110, 55.281830, 'museum', 77, 309, 62],
+  ['Tokyo Tower', 35.658591, 139.745444, 'tokyoTower', 333, 34, 55],
+  ['Tokyo Skytree', 35.710046, 139.810711, 'skytree', 634, 24, 45],
+  ['Rainbow Bridge', 35.636568, 139.763156, 'rainbow', 126, 289.8, 0, { base: 0, half: 399, width: 29, mid: 54.4, end: 54.4 }, [[0, 285, 34], [0, -285, 34]]],
+  ['Sydney Opera House', -33.857115, 151.215127, 'opera', 67, 13, 105],
+  ['Sydney Harbour Bridge', -33.852269, 151.210680, 'harbour', 134, 27.5, 25, { base: 0, half: 300, width: 49, mid: 55.4, end: 55.4 }, [[-21, 283, 24], [21, 283, 24], [-21, -283, 24], [21, -283, 24]]],
+  ['Sydney Tower', -33.870491, 151.208943, 'sydneyTower', 309, 0, 0],
 ];
 
 export class Landmarks {
   constructor(scene, world) {
     this.scene = scene;
     this.world = world;
-    this.items = [];
     this.tmp = new T.Vector3();
-    this.m = {
-      stone: new T.MeshLambertMaterial({ color: 0xd8d0bb }),
-      pale: new T.MeshLambertMaterial({ color: 0xe6dfd0 }),
-      dark: new T.MeshLambertMaterial({ color: 0x39434a }),
-      glass: new T.MeshLambertMaterial({ color: 0x4b8294, emissive: 0x10232b }),
-      red: new T.MeshLambertMaterial({ color: 0xc84335 }),
-      gold: new T.MeshLambertMaterial({ color: 0xc5a256 }),
-      green: new T.MeshLambertMaterial({ color: 0x496b55 }),
-      water: new T.MeshLambertMaterial({ color: 0x478d9b }),
-      copper: new T.MeshLambertMaterial({ color: 0x628e87 }),
-    };
-    const exclusions = [];
-    for (const [name, lat, lon, type, height] of specs) {
-      const radius = Math.max(190, height * 0.55);
-      exclusions.push({ lat, lon, radius });
-      const g = this.make(type, height);
-      g.name = name;
-      g.userData.landmark = name;
-      g.visible = false;
-      scene.add(g);
-      this.items.push({ g, lat, lon, radius });
-    }
-    world.setExclusions(exclusions);
+    this.material = buildingMaterial({ value: new T.Vector3(1, 1e7, 0) });
+    this.items = specs.map(([name, lat, lon, type, height, heading, clear, span, around = []]) => ({ name, lat, lon, type, height, heading, clear, span, around }));
+    world.setExclusions(this.items.flatMap(({ lat, lon, heading, clear, span, around }) => [
+      { lat, lon, heading, radius: clear, ...span },
+      ...around.map(([x, z, radius]) => {
+        const c = cos(heading * RAD), q = sin(heading * RAD);
+        return { lat: lat + (-x * q - z * c) / 111195, lon: lon + (x * c - z * q) / 111195 / cos(lat * RAD), radius };
+      }),
+    ]));
   }
-  box(g, x, y, z, sx, sy, sz, mat) {
-    const o = new T.Mesh(new T.BoxGeometry(sx, sy, sz), mat);
-    o.position.set(x, y, z);
-    g.add(o);
-    return o;
-  }
-  cyl(g, x, y, z, rt, rb, h, mat, n = 8) {
-    const o = new T.Mesh(new T.CylinderGeometry(rt, rb, h, n), mat);
-    o.position.set(x, y, z);
-    g.add(o);
-    return o;
-  }
-  sphere(g, x, y, z, r, mat) {
-    const o = new T.Mesh(new T.SphereGeometry(r, 10, 7), mat);
-    o.position.set(x, y, z);
-    g.add(o);
-    return o;
-  }
-  beam(g, a, b, r, mat) {
-    const d = new T.Vector3().subVectors(b, a),
-      o = new T.Mesh(new T.CylinderGeometry(r, r, d.length(), 5), mat);
-    o.position.copy(a).add(b).multiplyScalar(0.5);
-    o.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), d.normalize());
-    g.add(o);
-  }
-  make(type, h) {
-    const g = new T.Group(),
-      m = this.m;
-    const tower = (w, top, mat = m.glass) => {
-      this.box(g, 0, h * 0.28, 0, w, h * 0.56, w, mat);
-      this.box(g, 0, h * 0.62, 0, w * 0.78, h * 0.12, w * 0.78, mat);
-      this.cyl(g, 0, h * 0.84, 0, w * 0.38, w * 0.72, h * 0.32, mat, 4);
-      this.cyl(g, 0, h * 0.98, 0, 0, w * 0.28, h * 0.18, mat, 4);
-    };
-    if (type === 'spire') {
-      tower(Math.max(18, h * 0.09));
-      for (let i = 0; i < 5; i++)
-        this.box(
-          g,
-          0,
-          h * (0.15 + i * 0.13),
-          0,
-          h * (0.12 - i * 0.014),
-          h * 0.014,
-          h * (0.12 - i * 0.014),
-          m.dark,
-        );
-    } else if (type === 'shard') {
-      for (let i = 0; i < 7; i++) {
-        let y = h * (0.1 + i * 0.112),
-          w = h * (0.24 - i * 0.031);
-        this.cyl(g, 0, y, 0, w * 0.5, w * 0.64, h * 0.14, m.glass, 4);
+  update(frame) {
+    for (const item of this.items) {
+      const p = frame.project(item.lat, item.lon, item.span ? item.span.base : this.world.ground(item.lat, item.lon), this.tmp);
+      const near = p.x * p.x + p.z * p.z < max(45000, item.height * 110) ** 2;
+      if (near && !item.mesh) {
+        // Built on first approach, so distant cities cost nothing.
+        const shape = new Shape();
+        build[item.type](shape);
+        item.mesh = shape.mesh(this.material);
+        item.mesh.name = item.name;
+        item.mesh.userData.landmark = item.name;
+        item.mesh.rotation.y = -item.heading * RAD;
+        this.scene.add(item.mesh);
       }
-      this.cyl(g, 0, h * 0.91, 0, 0, h * 0.07, h * 0.25, m.pale, 4);
-    } else if (type === 'clock') {
-      this.box(g, 0, h * 0.38, 0, 15, h * 0.72, 15, m.pale);
-      this.box(g, 0, h * 0.73, 0, 18, 17, 18, m.gold);
-      this.cyl(g, 0, h * 0.84, 0, 7, 10, 24, m.gold, 4);
-      for (let y of [0.76, 0.87]) {
-        let c = new T.Mesh(new T.CylinderGeometry(5, 5, 1, 16), m.pale);
-        c.rotation.x = Math.PI / 2;
-        c.position.set(0, h * y, 8);
-        g.add(c);
-        this.box(g, 0, h * y, 8.6, 0.7, 3, 0.5, m.dark);
-      }
-      this.cyl(g, 0, h * 0.98, 0, 0, 4, 14, m.gold, 4);
-    } else if (type === 'parliament' || type === 'louvre' || type === 'station') {
-      const length = type === 'louvre' ? 150 : 220,
-        w = type === 'station' ? 55 : 46;
-      this.box(g, 0, h * 0.45, 0, length, h * 0.9, w, m.pale);
-      for (let x = -length * 0.42; x <= length * 0.42; x += length * 0.14) {
-        this.box(g, x, h * 0.53, 0, 9, h * 0.8, w * 1.15, m.stone);
-        if (type === 'parliament') this.cyl(g, x, h * 0.98, 0, 2, 6, 14, m.gold, 4);
-      }
-      if (type === 'louvre') {
-        const c = new T.Mesh(new T.ConeGeometry(28, 35, 4), m.glass);
-        c.position.set(0, h + 16, 0);
-        g.add(c);
-      }
-      if (type === 'station') this.box(g, 0, h * 0.92, 0, length * 0.88, 8, w * 1.25, m.red);
-    } else if (type === 'wheel') {
-      let R = h * 0.44,
-        y = h * 0.53;
-      let ring = new T.Mesh(new T.TorusGeometry(R, 2.2, 6, 48), m.dark);
-      ring.position.y = y;
-      g.add(ring);
-      this.cyl(g, 0, y, 0, 3, 3, 8, m.gold, 8);
-      for (let i = 0; i < 24; i++) {
-        let a = (i * Math.PI) / 12,
-          p = new T.Vector3(Math.cos(a) * R, y + Math.sin(a) * R, 0);
-        this.beam(g, new T.Vector3(0, y, 0), p, 0.55, m.pale);
-        this.sphere(g, p.x, p.y, 0, 2.7, m.glass);
-      }
-      this.beam(g, new T.Vector3(-20, 0, 0), new T.Vector3(0, y, 0), 2, m.dark);
-      this.beam(g, new T.Vector3(20, 0, 0), new T.Vector3(0, y, 0), 2, m.dark);
-    } else if (type === 'bridge' || type === 'archbridge') {
-      let span = type === 'bridge' ? 260 : 500,
-        towerH = h * 0.78;
-      this.box(g, 0, 8, 0, span, 5, 18, m.dark);
-      for (let x of [-span * 0.32, span * 0.32]) {
-        this.box(g, x, towerH * 0.5, 0, 24, towerH, 25, m.stone);
-        this.box(g, x, towerH * 0.52, 0, 31, 7, 32, m.pale);
-      }
-      if (type === 'archbridge') {
-        for (let i = 0; i <= 12; i++) {
-          let x = -span * 0.46 + (i * span * 0.92) / 12,
-            y = 18 + Math.sin((i * Math.PI) / 12) * h * 0.76;
-          this.beam(g, new T.Vector3(x, 5, 0), new T.Vector3(x, y, 0), 3, m.dark);
-        }
-      } else {
-        this.beam(
-          g,
-          new T.Vector3(-span * 0.32, towerH, 0),
-          new T.Vector3(span * 0.32, towerH, 0),
-          1.5,
-          m.dark,
-        );
-        for (let i = 0; i < 18; i++) {
-          let x = -span * 0.45 + (i * span * 0.9) / 17;
-          this.beam(
-            g,
-            new T.Vector3(x, 10, 0),
-            new T.Vector3(x, towerH * (0.75 + Math.abs(x / span) * 0.25), 0),
-            0.6,
-            m.dark,
-          );
-        }
-      }
-    } else if (type === 'eiffel' || type === 'lattice') {
-      let r = h * 0.31;
-      for (let a = 0; a < 4; a++) {
-        let q = (a * Math.PI) / 2;
-        this.beam(
-          g,
-          new T.Vector3(Math.cos(q) * r, 0, Math.sin(q) * r),
-          new T.Vector3(Math.cos(q) * r * 0.18, h, Math.sin(q) * r * 0.18),
-          Math.max(1, h * 0.009),
-          m.dark,
-        );
-      }
-      for (let y of [0.28, 0.52, 0.76]) {
-        let rr = r * (1 - y * 0.85);
-        this.box(g, 0, h * y, 0, rr * 2, 5, rr * 2, m.red);
-        for (let a = 0; a < 4; a++) {
-          let q = (a * Math.PI) / 2;
-          this.beam(
-            g,
-            new T.Vector3(Math.cos(q) * r * (1 - y), h * y, Math.sin(q) * r * (1 - y)),
-            new T.Vector3(
-              Math.cos(q) * r * (1 - (y + 0.12)),
-              h * (y + 0.12),
-              Math.sin(q) * r * (1 - (y + 0.12)),
-            ),
-            1,
-            m.dark,
-          );
-        }
-      }
-      this.cyl(g, 0, h * 0.95, 0, 0, 5, h * 0.12, m.dark, 4);
-    } else if (type === 'arch') {
-      this.box(g, 0, h * 0.5, 0, 55, h, 45, m.stone);
-      this.box(g, 0, h * 0.38, 0, 23, h * 0.68, 50, m.dark);
-      this.box(g, 0, h * 0.38, 0, 12, h * 0.68, 53, m.stone);
-      this.box(g, 0, h * 0.92, 0, 65, 8, 55, m.pale);
-    } else if (type === 'church') {
-      this.box(g, 0, h * 0.35, 0, 105, h * 0.7, 42, m.stone);
-      this.cyl(g, 0, h * 0.85, 0, 15, 22, 24, m.copper, 8);
-      for (let x of [-39, 39]) {
-        this.cyl(g, x, h * 0.78, 0, 9, 12, 43, m.stone, 4);
-        this.cyl(g, x, h * 1.04, 0, 0, 10, 18, m.pale, 4);
-      }
-      this.cyl(g, 0, h * 1.04, 0, 0, 4, 24, m.gold, 4);
-      this.box(g, 0, h * 0.78, 22, 36, 32, 3, m.dark);
-    } else if (type === 'stadium' || type === 'dome') {
-      let rx = type === 'stadium' ? 155 : 100,
-        rz = type === 'stadium' ? 115 : 100;
-      const geo = new T.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2);
-      geo.scale(rx, h, rz);
-      const o = new T.Mesh(geo, type === 'dome' ? m.pale : m.dark);
-      o.position.y = 4;
-      g.add(o);
-      this.cyl(g, 0, 8, 0, rx, rx, 8, m.red, 24);
-      if (type === 'stadium') this.cyl(g, 0, 16, 0, rx * 0.66, rx * 0.72, 5, m.green, 24);
-    } else if (type === 'sail') {
-      this.cyl(g, 0, h * 0.4, 0, 39, 52, h * 0.8, m.pale, 8);
-      this.beam(g, new T.Vector3(-35, 0, 0), new T.Vector3(15, h, 0), 5, m.pale);
-      this.beam(g, new T.Vector3(35, 0, 0), new T.Vector3(15, h, 0), 5, m.pale);
-      this.box(g, 0, h * 0.43, 0, 60, h * 0.45, 24, m.glass);
-    } else if (type === 'palm') {
-      this.cyl(g, 0, 5, 0, 235, 235, 8, m.water, 32);
-      this.cyl(g, 0, 10, 0, 120, 120, 8, m.stone, 32);
-      for (let a = 0; a < 16; a++) {
-        let q = (a * Math.PI) / 8;
-        let b = this.box(g, Math.cos(q) * 165, 12, Math.sin(q) * 165, 105, 5, 24, m.green);
-        b.rotation.y = -q;
-      }
-    } else if (type === 'museum') {
-      const tor = new T.Mesh(new T.TorusGeometry(39, 9, 8, 32), m.copper);
-      tor.scale.set(1, 0.78, 1.2);
-      tor.rotation.z = 0.1;
-      tor.position.y = h * 0.62;
-      g.add(tor);
-      const inner = new T.Mesh(new T.TorusGeometry(39, 2, 5, 32), m.gold);
-      inner.scale.copy(tor.scale);
-      inner.rotation.z = 0.1;
-      inner.position.y = h * 0.62;
-      g.add(inner);
-      this.cyl(g, 0, 8, 0, 47, 47, 16, m.pale, 16);
-      for (let i = 0; i < 4; i++) {
-        let o = this.box(g, 0, 19 + i * 7, 0, 93 - i * 13, 2, 9, m.dark);
-        o.rotation.y = i * 0.3;
-      }
-    } else if (type === 'statue') {
-      this.cyl(g, 0, 12, 0, 16, 20, 24, m.stone, 4);
-      this.cyl(g, 0, 34, 0, 8, 13, 22, m.gold, 8);
-      this.box(g, 0, 58, 0, 12, 29, 10, m.gold);
-      this.sphere(g, 0, 77, 0, 7, m.gold);
-      this.beam(g, new T.Vector3(0, 62, 0), new T.Vector3(12, 82, 0), 2, m.gold);
-      this.cyl(g, 12, 87, 0, 0, 2, 18, m.gold, 5);
-    } else if (type === 'opera') {
-      this.box(g, 0, 5, 0, 120, 10, 90, m.pale);
-      for (let i = 0; i < 3; i++) {
-        let o = new T.Mesh(
-          new T.SphereGeometry(1, 20, 10, 0, Math.PI, 0, Math.PI / 2),
-          i === 1 ? m.pale : m.stone,
-        );
-        o.scale.set(45 - i * 8, 25 + i * 4, 48);
-        o.position.set(-30 + i * 30, 20 + i * 5, 0);
-        g.add(o);
-      }
-    } else if (type === 'cluster') {
-      for (let i = 0; i < 7; i++) {
-        let x = ((i * 47) % 130) - 65,
-          z = ((i * 71) % 110) - 55,
-          ht = h * (0.45 + ((i * 31) % 50) / 100),
-          w = 17 + (i % 2) * 7;
-        this.box(g, x, ht * 0.28, z, w, ht * 0.56, w, m.glass);
-        this.box(g, x, ht * 0.62, z, w * 0.78, ht * 0.12, w * 0.78, m.dark);
-        this.cyl(g, x, ht * 0.84, z, w * 0.38, w * 0.72, ht * 0.32, m.glass, 4);
-        this.cyl(g, x, ht * 0.98, z, 0, w * 0.28, ht * 0.18, m.gold, 4);
-      }
-    }
-    // The tail of each model contains fine structural pieces.  LOD hides those
-    // meshes at low settings while preserving each landmark's primary outline.
-    let meshIndex = 0;
-    g.traverse((o) => {
-      if (o.isMesh) o.userData.detailIndex = meshIndex++;
-    });
-    g.userData.meshCount = meshIndex;
-    return g;
-  }
-  update(frame, dt = 0) {
-    const q = frame.quality ?? 1;
-    for (const { g, lat, lon, radius } of this.items) {
-      const p = frame.project(lat, lon, this.world.ground(lat, lon), this.tmp);
-      const d2 = p.x * p.x + p.z * p.z;
-      const visible = d2 < Math.pow(Math.max(45000, radius * 5), 2);
-      g.visible = visible;
-      if (!visible) continue;
-      g.position.copy(p);
-      g.position.y += 0.3;
-      const dist = Math.sqrt(d2),
-        quality = dist > 18000 ? 0 : dist > 7000 ? Math.min(1, q) : q,
-        cutoff = g.userData.meshCount * (quality === 0 ? 0.42 : quality === 1 ? 0.72 : 1);
-      g.traverse((o) => {
-        if (o.isMesh) o.visible = o.userData.detailIndex < cutoff;
-      });
+      if (!item.mesh) continue;
+      item.mesh.visible = near;
+      if (near) item.mesh.position.copy(p);
     }
   }
   dispose() {
-    for (const { g } of this.items) {
-      this.scene.remove(g);
-      g.traverse((o) => {
-        if (o.geometry) o.geometry.dispose();
-      });
-    }
-    for (const mat of Object.values(this.m)) mat.dispose();
+    for (const { mesh } of this.items)
+      if (mesh) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+      }
+    this.material.dispose();
     this.items.length = 0;
   }
 }

@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -56,50 +56,26 @@
             <i data-icon="tune"></i>
           </button>
         </div>
-        <button id="location" data-open="airport">
-          <svg class="mapArt" viewBox="0 0 300 110" preserveAspectRatio="xMidYMid slice">
-            <defs>
-              <pattern id="grid" width="15" height="15" patternUnits="userSpaceOnUse">
-                <path d="M0 15V0H15" stroke="#abc3da" stroke-opacity=".14" fill="none" />
-              </pattern>
-            </defs>
-            <rect width="300" height="110" fill="url(#grid)" />
-            <g
-              transform="translate(177,29) rotate(-21 60 35)"
-              stroke="#a2c4dc"
-              fill="none"
-              stroke-linecap="round"
-            >
-              <path stroke-width="3.6" d="M-7 0H131M-2 64H129" />
-              <path
-                d="M-6 1V8H121V2M3 62V55H122V62M2 55V9M10 8V55M14 8V55M21 8V55M32 8V45L42 55M119 55V9M95 8V55M75 8V55M69 8V55M44 9V47H66M49 9V16H65V9M32 45H13M4 14H30M75 37H116M21 19H30V46H20M2 5H124M126 3V61"
-                opacity=".78"
-              />
-              <path
-                stroke-width="4"
-                d="M17 21V44M24 22V42M39 21V41M55 24V37H46M47 30H62M82 16V31M102 17V30M83 43H110"
-              />
-            </g>
-          </svg>
-          <div class="tag">DEPARTURE <i data-icon="upRight"></i></div>
-          <strong>LHR <span>EGLL</span></strong>
-          <div>London Heathrow</div>
-        </button>
         <div class="field">
-          <label for="start">Start position</label>
+          <label for="continent">Continent</label>
+          <div class="select"><i data-icon="map"></i><select id="continent"></select><i data-icon="down"></i></div>
+        </div>
+        <div class="field" id="placeBox">
+          <label for="placeSearch">Airport</label>
           <div class="select">
-            <i data-icon="takeoff"></i
-            ><select id="start">
-              <option value="runway">Runway 09R</option>
-              <option value="09L">Runway 09L</option>
-              <option value="27R">Runway 27R</option>
-              <option value="27L">Runway 27L</option>
-              <option value="gate">Gate · Cold and dark</option>
-              <option value="stand">Gate · Engines running</option>
-              <option value="air">Airborne · London</option>
-              <option value="final">Final approach · 27L</option></select
-            ><i data-icon="down"></i>
+            <i data-icon="route"></i>
+            <input id="placeSearch" type="text" placeholder="Search city, airport or code" aria-controls="places" aria-expanded="false" autocomplete="off" />
+            <i data-icon="down"></i>
           </div>
+          <div id="places" hidden></div>
+        </div>
+        <div id="startMode" role="group" aria-label="Start type">
+          <button type="button" data-mode="ground" aria-pressed="true"><i data-icon="takeoff"></i>Runway</button
+          ><button type="button" data-mode="air" aria-pressed="false"><i data-icon="cloud"></i>Airborne</button>
+        </div>
+        <div class="field" id="spotField">
+          <label for="spot">Runway</label>
+          <div class="select"><i data-icon="takeoff"></i><select id="spot"></select><i data-icon="down"></i></div>
         </div>
         <div class="row fields">
           <div class="field">
@@ -107,10 +83,19 @@
             <div class="select">
               <i data-icon="cloud"></i
               ><select id="weather">
-                <option value="scattered">Scattered</option>
+                <option value="live">Live weather</option>
+                <option value="dynamic">Changing fronts</option>
+                <option value="scattered" selected>Scattered</option>
                 <option value="clear">Clear</option>
                 <option value="overcast">Overcast</option>
-                <option value="storm">Storm</option>
+                <option value="rain">Rain</option>
+                <option value="snow">Snow</option>
+                <option value="cirrus">Cirrus</option>
+                <option value="stratus">Stratus</option>
+                <option value="stratocumulus">Stratocumulus</option>
+                <option value="altocumulus">Altocumulus</option>
+                <option value="tower">Towering cumulus</option>
+                <option value="storm">Thunderstorm</option>
                 <option value="fog">Fog</option></select
               ><i data-icon="down"></i>
             </div>
@@ -121,6 +106,7 @@
               <i data-icon="sun"></i
               ><select id="hour">
                 <option value="9">Morning</option>
+                <option value="-1">Real time</option>
                 <option value="12">Noon</option>
                 <option value="17">Afternoon</option>
                 <option value="17.8">Sunset</option>
@@ -144,18 +130,25 @@
     <div id="play" hidden>
       <div id="bar" class="glass">
         <button data-open="pause" title="Pause (Esc)" aria-label="Pause"><i data-icon="pause"></i></button
-        ><span id="identity"></span><span class="grow"></span>
+        ><span id="identity"></span><span id="phase" title="Flight phase"></span><span class="grow"></span>
         <button id="camera"><i data-icon="camera"></i><span>Chase</span></button
         ><button data-open="map"><i data-icon="map"></i>Map</button
+        ><button id="wxButton" data-open="weather"><i data-icon="cloud"></i><span id="wxLabel">Weather</span></button
         ><button data-open="systems"><i data-icon="tune"></i>Systems</button
         ><button data-open="fms"><i data-icon="route"></i>FMS</button
         ><button id="coach"><i data-icon="book"></i>Guide</button
         ><button data-open="controls" title="Controls"><i data-icon="stick"></i></button>
       </div>
+      <div id="mark" hidden><i></i><button><span></span></button></div>
+      <div id="tip" class="glass" hidden></div>
       <div id="hints" class="glass"></div>
       <div id="status"></div>
+      <div id="landing" class="glass" hidden title="Click to dismiss"></div>
       <div id="hud" class="glass"></div>
-      <div id="credits">
+      <div id="credits" tabindex="0">
+        <span class="label">© Credits</span>
+        <span class="list">
+        <a href="https://open-meteo.com/" target="_blank" rel="noopener">Weather data by Open-Meteo</a> ·
         <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener"
           >© OpenStreetMap contributors</a
         >
@@ -163,11 +156,19 @@
         <a href="https://openmaptiles.org" target="_blank" rel="noopener">© OpenMapTiles</a> ·
         <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen / AWS</a> ·
         <a href="https://s2maps.eu" target="_blank" rel="noopener"
-          >Sentinel-2 cloudless by EOX (Copernicus Sentinel data 2016)</a
+          >EOxCloudless by EOX IT Services GmbH, modified Copernicus Sentinel data 2016 and 2025</a
         >
-        · <a href="flight-sim/models/CREDITS.md" target="_blank" rel="noopener"
+        <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">2025 CC BY-NC-SA 4.0</a>
+        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">2016 CC BY 4.0</a>
+        <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map / USDA NAIP</a>
+        · Aerial photos: <a href="https://geoservices.ign.fr/bdortho" target="_blank" rel="noopener">© IGN France</a>,
+        <a href="https://www.scne.es/" target="_blank" rel="noopener">PNOA CC BY 4.0 scne.es</a>,
+        <a href="https://www.swisstopo.admin.ch/" target="_blank" rel="noopener">© swisstopo</a>,
+        <a href="https://www.pdok.nl/" target="_blank" rel="noopener">Beeldmateriaal.nl / PDOK CC BY 4.0</a>
+        <a href="flight-sim/models/CREDITS.md" target="_blank" rel="noopener"
           >Aircraft models by Brout and KOG_THORNS (CC BY 4.0)</a
         >
+        </span>
       </div>
     </div>
     <dialog id="modal" class="panel">

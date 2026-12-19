@@ -17,6 +17,8 @@ export const actions = {
   KeyI: 'systems',
   KeyN: 'fms',
   KeyU: 'hud',
+  KeyJ: 'wipers',
+  KeyO: 'windowHeat',
   KeyK: 'trimUp',
   Escape: 'pause',
   Digit1: 'cockpit',
@@ -84,15 +86,22 @@ export class Input {
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.clear());
+    const hand = game.mouse;
     c.addEventListener('pointerdown', (e) => {
+      if (hand.down(e)) {
+        c.setPointerCapture(e.pointerId);
+        return;
+      }
       this.drag = [e.clientX, e.clientY, game.view.yaw, game.view.tilt, game.view.showcase, e.button];
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('pointermove', (e) => {
       const v = game.view;
+      if (hand.move(e)) return;
       if (!this.drag) {
-        c.style.cursor = game.playing ? (v.pick(e.clientX, e.clientY) ? 'pointer' : 'grab') : 'grab';
+        if (e.pointerType !== 'touch') hand.hover(e.clientX, e.clientY);
+        if (!hand.live) c.style.cursor = 'grab';
         return;
       }
       const [x, y, yaw, tilt, a, b] = this.drag,
@@ -106,17 +115,19 @@ export class Input {
         v.yaw = yaw + dx * 0.006;
         v.tilt = clamp(tilt + dy * 0.005, -1.2, 1.2);
       }
+      hand.leave();
       c.style.cursor = 'grabbing';
     });
+    c.addEventListener('pointerleave', () => hand.leave());
     const end = (e) => {
+      if (hand.up(e)) return;
       if (
         this.drag &&
         e.type === 'pointerup' &&
         game.playing &&
         Math.hypot(e.clientX - this.drag[0], e.clientY - this.drag[1]) < 6
       ) {
-        const a = game.view.pick(e.clientX, e.clientY);
-        if (a) game.dispatch(a);
+        if (this.drag[5] === 0) hand.click(e.clientX, e.clientY, e.pointerType === 'touch');
       }
       this.drag = null;
       this.pitch = this.roll = 0;
@@ -124,15 +135,17 @@ export class Input {
     };
     c.onpointerup = end;
     c.onpointercancel = end;
-    c.ondblclick = () => game.view.switchView(game.view.index);
+    // Two quick presses of a switch must not reset the view.
+    c.ondblclick = (e) => hand.find(e.clientX, e.clientY) || game.view.switchView(game.view.index);
     c.onwheel = (e) => {
+      if (hand.wheel(e)) return;
       if (game.playing) game.view.zoom = clamp(game.view.zoom + e.deltaY * 0.001, 0.55, 1.45);
     };
   }
   clear() {
     this.keys.clear();
     this.pitch = this.roll = 0;
-    this.drag = null;
+    this.drag = this.g.mouse.grab = null;
     this.analog = { pitch: 0, roll: 0, yaw: 0 };
   }
   pauseControl() {
@@ -194,9 +207,20 @@ export class Input {
       if (active && !this.prev[index]) this.g.dispatch(act);
       this.prev[index] = active;
     }
+    const lever =
+      k('KeyW') + k('Equal') + k('PageUp') - k('KeyS') - k('Minus') - k('PageDown') + btn(7) - btn(6);
+    const s = this.g.s;
+    if (s.autothrottle && !s.grounded) {
+      // The lever follows the autothrottle, so taking over never jumps. Moving it disconnects.
+      if (Math.abs(lever) > 0.2) {
+        s.autothrottle = false;
+        this.g.tell('Autothrottle off');
+      }
+      this.throttle = s.throttle;
+    }
     this.throttle = clamp(
       this.throttle +
-        (k('KeyW') + k('Equal') + k('PageUp') - k('KeyS') - k('Minus') - k('PageDown') + btn(7) - btn(6)) *
+        lever *
           dt *
           0.4,
       0,
@@ -208,59 +232,5 @@ export class Input {
       brake: Math.max(k('Space'), btn(10)),
       assist: cfg.assist,
     };
-  }
-}
-export class Sound {
-  constructor() {
-    this.on = true;
-  }
-  unlock() {
-    if (this.ctx) {
-      this.ctx.resume();
-      return;
-    }
-    if (!window.AudioContext) return;
-    const c = (this.ctx = new AudioContext()),
-      dest = (this.master = c.createGain());
-    dest.gain.value = 0;
-    dest.connect(c.destination);
-    this.tones = [1, 2, 3, 5].map((v, i) => {
-      const o = c.createOscillator(),
-        g = c.createGain();
-      o.type = i === 1 ? 'triangle' : 'sine';
-      g.gain.value = 0.22 / (i + 1);
-      o.connect(g);
-      g.connect(dest);
-      o.start();
-      return o;
-    });
-    const b = c.createBuffer(1, c.sampleRate * 3, c.sampleRate),
-      f = b.getChannelData(0);
-    for (let i = 0; i < f.length; i++) f[i] = Math.random() * 2 - 1;
-    const n = c.createBufferSource();
-    n.buffer = b;
-    n.loop = true;
-    const fl = (this.filter = c.createBiquadFilter());
-    fl.type = 'lowpass';
-    n.connect(fl);
-    fl.connect(dest);
-    n.start();
-  }
-  update(s, jet, enabled) {
-    if (!this.ctx) return;
-    const t = this.ctx.currentTime;
-    this.master.gain.setTargetAtTime(
-      enabled && this.on ? 0.04 * s.rpm + 0.06 * Math.min(s.ias / 160, 1) : 0,
-      t,
-      0.14,
-    );
-    this.filter.frequency.setTargetAtTime(120 + s.ias * 4 + s.rpm * 1200, t, 0.15);
-    this.tones.forEach((o, i) =>
-      o.frequency.setTargetAtTime(
-        (jet ? [49, 112, 310, 890] : [39, 78, 117, 156])[i] * (0.24 + s.rpm * 0.9),
-        t,
-        0.12,
-      ),
-    );
   }
 }

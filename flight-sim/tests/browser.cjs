@@ -1,4 +1,4 @@
-﻿// Requires playwright-core on the Node search path and a running local server.
+// Requires playwright-core on the Node search path and a running local server.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const os = require('node:os');
@@ -76,14 +76,16 @@ const channel = process.argv[3] || 'chrome';
     await page.keyboard.press('Escape');
     await page.click('#menuBtn');
     await page.click('#next');
-    await page.selectOption('#start', 'gate');
+    await page.selectOption('#spot', 'gate');
     await page.click('#launch');
     await page.waitForFunction(() => sim.s.grounded && !sim.s.battery);
     await page.click('#hints [data-do=battery]');
     assert.equal(await page.evaluate(() => sim.s.battery), true);
     await page.evaluate(() => sim.showMenu());
-    await page.selectOption('#start', 'air');
+    await page.selectOption('#continent', 'Scenic flights');
+    await page.click('[data-place=london]');
     await page.click('#launch');
+    await page.waitForFunction(() => !sim.staging, null, { timeout: 35000 });
     await page.waitForTimeout(3500);
     await perf('London');
     await snap('london');
@@ -100,7 +102,10 @@ const channel = process.argv[3] || 'chrome';
         sim.showMenu();
         if (sim.type !== type) sim.choose();
       }, type);
-      await page.selectOption('#start', 'final');
+      await page.selectOption('#continent', 'Europe');
+      await page.fill('#placeSearch', 'EGLL');
+      await page.click('[data-code=EGLL]');
+      await page.click('[data-mode=air]');
       await page.click('#launch');
       await page.click('[data-do=landingAssist]');
       const result = await page.evaluate(() => {

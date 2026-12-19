@@ -1,0 +1,524 @@
+import * as THREE from 'three';
+
+// Weather on the cockpit glass. Drops bend the view behind them, run down the
+// pane when slow and up it in the slipstream, and are swept off by the wipers.
+// Ice creeps in from the frame, snow settles when parked and breath mists cold glass.
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = (dt, seconds) => 1 - Math.exp(-dt / seconds);
+
+const vertexShader = `
+varying vec3 vP; varying vec3 vN;
+uniform vec4 uSun; varying vec4 vSun;
+#include <common>
+#include <logdepthbuf_pars_vertex>
+void main(){
+ vec4 q=uToDeck*(modelMatrix*vec4(position,1.));
+ vP=q.xyz; vN=normalize(mat3(uToDeck)*mat3(modelMatrix)*normal);
+ gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.);
+ vSun=projectionMatrix*viewMatrix*vec4(uSun.xyz*10.,1.);
+ #include <logdepthbuf_vertex>
+}`;
+
+const fragmentShader = `
+uniform sampler2D world; uniform vec2 uPixels;
+uniform vec4 uFall;  // rain, snow, streaming along the glass, clock
+uniform vec4 uCold;  // ice, settled snow, inside mist, whether drops run aft
+uniform float uRun;  // distance drops have run, signed
+uniform vec3 uAmbient, uSpark;
+uniform vec4 uBladeA[2]; // pivot and whether it exists
+uniform vec4 uSweep; // position 0-1, direction, seconds per sweep, seconds parked
+uniform vec2 uArc;
+uniform bool uCurved;
+uniform float uReach; // wiper length against the shape it was drawn for
+uniform vec4 uHeat;  // glass warmth, hail, night
+uniform vec4 uSun;   // towards the sun, strength
+uniform vec4 uPanel; // glow, depth, height and left end of the instruments
+varying vec4 vSun;
+varying vec3 vP; varying vec3 vN;
+#include <common>
+#include <logdepthbuf_pars_fragment>
+float h1(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+vec3 h3(vec2 p){vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));q+=dot(q,q.yxz+33.33);return fract((q.xxy+q.yzz)*q.zyx);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(h1(i),h1(i+vec2(1.,0.)),f.x),mix(h1(i+vec2(0.,1.)),h1(i+vec2(1.,1.)),f.x),f.y);}
+float fbm(vec2 p){return vn(p)*.5+vn(p*2.1+3.)*.27+vn(p*4.3+9.)*.15+vn(p*8.9)*.08;}
+float ebb(float hi,float lo,float x){return 1.-smoothstep(lo,hi,x);}
+// Beads that land, sit and dry or get wiped. xy: slope, z: cover. They gather in
+// patches, most are tiny, and the few large ones are not round.
+vec3 beads(vec2 p,float size,float amount,float seed,float since,float stretch){
+ amount*=.25+1.5*smoothstep(.25,.8,vn(p*17.+seed));
+ p.y/=1.+stretch*2.2;
+ vec2 cell=floor(p/size);
+ vec3 a=h3(cell+seed);
+ float pace=(.07+.16*a.x)*(1.+stretch*2.5);
+ float life=uFall.w*pace+a.y*13.;
+ float born=fract(life);
+ vec3 b=h3(cell+seed+floor(life)*1.71);
+ if(b.z>amount||born/pace>since)return vec3(0.);
+ float r=size*(.09+.31*b.x*b.x*b.x+.05*b.y)*smoothstep(0.,.02,born)*ebb(1.,.78,born);
+ vec2 at=(p-(cell+.5+(b.xy-.5)*.46)*size)/max(r,1e-5);
+ at.x+=at.y*(b.y-.5)*.5;
+ float d=length(at)*(1.+(vn(at*1.1+b.xy*60.)-.5)*.5*b.x);
+ float m=ebb(1.,.74,d);
+ return vec3(at*m,m);
+}
+// Drops that run, each leaving a broken trail and a path it has swept clean.
+float swept=0.;
+vec3 runners(vec2 p,float width,float amount,float seed,float since){
+ float wander=(vn(vec2(p.x*9.,p.y*13.+seed))-.5)*.022+(vn(vec2(p.x*31.,p.y*47.))-.5)*.006;
+ p.x+=wander;
+ float lane=floor(p.x/width);
+ vec3 a=h3(vec2(lane,seed));
+ // They hesitate, then slip as they take in the drops below them.
+ float run=uRun*(.45+1.*a.x)+.035*sin(uRun*9.*(.6+a.x)+a.y*40.);
+ float along=p.y-run+a.y*7.;
+ float tall=.17+.30*a.z;
+ float n=floor(along/tall);
+ vec3 b=h3(vec2(lane*3.1+seed,n));
+ if(b.x>amount)return vec3(0.);
+ float way=uRun>=0.?1.:-1.;
+ float y=(fract(along/tall)-.5)*tall*way; // forwards is positive
+ float x=p.x-(lane+.5+(b.y-.5)*.5)*width;
+ float r=width*(.075+.14*b.z*b.z+.03*b.y);
+ float front=.35*tall;
+ float nose=y-front;
+ float head=length(vec2(x,nose*mix(nose>0.?.95:.55,.28,uFall.z)))/r;
+ float behind=step(nose,0.)*smoothstep(-.5*tall,front,y);
+ float tail=abs(x)/(r*mix(.35,.75,behind));
+ float broken=smoothstep(.34,.66,vn(vec2(lane*7.+p.x*40.,p.y*170.))+uFall.z*.45);
+ float m1=ebb(1.,.7,head),m2=ebb(1.,.45,tail)*behind*broken*.75;
+ float keep=smoothstep(.15,.9,since);
+ swept=max(swept,ebb(1.5,.9,abs(x)/r)*step(nose,0.)*step(-.5*tall,y)*keep);
+ return vec3(x/r*(m1+m2),nose/r*m1*way,max(m1,m2))*vec3(1.,1.,keep);
+}
+// Hailstones burst and bounce off in a few hundredths of a second.
+float hits(vec2 p,float amount){
+ float all=0.;
+ for(int k=0;k<2;k++){
+  vec2 cell=floor(p/.085+float(k)*.5);
+  float beat=uFall.w*(6.+float(k)*2.3)+h1(cell+3.)*7.;
+  vec3 b=h3(cell+floor(beat)*1.93+float(k)*11.);
+  if(b.z>amount*.4)continue;
+  float age=fract(beat);
+  vec2 at=p-(cell-float(k)*.5+.5+(b.xy-.5)*.7)*.085;
+  float d=length(at),ray=.6+.4*sin(atan(at.y,at.x)*(5.+floor(b.x*5.))+b.y*9.);
+  all=max(all,max(ebb(.0075,.004,d)*step(age,.25),ebb(.019*ray*(.4+age*2.),.0,d)*ebb(.5,.1,age)*.6));
+ }
+ return all;
+}
+// Feathers of frost: each crystal has a spine with slanting barbs.
+float frost(vec2 p){
+ vec2 i=floor(p),f=fract(p),o=vec2(0.),id=vec2(0.);
+ float best=9.;
+ for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+  vec2 g=vec2(float(x),float(y)),c=i+g;
+  vec2 d=g+h3(c+71.).xy-f;
+  if(dot(d,d)<best){best=dot(d,d);o=d;id=c;}
+ }
+ float a=h1(id+5.)*6.2832;
+ vec2 dir=vec2(cos(a),sin(a));
+ float s=dot(o,dir),c=abs(dot(o,vec2(-dir.y,dir.x)));
+ float barb=abs(fract((s+c*.85)*6.5)-.5)*2.;
+ return max(ebb(.07,.0,c),smoothstep(.45,.95,barb)*ebb(.75,.05,c));
+}
+// What the glass mirrors: the glowing instruments, seen mostly in the side panes.
+vec3 mirrored(vec3 n){
+ vec3 d=normalize(vP),r=reflect(d,n);
+ if(r.z>-.05)return vec3(0.);
+ vec3 q=vP+r*((uPanel.y-vP.z)/r.z);
+ if(q.z<vP.z-3.)return vec3(0.);
+ vec2 c=vec2(q.x,q.y-uPanel.z);
+ float pitch=uCurved?.088:.17;
+ float col=floor(c.x/pitch);
+ vec2 f=vec2((fract(c.x/pitch)-.5)*pitch,c.y);
+ float span=uCurved?ebb(.042,.026,length(vec2(f.x,(fract(c.y/.088)-.5)*.088)))*ebb(.15,.12,abs(c.y))
+  :ebb(.104,.045,abs(f.x))*ebb(.15,.06,abs(c.y));
+ if(abs(n.x)>.6)span=.35*smoothstep(uPanel.w-.62,uPanel.w+.2,q.x)*ebb(.2,.0,abs(c.y));
+ float pick=abs(n.x)>.6?0.:h1(vec2(col,3.));
+ vec3 hue=uCurved?vec3(1.,.86,.62)*.35:c.y>.02&&pick>.4?vec3(.16,.42,.72):vec3(.10,.26,.20);
+ return hue*span*step(uPanel.w-.62,q.x)*step(q.x,uPanel.w+1.7);
+}
+void main(){
+ #include <logdepthbuf_fragment>
+ // The Cessna's glass has an inner and an outer face. Water is on the outer one.
+ if(uCurved&&gl_FrontFacing)discard;
+ vec3 n=normalize(vN);
+ bool side=abs(n.x)>.72;
+ // Metres across and up the glass. Side panes put "up" along the airflow at speed.
+ vec3 N=uCurved?(side?vec3(sign(n.x),0.,0.):normalize(vec3(0.,.62,-.78))):n;
+ vec3 T=normalize(cross(vec3(0.,1.,0.),N)),B=cross(N,T);
+ vec2 p=vec2(dot(vP,T),dot(vP,B));
+ float ahead=uFall.z;
+ if(side&&uCold.w>.5)p=vec2(vP.y,vP.z);
+ // Seconds since a wiper last crossed this point.
+ float since=900.;
+ float body=0.,ridge=0.,lines=0.,push=0.,pushWay=0.;
+ if(!side)for(int i=0;i<2;i++){
+  if(uBladeA[i].w<.5)continue;
+  vec3 o=vP-uBladeA[i].xyz;
+  if(abs(dot(o,n))>.03)continue;
+  vec2 q=vec2(dot(o,T)*sign(T.x),dot(o,B)*sign(B.y));
+  float r=length(q)/uReach,angle=(atan(q.x,q.y)-uArc.x)/(uArc.y-uArc.x);
+  if(r<.10||r>.445||angle<0.||angle>1.)continue;
+  float gap=uSweep.y>0.?uSweep.x-angle:angle-uSweep.x;
+  // Behind the blade on this stroke, or left from the stroke before.
+  if(gap>=0.)since=gap;
+  else since=uSweep.y>0.?uSweep.x+angle:2.-uSweep.x-angle;
+  // The rest before this stroke counts only where the blade has yet to reach.
+  since=since*uSweep.z+(uSweep.y>0.&&gap>=0.?0.:uSweep.w);
+  ridge=ebb(.012,.0,abs(r-.442))*.5;
+  // Fine arcs of water left by the rubber, drying within a second or two.
+  lines=smoothstep(.58,.82,vn(vec2(r*430.,angle*2.5+floor(uFall.w*.4))))*.6+smoothstep(.66,.9,vn(vec2(r*95.,4.)))*.7;
+  // The bow wave in front of a moving blade.
+  if(uSweep.w<=0.||uSweep.y>0.){
+   float before=-gap*(uArc.x-uArc.y)*r;
+   push=smoothstep(0.,.0025,before)*ebb(.016*(.5+vn(vec2(r*60.,uFall.w*5.))),.004,before);
+   pushWay=-uSweep.y*(before-.006)/.007;
+  }
+ }
+ float rain=uFall.x,snow=uFall.y;
+ vec3 w=vec3(0.);
+ float wet=0.;
+ if(rain>.003){
+  float refill=clamp(since*(.35+rain*1.5),0.,1.);
+  // The Cessna's smaller pane is nearer, so it carries fewer, larger drops.
+  float few=uCurved?.50:1.,scale=uCurved?1.25:1.;
+  vec3 c=runners(p,.038*scale,rain*.85*refill,5.,since);
+  vec3 d=runners(p+.011,.023*scale,(rain-.25)*.8*refill,31.,since);
+  vec3 a=beads(p,.0085*scale,(.16+rain*.5)*few,1.,since,ahead)*(1.-.45*ahead);
+  vec3 b=beads(p+.31,.019*scale,(rain*.8-.02)*few,17.,since,ahead);
+  vec3 e=beads(p+.77,.036*scale,(rain-.15)*.5*few,23.,since,ahead);
+  w=a;
+  if(b.z>w.z){w=b;body=.75;}
+  if(e.z>w.z){w=e;body=1.;}
+  w*=1.-swept*.94;
+  if(d.z>w.z){w=d;body=.9;}
+  if(c.z>w.z){w=c;body=1.;}
+  wet=clamp((rain-.35)*1.3,0.,1.)*refill;
+ }
+ float damp=min(1.,rain*3.+snow*2.);
+ if(push>0.){push*=damp;if(push>w.z){w=vec3(pushWay,.2,push);body=1.;}}
+ vec2 uv=gl_FragCoord.xy/uPixels;
+ // Slope of the drops, on screen.
+ vec3 slope=(viewMatrix*vec4(T*w.x+B*w.y,0.)).xyz;
+ float sheet=wet*(.35+.65*fbm(vec2(p.x*24.,(p.y-uRun*1.2)*5.)));
+ vec2 ripple=(vec2(fbm(vec2(p.x*34.,(p.y-uRun*1.2)*7.)),fbm(vec2(p.x*34.+9.,(p.y-uRun*1.2)*7.+4.)))-.5)*.035*sheet;
+ // A drop is a tiny lens: it shows the scene beyond it upside down.
+ vec3 seen=textureLod(world,clamp(uv-slope.xy*vec2(uPixels.y/uPixels.x,1.)*(uCurved?.075:.13)+ripple,.002,.998),w.z>.02?1.6:1.2+sheet).rgb;
+ // Part of the light still comes straight through, so a drop is never a black dot.
+ seen=mix(seen,textureLod(world,uv,2.5).rgb,.42);
+ float rim=w.z*smoothstep(.35,1.,length(w.xy));
+ float glint=smoothstep(.55,.95,w.y*sign(B.y))*w.z*.25;
+ vec3 past=textureLod(world,uv,2.).rgb;
+ seen=mix(seen,max(seen,past*1.04),uHeat.z);
+ vec3 drop=seen*(1.-.34*rim*(1.-.85*uHeat.z))+uAmbient*(.01+glint*.55)+uSpark*w.z*(.012+.05*glint);
+ // Clear in the middle, with the bending strongest at the edge. Specks hardly show.
+ float cover=max(w.z*mix(.40,.50+.45*rim+glint,body)*(1.-.4*uHeat.z),sheet*.55);
+ vec3 colour=drop;
+ // Streaks behind the wiper, and a greasy smear when there is little to wipe.
+ float fresh=ebb(1.7,.0,since)*step(since,60.);
+ float smear=fresh*lines*mix(.16,.34,damp)+fresh*ebb(.35,.05,rain)*.06*step(.01,rain);
+ if(smear>w.z){colour=textureLod(world,uv+vec2(lines-.5,0.)*.006,2.6).rgb*.95+uAmbient*.06;}
+ cover=max(cover,smear);
+ // Flakes strike, cling for a moment as slush and melt.
+ if(snow>.003){
+  vec3 f=beads(p+.17,.009,snow*.20,41.,since,ahead*.7);
+  vec3 g=beads(p+.53,.018,snow*.12,57.,since,ahead*.7);
+  // Ragged clumps of crystals, melting to a clear wet patch at the edge.
+  float flake=max(f.z,g.z);
+  flake*=smoothstep(.18,.75,vn(p*620.)*.6+vn(p*1500.)*.35+flake*.35);
+  vec3 slush=uAmbient*.72+seen*.3+uSpark*.02;
+  colour=mix(colour,slush,flake);
+  cover=max(cover,flake*.6);
+ }
+ // Distance in from the frame: ice and snow begin at the edges.
+ float edge=uCurved
+  ?min(smoothstep(.0,.30,.62-abs(vP.x+.22)),smoothstep(-.05,.28,vP.y-.0))
+  :min(smoothstep(-.42,-.16,vP.y),ebb(.34,.16,vP.y));
+ // Warm air and heating films clear the glass: all over on the A380, upwards from
+ // the vents at the foot of the Cessna's windscreen.
+ float reach=uHeat.x*.62;
+ float warmth=uCurved?(side?0.:ebb(reach+.02,reach-.12,length(vec2(vP.x*.62,vP.y+.02))+(fbm(p*9.)-.5)*.16+(fbm(p*38.)-.5)*.06)*step(.02,uHeat.x)):uHeat.x*(.55+.45*edge);
+ if(uCold.y>.004&&!side){
+  float lumps=fbm(p*23.)*.6+fbm(p*71.)*.25;
+  float pile=uCold.y*1.5-(uCurved?vP.y+.05:vP.y+.42)*3.6*(1.-uCold.y*.8);
+  float drift=smoothstep(.40,.62,pile+lumps-.28)*smoothstep(2.,14.,since);
+  colour=mix(colour,uAmbient*(.80+.25*lumps)+uSpark*.03,drift);
+  cover=max(cover,drift*.985);
+ }
+ if(uCold.x>.004){
+  vec2 bend=p+(vec2(fbm(p*14.),fbm(p*14.+7.))-.5)*.04;
+  float ferns=frost(bend*24.)*.55+frost(bend*61.+3.)*.4+frost(bend*140.+9.)*.25;
+  float growth=uCold.x*1.75-edge*(1.15-uCold.x*.45)+(fbm(p*11.)-.5)*.7-warmth*2.4;
+  float ice=smoothstep(.02,.95,growth+ferns*.22-.05);
+  float clear=since<60.?.75:1.;
+  vec3 fog=textureLod(world,clamp(uv+(ferns-.5)*.03,.002,.998),5.).rgb;
+  vec3 white=fog*.55+uAmbient*(.20+.26*ferns)+uSpark*(.01+.03*ferns);
+  // The sun lights the crystals from behind.
+  white+=vec3(1.,.86,.66)*uSun.w*pow(max(dot(normalize(vP),uSun.xyz),0.),5.)*(.15+.6*ferns);
+  colour=mix(colour,white,ice);
+  cover=max(cover,ice*(.74+.22*ferns)*clear);
+ }
+ if(uCold.z>.004){
+  float breath=(uCold.z*(1.15-edge)-warmth*1.2)+(fbm(p*6.)-.5)*.35*uCold.z;
+  float mist=smoothstep(.15,.95,breath)*.85;
+  vec3 blur=textureLod(world,uv,4.5).rgb*.86+uAmbient*.10;
+  colour=mix(colour,blur,mist*(1.-w.z*.5));
+  cover=max(cover,mist);
+ }
+ cover=max(cover,ridge*rain*.5);
+ if(uHeat.y>.004){
+  float h=hits(p,uHeat.y);
+  colour=mix(colour,uAmbient*1.25+uSpark*.12+seen*.2,h);
+  cover=max(cover,h*.95);
+ }
+ // Light added by the glass itself: reflections, and sun caught in dust, finger
+ // marks and fine scratches.
+ vec3 added=vec3(0.);
+ if(uPanel.x>.004)added+=(mirrored(side?vec3(sign(n.x),0.,n.z*.4):n)+.35*mirrored(normalize(n+vec3(0.,.012,.012))))*uPanel.x*(1.-cover*.7);
+ if(uSun.w>.004){
+  vec3 v=normalize(vP);
+  float g=max(dot(v,uSun.xyz),0.);
+  if(g>.2){
+   float open=uSun.w;
+   vec2 sunAt=vSun.xy/max(vSun.w,.001)*.5+.5;
+   // Cloud or a hill in front of the sun takes the glare away.
+   if(vSun.w>0.&&sunAt.x>0.&&sunAt.x<1.&&sunAt.y>0.&&sunAt.y<1.)
+    open*=smoothstep(.7,2.6,dot(textureLod(world,sunAt,2.).rgb,vec3(.3333)));
+   float grime=smoothstep(.42,.80,fbm(p*vec2(7.,4.)+3.))*.8+smoothstep(.62,.8,vn(p*vec2(19.,160.)))*smoothstep(.5,.7,vn(p*5.))*.8;
+   float dust=step(.986,h1(floor(p*720.)))*(.4+.6*h1(floor(p*720.)+9.));
+   // Scratches show only where they lie square to the light, as rings about the sun.
+   vec3 off=normalize(v-uSun.xyz*dot(v,uSun.xyz)+1e-5);
+   vec2 round=normalize(vec2(dot(off,T),dot(off,B))+1e-5);
+   float scratch=0.;
+   for(int k=0;k<3;k++){
+    float t=h1(vec2(float(k),7.))*3.1416+float(k)*1.1;
+    vec2 dir=vec2(cos(t),sin(t)),across=vec2(-dir.y,dir.x);
+    vec2 sp=vec2(dot(p,dir),dot(p,across));
+    float facing=pow(1.-abs(dot(round,dir)),5.);
+    float id=floor(sp.y*330.);
+    scratch+=step(.80,h1(vec2(id,float(k)+floor(sp.x*9.+h1(vec2(id,1.))*9.))))*ebb(.32,.0,abs(fract(sp.y*330.)-.5))*facing;
+   }
+   float g2=g*g,g8=g2*g2*g2*g2;
+   added+=vec3(1.,.90,.74)*open*(g8*.035+pow(g,40.)*.07+grime*(g8*.055+pow(g,30.)*.09)+dust*g8*.16+scratch*g8*g8*.20);
+  }
+ }
+ // Colour is already weighted by cover, so reflections can add to clear glass.
+ if(cover<.004&&added.r+added.g+added.b<.0015)discard;
+ gl_FragColor=vec4(colour*cover+added,cover);
+}`;
+
+// Wiper sweep from its parked place low on the glass.
+const ARC = [1.42, -0.6];
+
+export class Windscreen {
+  constructor() {
+    this.uniforms = {
+      uToDeck: { value: new THREE.Matrix4() },
+      world: { value: null },
+      uPixels: { value: new THREE.Vector2(1, 1) },
+      uFall: { value: new THREE.Vector4() },
+      uCold: { value: new THREE.Vector4() },
+      uRun: { value: 0 },
+      uAmbient: { value: new THREE.Vector3() },
+      uSpark: { value: new THREE.Vector3() },
+      uBladeA: { value: [new THREE.Vector4(), new THREE.Vector4()] },
+      uSweep: { value: new THREE.Vector4(0, 1, 1, 900) },
+      uArc: { value: new THREE.Vector2(...ARC) },
+      uCurved: { value: false },
+      uReach: { value: 1 },
+      uHeat: { value: new THREE.Vector4() },
+      uSun: { value: new THREE.Vector4(0, 1, 0, 0) },
+      uPanel: { value: new THREE.Vector4(0, -0.66, -0.36, 0) },
+    };
+    this.material = new THREE.ShaderMaterial({
+      uniforms: this.uniforms,
+      vertexShader: 'uniform mat4 uToDeck;' + vertexShader,
+      fragmentShader,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.panes = new Map();
+    this.wiper = { angle: ARC[0], sweep: 0, way: 1, parked: 900, rate: 0 };
+    this.rain = this.snow = this.ice = this.pile = this.mist = this.run = this.warm = this.hail = 0;
+    this.active = false;
+  }
+  /** Finds the glass in a flight deck and lays the weather over it. */
+  fit(cockpit, jet, curved) {
+    if (this.deck === cockpit && this.curved === curved) return;
+    this.deck = cockpit;
+    this.curved = curved;
+    this.jet = jet;
+    this.uniforms.uCurved.value = curved;
+    if (!this.panes.has(cockpit) || curved) {
+      this.panes.get(cockpit)?.removeFromParent();
+      const holder = new THREE.Group();
+      holder.name = 'Weather on the glass';
+      const glass = [];
+      cockpit.traverseVisible((o) => {
+        if (o.isMesh && (o.material?.userData.window || o.material?.name === 'Glass_MAT')) glass.push(o);
+      });
+      for (const g of glass) {
+        const pane = new THREE.Mesh(g.geometry, this.material);
+        pane.frustumCulled = false;
+        pane.renderOrder = 5;
+        // Sits exactly where the glass does, whatever the glass hangs from.
+        g.updateWorldMatrix(true, false);
+        pane.matrixAutoUpdate = false;
+        pane.matrix.copy(g.matrixWorld);
+        holder.add(pane);
+      }
+      if (jet) this.makeWipers(holder, cockpit.userData.screen);
+      cockpit.add(holder);
+      this.panes.set(cockpit, holder);
+    }
+    this.holder = this.panes.get(cockpit);
+    this.uniforms.uBladeA.value.forEach((v, i) => (jet ? v.set(...this.pivots[i].toArray(), 1) : v.set(0, 0, 0, 0)));
+    this.reset();
+  }
+  makeWipers(holder, screen) {
+    this.uniforms.uReach.value = screen.reach;
+    const black = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.62, metalness: 0.3 });
+    const steel = new THREE.MeshStandardMaterial({ color: 0x4a4f54, roughness: 0.35, metalness: 0.8 });
+    const rubber = new THREE.MeshStandardMaterial({ color: 0x060607, roughness: 0.9 });
+    this.pivots = [];
+    this.arms = [-1, 1].map((side) => {
+      // A little above the sill, on the plane of this pane.
+      const off = screen.pivots[side < 0 ? 0 : 1],
+        rise = 0.03,
+        at = new THREE.Vector3(
+          screen.centre + off,
+          screen.sill[0] + rise,
+          screen.sill[1] + Math.abs(off) * screen.across[1] + (rise * screen.up[1]) / screen.up[0],
+        );
+      this.pivots.push(at);
+      const across = new THREE.Vector3(screen.across[0], 0, side * screen.across[1]).normalize(),
+        up = new THREE.Vector3(0, screen.up[0], screen.up[1]);
+      up.addScaledVector(across, -up.dot(across)).normalize();
+      const out = new THREE.Vector3().crossVectors(across, up);
+      const base = new THREE.Group();
+      base.matrixAutoUpdate = false;
+      base.matrix.makeBasis(across, up, out).setPosition(at.clone().addScaledVector(out, -0.012));
+      const arm = new THREE.Group();
+      const bar = (w, length, d, dx, y, z, m) => {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, length, d), m);
+        mesh.position.set(dx, y, z);
+        arm.add(mesh);
+      };
+      // A tapered arm with its spring, the bridge that presses the blade, and the rubber.
+      const taper = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0068, 0.262, 10), black);
+      taper.scale.z = 0.55;
+      taper.position.set(0, 0.131, -0.010);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.0125, 0.014, 0.012, 18), black);
+      hub.rotation.x = Math.PI / 2;
+      hub.position.z = -0.008;
+      const spring = new THREE.Mesh(new THREE.CylinderGeometry(0.0026, 0.0026, 0.075, 8), steel);
+      spring.position.set(0, 0.062, -0.0165);
+      arm.add(taper, hub, spring);
+      bar(0.0055, 0.20, 0.004, 0, 0.272, -0.0075, black);
+      for (const y of [0.178, 0.272, 0.366]) bar(0.010, 0.012, 0.008, 0, y, -0.0045, black);
+      bar(0.0042, 0.342, 0.0026, 0, 0.272, -0.0012, steel);
+      bar(0.0026, 0.345, 0.009, 0, 0.272, 0.0045, rubber);
+      arm.scale.setScalar(screen.reach);
+      base.add(arm);
+      holder.add(base);
+      return arm;
+    });
+  }
+  reset() {
+    this.fresh = true;
+  }
+  /** wiper: 0 automatic, 1 off, 2 slow, 3 fast. Runs in every view, so the outside matches. */
+  update(s, env, dt) {
+    const { wx, rainShare = 0, daylight = 1, flash = 0, spark, splash = 0, hail = 0, sun, glare = 0 } = env;
+    const ias = s.ias || 0,
+      jet = this.jet;
+    const amount = (wx ? wx.precip * rainShare : 0) + splash * 14,
+      frozen = wx ? clamp(wx.snow, 0, 1) : 0;
+    const inCloud = wx && s.alt > wx.base && s.alt < wx.base + wx.thickness ? wx.cover : 0;
+    const warm = clamp(((wx?.actualTemp ?? 10) + 1) / 3, 0, 1);
+    // Moving through rain sweeps up more of it, until the airflow blows it clear.
+    const blast = jet ? 0 : (s.rpm || 0) * 26;
+    const speed = ias + blast;
+    const gather = (1 + Math.min(speed, 160) / 110) * (jet ? 1 - 0.5 * clamp((ias - 220) / 110, 0, 1) : 1);
+    const rain = clamp(Math.sqrt(1 - Math.exp((-amount * (1 - frozen) * gather) / 9)) + inCloud * warm * 0.16, 0, 1);
+    const snow = clamp(Math.sqrt(1 - Math.exp((-amount * frozen * gather) / 2.2)), 0, 1);
+    // Heating films warm the A380's panes. The Cessna's defroster needs a running engine.
+    const heating = s.windowHeat && (jet ? s.electrical : (s.rpm || 0) > 0.2);
+    const iceGoal = clamp((s.ice || 0) * 1.9, 0, 1);
+    const damp = wx ? clamp((wx.humidity - 86) / 12, 0, 1) * clamp((17 - wx.actualTemp) / 10, 0, 1) : 0;
+    const mistGoal = damp * (jet ? 0.55 : clamp(0.72 - (s.rpm || 0) * 0.35 - ias / 120, 0, 1));
+    if (this.fresh) this.warm = heating ? 1 : 0;
+    this.warm = clamp(this.warm + dt * (heating ? (jet ? 1 / 22 : 1 / 45) : -1 / 80), 0, 1);
+    const heat = this.warm * (jet ? 1 : 0.5);
+    this.hail += (hail - this.hail) * ease(dt, 1);
+    if (this.fresh) {
+      Object.assign(this, { rain, snow, ice: iceGoal, mist: mistGoal, pile: s.grounded && speed < 30 ? snow * (1 - heat) * 0.8 : 0 });
+      this.fresh = false;
+    }
+    this.rain += (rain - this.rain) * ease(dt, rain > this.rain ? 1.5 : 7 / (1 + speed / 50));
+    this.snow += (snow - this.snow) * ease(dt, 1.5);
+    this.ice += (iceGoal - this.ice) * ease(dt, 6);
+    this.mist += (mistGoal - this.mist) * ease(dt, 12);
+    const gone = heat * 0.02 + Math.max(0, speed - 30) * 0.004 + (warm > 0.9 ? 0.03 : 0);
+    this.pile = clamp(this.pile + dt * (snow * 0.012 - gone), 0, 1);
+    // Gravity pulls drops down the pane; above about 40 kt the air pushes them up it.
+    const push = ((speed - 38) / 60) * (speed > 38 ? 1.1 : 0.16);
+    this.run += dt * clamp(push, -0.11, 4.5);
+    if (Math.abs(this.run) > 600) this.run -= Math.sign(this.run) * 600;
+    // Wipers.
+    const w = this.wiper;
+    const mode = s.wipers || 0;
+    const load = Math.max(this.rain, this.snow * 0.9);
+    const wanted = !jet || !s.electrical || ias > 235 ? 0 : mode === 1 ? 0 : mode === 2 ? 1 : mode === 3 ? 2 : load > 0.62 ? 2 : load > 0.13 ? 1 : 0;
+    const period = wanted === 2 ? 0.42 : 0.72;
+    if (w.parked > 0) {
+      w.parked += dt;
+      // Slow speed rests between strokes when the rain is light.
+      const rest = wanted === 2 ? 0 : mode === 0 ? clamp(2.6 - load * 5, 0, 2.2) : 0.25;
+      if (wanted && w.parked > rest) {
+        w.rest = w.parked;
+        w.parked = 0;
+        w.way = 1;
+        w.beat = true;
+      }
+    }
+    if (w.parked === 0) {
+      w.rate = period;
+      w.sweep += (w.way * dt) / period;
+      if (w.sweep >= 1) {
+        w.sweep = 1 - (w.sweep - 1);
+        w.way = -1;
+        w.beat = true;
+      } else if (w.sweep <= 0) {
+        w.sweep = 0;
+        w.way = -1;
+        w.parked = 1e-3;
+      }
+    }
+    w.angle = ARC[0] + (ARC[1] - ARC[0]) * w.sweep;
+    this.arms?.forEach((arm) => (arm.rotation.z = -w.angle));
+    const night = 1 - daylight,
+      lit = night * (s.electrical && s.avionics ? 1 : 0);
+    const wetOrCold = this.rain > 0.004 || this.snow > 0.004 || this.ice > 0.004 || this.pile > 0.004 || this.mist > 0.004 || this.hail > 0.004;
+    this.active = wetOrCold || glare > 0.004 || lit > 0.15;
+    const u = this.uniforms;
+    const air = clamp((speed - 38) / 110, 0, 1);
+    u.uFall.value.set(this.rain, this.snow, air, (u.uFall.value.w + dt) % 3600);
+    u.uCold.value.set(this.ice, this.pile, this.mist, speed > 38 ? 1 : 0);
+    u.uHeat.value.set(this.warm, this.hail, night, 0);
+    if (sun) u.uSun.value.set(sun.x, sun.y, sun.z, glare);
+    u.uPanel.value.set(lit * 0.1, jet ? -0.73 : -0.59, jet ? -0.5 : -0.26, jet ? 0.55 : -0.1);
+    u.uRun.value = this.run;
+    u.uSweep.value.set(w.sweep, w.way, w.rate || 0.7, w.parked || (w.way > 0 ? w.rest : 0));
+    const level = 0.012 + daylight * 0.62 + flash * 0.7;
+    u.uAmbient.value.set(level * 0.95, level, level * 1.06);
+    if (spark) u.uSpark.value.copy(spark);
+    for (const pane of this.holder?.children || []) if (pane.material === this.material) pane.visible = this.active;
+  }
+}

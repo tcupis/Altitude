@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Flight } from '../physics.js';
+import { Navigator } from '../guidance.js';
 
 const calm = { ground: 0, wind: 0, windSpeed: 0, temp: 15, pressure: 1013.25 };
 const advance = (flight, seconds, controls = {}) => {
@@ -7,6 +8,20 @@ const advance = (flight, seconds, controls = {}) => {
 };
 const near = (actual, expected, tolerance) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `Expected ${actual} within ${tolerance} of ${expected}`);
+
+for (const type of ['a380','c172']) {
+  const f = new Flight(type, { airborne: true, alt: 3000 });
+  const switches = ['lights','cabinLights','landingLights','beacon','strobes'];
+  for (const name of switches) {
+    f.action(name);
+    for (const other of switches) assert.equal(f.s[other], other !== name);
+    f.action(name);
+  }
+  f.fail('electrical');
+  advance(f, 1);
+  assert.equal(f.s.electrical,false);
+  assert.ok(switches.every(name => f.s[name]));
+}
 
 // Each hydraulic circuit has an independent failure and pump supply.
 {
@@ -138,8 +153,8 @@ for (const type of ['a380', 'c172']) {
   assert.ok(!f.s.ap);
   assert.equal(f.s.warning, 'PITOT FAILURE');
 
-  // Approach mode follows a moving three-degree glideslope and compresses
-  // the landing gear at touchdown before the extra compression settles.
+  // Approach mode follows the glide path and compresses the landing gear at
+  // touchdown before the extra compression settles.
   const landing = new Flight(type, {
     airborne: true,
     alt: 250 + f.spec.cgHeight,
@@ -151,19 +166,19 @@ for (const type of ['a380', 'c172']) {
     ias: f.spec.vref,
     fuelPct: 30,
   });
+  const nav = new Navigator();
+  nav.begin(type);
+  nav.setDestination({ id: 'T 36', lat: 4600 / 111194.9, lon: 0, course: 0, length: 3000, elev: 0 });
   landing.action('ap');
   landing.action('approach');
-  landing.action('autothrottle');
-  landing.s.targetSpeed = landing.spec.vref;
   let touchdown = false;
   for (let i = 0; i < 120 * 200; i++) {
-    const distance = 4775 - landing.s.lat * 111194.9;
-    const approachAlt = (landing.spec.cgHeight + distance * 0.0524) / 0.3048;
-    landing.step(1 / 120, { throttle: 0.5, assist: true }, { ...calm, navHeading: 0, approachAlt });
+    landing.step(1 / 120, { throttle: 0.5, assist: true }, { ...calm, ...nav.solve(landing.s) });
     if (landing.s.grounded) {
       touchdown = true;
       assert.ok(!landing.s.crashed && landing.s.lastLandingVs < 2, `${type} touchdown`);
       assert.ok(landing.s.suspensionCompression > 0);
+      assert.ok(landing.s.ap, `${type} continues into the rollout`);
       break;
     }
   }

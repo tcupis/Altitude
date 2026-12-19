@@ -1,13 +1,14 @@
-import { cities, leg, angle, DEG, NM, clamp } from './navigation.js';
+import { cities, leg, DEG, NM, clamp, bestEnd } from './navigation.js';
 import { tileXY } from './geo/geodesy.js';
-import { runways } from './airport.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
+import { drawRadar } from './radar.js';
+import { cloudNames, middleCover } from './weather.js';
 const titles = {
+  weather: 'Weather',
   flight: 'Flight options',
   settings: 'Settings',
   controls: 'Controls',
-  airport: 'Departure airport',
   pause: 'Flight paused',
   crash: 'Flight ended',
   systems: 'Aircraft systems',
@@ -41,6 +42,54 @@ const num = (key, label, value, min, max, step = 1) =>
   );
 const select = (key, label, options, value) =>
   row(label, '<select data-key="' + key + '">' + opt(options, value) + '</select>');
+// Readout tile: [label, value, state ('' | 'ok' | 'warn' | 'bad' | 'off'), fill 0-1 or null].
+const tiles = (items, cls = '') =>
+  '<div class="tiles ' +
+  cls +
+  '">' +
+  items
+    .map(
+      ([a, b, c, f]) =>
+        '<div class="' +
+        (c || '') +
+        '"' +
+        (f != null ? ' style="--f:' + Math.round(clamp(f, 0, 1) * 100) + '%"' : '') +
+        '><small>' +
+        a +
+        '</small><b>' +
+        b +
+        '</b>' +
+        (f != null ? '<i></i>' : '') +
+        '</div>',
+    )
+    .join('') +
+  '</div>';
+// Deviation scale with a moving dot: v is -1..1.
+const dev = (name, text, v, ends) =>
+  '<div class="dev"><small>' +
+  name +
+  '</small><span class="scale" data-lo="' +
+  ends[0] +
+  '" data-hi="' +
+  ends[1] +
+  '"><u style="left:' +
+  Math.round(50 + clamp(v, -1, 1) * 50) +
+  '%"></u></span><b>' +
+  text +
+  '</b></div>';
+const num1 = (n) => rnd(n).toLocaleString('en-US');
+const safe = (text) => String(text).replace(/[&<>"]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const metres = (n) => rnd(n).toLocaleString('en-US') + ' m';
+// One search result or nearby airport, with its action buttons.
+const airportRow = (a, note, buttons) =>
+  '<div class="airport"><div><b>' +
+  safe(a.name) +
+  '</b><small>' +
+  safe([a.iata ? a.code + ' / ' + a.iata : a.code, a.city, a.country, note].filter(Boolean).join(' · ')) +
+  '</small></div>' +
+  buttons.map(([key, label]) => '<button class="minor" data-' + key + '="' + safe(a.code) + '">' + label + '</button>').join('') +
+  '</div>';
+const longest = (a) => Math.max(...a.ends.map((e) => e.length));
 const heading = (n) => String(rnd(n) % 360).padStart(3, '0') + '°';
 const faultLabels = {
   engine1: 'Engine 1',
@@ -71,6 +120,7 @@ const keys = [
   ['Spoilers · Reverse thrust', 'X · R'],
   ['Autopilot · Autothrottle', 'P · T'],
   ['Lights · HUD · Guide', 'L · U · H'],
+  ['Wipers (A380) · Window heat', 'J · O'],
   ['Cycle camera · Select view', 'C · 1–5'],
   ['Systems · Map · Flight computer', 'I · M · N'],
   ['Pause / close', 'Esc'],
@@ -86,6 +136,11 @@ export class Panels {
       e.preventDefault();
       this.close();
     };
+    this.content.addEventListener('input', (e) => {
+      if (e.target.id !== 'search') return;
+      this.results();
+      e.target.scrollIntoView({ block: 'start' });
+    });
     this.content.addEventListener('change', (e) => this.change(e.target));
     this.content.addEventListener('click', (e) => this.click(e.target.closest('button')));
   }
@@ -105,7 +160,7 @@ export class Panels {
     const g = this.g,
       c = g.cfg,
       s = g.s;
-    const live = ['systems', 'fms', 'map'].includes(name);
+    const live = ['systems', 'fms', 'map', 'weather'].includes(name);
     if (this.modal.open && this.modal.classList.contains('live') !== live) this.modal.close();
     this.name = name;
     g.paused = !live && g.playing;
@@ -114,30 +169,13 @@ export class Panels {
     $('modalTitle').textContent = titles[name];
     this.modal.scrollTop = 0;
     let html = '';
-    if (name === 'airport')
-      html =
-        '<div class="data">EGLL  /  LHR    ·    United Kingdom<br>London Heathrow Airport    ·    Elevation 82 ft</div><p>Depart from a stand or either parallel runway. London lies to the east. Heathrow is the only departure airport in this edition.</p>' +
-        runways
-          .map(
-            (r) =>
-              '<div class="row"><b>Runway ' +
-              r.id +
-              '</b>' +
-              r.length.toLocaleString() +
-              ' m · ' +
-              heading(r.heading) +
-              '<button class="minor" data-strip="' +
-              r.id +
-              '">Select</button></div>',
-          )
-          .join('');
-    if (name === 'flight' || name === 'settings') {
+    if (name === 'flight' || name === 'settings' || name === 'weather') {
       if (name === 'flight')
         html +=
           num('fuelPct', 'Fuel load (%)', c.fuelPct, 1, 100) +
           num('payloadPct', 'Payload (%)', c.payloadPct, 0, 100) +
           '<div class="data" id="mass"></div>';
-      else
+      else if (name === 'settings')
         html +=
           select(
             'quality',
@@ -149,13 +187,26 @@ export class Panels {
             ],
             c.quality,
           ) +
+          select('imagery','Terrain imagery',[['enhanced','Enhanced'],['classic','Classic (2016)']],c.imagery) +
+          check('temporal','Temporal anti-aliasing',c.temporal) +
+          check('adaptiveExposure','Adaptive exposure',c.adaptiveExposure) +
+          check('reflections','Scenery and wet reflections',c.reflections) +
+          '<p>Performance quality skips temporal filtering, local reflections and contact shading. Enhanced imagery uses the EOX 2025 satellite map (non-commercial licence), with aerial photos near the ground in the USA, France, Spain, Switzerland and the Netherlands.</p>' +
           check('hud', 'Flight data overlay', c.hud) +
           check('assist', 'Stabilisation assist', c.assist) +
           check('mouse', 'Mouse steering', c.mouse);
-      html +=
+      if (name !== 'weather') html +=
         check('unlimited', 'Unlimited fuel', c.unlimited) +
-        check('random', 'Random failures', c.random) +
-        '<h3>Atmosphere</h3>' +
+        check('random', 'Random failures', c.random) + '<h3>Atmosphere</h3>';
+      if (name==='weather' && g.playing) html +=
+        '<canvas id="wxRadar" width="512" height="440" style="width:100%;height:auto" aria-label="Simulated precipitation radar"></canvas>' +
+        check('radarEnabled','Weather radar',c.radarEnabled) +
+        (g.jet ? check('radarCockpit','Show on A380 navigation displays',c.radarCockpit) : '') +
+        select('radarRange','Range (NM)',[10,20,40,80].map(n=>[n,n]),c.radarRange) +
+        num('radarTilt','Tilt (degrees)',c.radarTilt,-10,10,.5) +
+        num('radarGain','Gain',c.radarGain,.5,2,.1) +
+        '<p>Simulated precipitation returns, including in live mode. Negative tilt looks below the aircraft.</p>';
+      html += (g.playing ? '<div id="wxNow"></div>' : '') +
         select(
           'weather',
           'Conditions',
@@ -164,16 +215,34 @@ export class Panels {
         ) +
         select(
           'hour',
-          'Local start time',
+          'Time of day',
           [...$('hour').options].map((o) => [o.value, o.text]),
           c.hour,
         ) +
+        num('optics','Atmospheric optics (0-1)',c.optics,0,1,.1) +
+        (c.weather === 'live' ?
+          '<p>Open-Meteo samples nine locations around the aircraft. Updates every 10 minutes or 25 km. The Python launcher adds nearby airport observations. Scattered weather is used offline when no recent report is available.</p>' :
+        (c.weather === 'dynamic' ? '<p>Moving fronts vary the conditions below as you fly.</p>' : '') +
+        '<h3>Cloud and precipitation</h3>' +
+        num('cover','Main cloud cover (0–1)',c.cover,0,1,.01) +
+        num('midCover','Middle cloud cover (0-1)',c.midCover ?? middleCover(c.weather),0,1,.01) +
+        num('midBase','Middle base (m AGL)',c.midBase ?? 4000,0,12000,50) +
+        num('midDepth','Middle depth (m)',c.midDepth ?? 1100,100,6000,50) +
+        num('highCover','High cirrus cover (0–1)',c.highCover ?? .12,0,1,.01) +
+        num('base','Cloud base (m AGL)',c.base,0,12000,10) +
+        num('thickness','Cloud depth (m)',c.thickness,100,10000,50) +
+        num('visibility','Visibility (km)',c.visibility,.1,200,.05) +
+        num('precip','Precipitation (mm/h)',c.precip,0,100,.1) +
+        num('storm','Thunderstorm intensity (0–1)',c.storm,0,1,.05) +
+        '<h3>Wind and air</h3>' +
         num('wind', 'Wind from (°)', c.wind, 0, 359) +
         num('windSpeed', 'Wind speed (kt)', c.windSpeed, 0, 90) +
-        num('gust', 'Gusts (kt)', c.gust, 0, 50) +
+        num('gust', 'Gust increase (kt)', c.gust, 0, 50) +
+        num('upperWind','Wind aloft from (°)',c.upperWind,0,359) +
+        num('upperSpeed','Wind aloft (kt)',c.upperSpeed,0,220) +
         num('turbulence', 'Turbulence (0–1)', c.turbulence, 0, 1, 0.005) +
         num('temp', 'Sea-level temperature (°C)', c.temp, -40, 50) +
-        num('pressure', 'Sea-level pressure (hPa)', c.pressure, 900, 1080) +
+        num('pressure', 'Sea-level pressure (hPa)', c.pressure, 900, 1080)) +
         '<button class="primary" id="done">Done</button>';
     }
     if (name === 'controls') {
@@ -211,37 +280,49 @@ export class Panels {
     }
     if (name === 'pause' || name === 'crash') {
       const times = g.timings.filter((x) => x > 0 && x < 1000),
-        avg = times.reduce((a, b) => a + b, 0) / times.length;
+        avg = times.reduce((a, b) => a + b, 0) / times.length,
+        fps = rnd(1000 / avg || 0),
+        min = Math.floor(g.flight.time / 60);
       html =
         (name === 'crash'
-          ? '<p>' + s.warning + '</p>'
+          ? '<div class="alert">' + s.warning + '</div>'
           : '<button id="done" class="primary">Resume flight</button>') +
         '<div class="switches"><button id="restart">Restart</button><button id="menuBtn">Main menu</button>' +
         (name === 'pause' ? open('settings', 'Settings') + open('controls', 'Controls') : '') +
-        '</div><div class="data">' +
-        (g.jet ? 'Airbus A380-800' : 'Cessna 172S') +
-        '   ·   ' +
+        '</div>' +
+        tiles([
+          ['AIRCRAFT', g.jet ? 'A380-800' : 'Cessna 172S'],
+          ['PHASE', $('phase').textContent],
+          ['ELAPSED', min + ' min'],
+          ['FRAME RATE', fps + ' fps', fps < 30 ? 'warn' : ''],
+          ['FRAME TIME', rnd(avg || 0) + ' ms'],
+        ]) +
+        '<small class="pos">' +
         s.lat.toFixed(4) +
         '°, ' +
         s.lon.toFixed(4) +
-        '°<br>Elapsed ' +
-        Math.floor(g.flight.time / 60) +
-        ' min   ·   ' +
-        rnd(1000 / avg || 0) +
-        ' FPS   ·   ' +
-        rnd(avg || 0) +
-        ' ms/frame</div><p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>';
+        '°</small>' +
+        '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>' +
+        (name === 'pause' ? '<div class="credits">' + $('credits').querySelector('.list').innerHTML + '</div>' : '');
     }
     if (name === 'systems') {
       const toggles = [
         ['battery', 'Battery'],
         ['alternator', g.jet ? 'Generators' : 'Alternator'],
         ['avionics', 'Avionics'],
-        ['lights', 'Lights'],
+        ['lights', 'Navigation'],
+        ['cabinLights', 'Cabin'],
+        ['landingLights', 'Taxi / landing'],
+        ['strobes', 'Auto strobes'],
+        ['beacon', 'Auto beacon'],
         ['fuel', 'Fuel valve'],
         ['pump', 'Fuel pump'],
         ...(g.jet
           ? [
+              ['logoLights', 'Logo lights'],
+              ['wingLights', 'Wing scan lights'],
+              ['seatBelts', 'Seat belt signs'],
+              ['panelLights', 'Panel lighting'],
               ['crossfeed', 'Crossfeed'],
               ['apu', 'APU'],
               ['hyd', 'Hydraulics'],
@@ -263,11 +344,13 @@ export class Panels {
         ['flapsUp', 'Flaps −'],
         ['trimUp', 'Trim +'],
         ['trimDown', 'Trim −'],
+        ['windowHeat', g.jet ? 'Window heat' : 'Defroster'],
         ...(g.jet
           ? [
               ['gear', 'Gear'],
               ['autobrake', 'Autobrake'],
               ['antiIce', 'Anti-ice'],
+              ['wipers', 'Wipers: ' + ['auto', 'off', 'slow', 'fast'][s.wipers || 0]],
               ['spoiler', 'Spoilers'],
               ['reverse', 'Reverse'],
             ]
@@ -276,7 +359,7 @@ export class Panels {
       const buttons = (items) =>
         '<div class="switches">' + items.map(([a, b]) => cmd(a, b)).join('') + '</div>';
       html =
-        '<div class="data" id="telemetry"></div><h3>Power and engines</h3>' +
+        '<div id="telemetry"></div><h3>Power and engines</h3>' +
         buttons(toggles) +
         buttons([
           ['ready', 'Auto start'],
@@ -307,7 +390,7 @@ export class Panels {
     }
     if (name === 'fms') {
       html =
-        '<div class="data" id="navInfo"></div><div class="switches">' +
+        '<div id="navInfo"></div><div class="switches modes">' +
         [
           ['ap', 'AP'],
           ['hdgHold', 'HDG'],
@@ -322,7 +405,12 @@ export class Panels {
         num('targetHdg', 'Heading (°)', rnd(s.targetHdg), 0, 359) +
         num('targetAlt', 'Altitude (ft)', rnd(s.targetAlt), 0, g.jet ? 43000 : 14500, 100) +
         num('targetSpeed', 'Airspeed (kt)', rnd(s.targetSpeed), 35, g.jet ? 340 : 160) +
-        '<h3>Route</h3><small>Optional speed and altitude apply on entry to the next programmed leg in NAV mode.</small>' +
+        '<div class="switches">' +
+        cmd('managed', 'Automatic speed') +
+        '</div><h3>Destination</h3><div id="destination"></div><select data-key="dest" id="dest" aria-label="Landing runway"></select>' +
+        '<input type="text" id="search" placeholder="Find an airport, city or code" autocomplete="off"><div id="results"></div>' +
+        '<p>NAV follows the route, then descends and lands at the destination. APP turns on to final from wherever you are. Both need AP.</p>' +
+        '<h3>Route</h3><div id="routeList"></div><small>Optional altitude and speed apply from the start of the leg.</small>' +
         num('level', 'Altitude constraint (ft)', 0, 0, g.jet ? 43000 : 14500, 100) +
         num('speed', 'Speed constraint (kt)', 0, 0, g.jet ? 340 : 160) +
         select(
@@ -333,27 +421,17 @@ export class Panels {
         ) +
         '<div class="switches"><button id="addCity">Add waypoint</button><button id="skip">Next leg</button><button id="clear">Clear route</button></div>' +
         row('Coordinates', '<input type="text" placeholder="51.50, -0.12" id="coordinates">') +
-        '<button class="minor" id="addPoint">Add coordinates</button>' +
-        row('Airport code', '<input type="text" placeholder="ICAO, e.g. LFPG" maxlength="8" id="icao">') +
-        '<div class="switches"><button id="addAir">Add airport</button><button id="destAir">Set destination</button></div><small id="routeError"></small><div id="routeList"></div><h3>Approach</h3>' +
-        select(
-          'dest',
-          'Runway',
-          [
-            ...runways.map((r) => [r.id, 'EGLL ' + r.id]),
-            ...(g.nav.dest.airport ? [[g.nav.dest.airport, g.nav.dest.id]] : []),
-          ],
-          g.nav.dest.airport || g.nav.dest.id,
-        ) +
-        '<p>Engage AP in flight, then select NAV to follow the route. Intercept the selected runway from the approach side before arming APP. The simulated glide path is 3°.</p>' +
+        '<button class="minor" id="addPoint">Add coordinates</button> <small id="routeError"></small><p></p>' +
         open('map', 'View map');
     }
     if (name === 'map')
       html =
         '<canvas width="720" height="610" id="navmap"></canvas><div class="switches"><button id="near">Zoom in</button><button id="far">Zoom out</button>' +
         open('fms', 'Flight plan') +
-        '</div><div class="data" id="navInfo"></div>';
+        '</div><div id="navInfo"></div>';
     this.content.innerHTML = html;
+    this.runwayList();
+    this.results();
     if ($('devices'))
       $('devices').textContent =
         g.input
@@ -364,8 +442,64 @@ export class Panels {
       if (live) this.modal.show();
       else this.modal.showModal();
     }
+    // Keep focus inside the dialog without ringing the close button on open.
+    this.modal.tabIndex = -1;
+    this.modal.focus({ focusVisible: false, preventScroll: true });
     this.refresh();
     this.modal.scrollTop = 0;
+  }
+  ready() {
+    if (this.modal.open) this.results();
+  }
+  // Runways at the destination, with length and wind component.
+  runwayList() {
+    const list = $('dest');
+    if (!list) return;
+    const { nav, cfg, jet } = this.g,
+      a = nav.airports.get(nav.dest.airport);
+    const wx = this.g.weather.current;
+    const wind = (e) => rnd(Math.cos(((wx?.surfaceWind ?? cfg.wind) - e.course) * DEG) * (wx?.surfaceSpeed ?? cfg.windSpeed));
+    list.innerHTML = opt(
+      a.ends.map((e) => [
+        e.id,
+        'Runway ' +
+          safe(e.end) +
+          ' · ' +
+          metres(e.length) +
+          (wind(e) ? ' · ' + Math.abs(wind(e)) + ' kt ' + (wind(e) > 0 ? 'headwind' : 'tailwind') : ''),
+      ]),
+      nav.dest.id,
+    );
+    list.value = nav.dest.id;
+    $('destination').innerHTML =
+      airportRow(a, '', []) +
+      (nav.dest.approx ? '<small>The published data has no surveyed runway position here, so it may not match the imagery.</small>' : '') +
+      (jet && nav.dest.length < 2000 ? '<small class="caution">Short for an A380. It may run off the end.</small>' : '');
+  }
+  results() {
+    const box = $('results');
+    if (!box) return;
+    const { nav, s, type } = this.g,
+      text = $('search').value;
+    const buttons = [
+      ['land', 'Land here'],
+      ['via', 'Via'],
+    ];
+    let html = '';
+    if (nav.offline) html = '<small>The airport list could not be loaded.</small>';
+    else if (text.trim()) {
+      const found = nav.search(text);
+      html = found.length
+        ? found.map((a) => airportRow(a, metres(longest(a)), buttons)).join('')
+        : '<small>No airport with a known runway matches.</small>';
+    } else
+      html =
+        '<small>Nearest airports</small>' +
+        nav
+          .nearest(s, type)
+          .map(({ airport, distance }) => airportRow(airport, rnd(distance / NM) + ' nm', buttons))
+          .join('');
+    box.innerHTML = html;
   }
   change(el) {
     const k = el.dataset.key,
@@ -385,13 +519,15 @@ export class Panels {
       v = clamp(Number(v), +el.min, +el.max);
       el.value = v;
     }
-    if (k === 'dest') g.nav.setApproach(v);
-    else if (k.startsWith('target')) g.s[k] = v;
+    if (k === 'dest') {
+      g.nav.setApproach(v);
+      this.runwayList();
+    } else if (k.startsWith('target')) g.flight.select(k, v);
     else if (k === 'weather' || k === 'hour') {
       $(k).value = v;
       $(k).onchange();
       this.open(this.name);
-    } else g.cfg[k] = k === 'quality' ? Number(v) : v;
+    } else g.cfg[k] = k === 'quality' || k === 'radarRange' ? Number(v) : v;
     if (k === 'quality') {
       g.view.frame.quality = +v;
       g.view.resize();
@@ -415,10 +551,18 @@ export class Panels {
       route.push({ ...point, level, speed });
       $('routeError').textContent = '';
     };
-    if (el.dataset.strip) {
-      $('start').value = el.dataset.strip === '09R' ? 'runway' : el.dataset.strip;
-      this.close();
-      return;
+    const { land, via } = el.dataset;
+    if (land) {
+      const wx = g.weather.current;
+      g.nav.setApproach(land, g.type, wx?.surfaceWind ?? g.cfg.wind, wx?.surfaceSpeed ?? g.cfg.windSpeed);
+      $('search').value = '';
+      this.runwayList();
+      this.results();
+      g.tell('Destination ' + g.nav.dest.id);
+    }
+    if (via) {
+      const a = bestEnd(g.nav.airports.get(via).ends, g.type);
+      add({ id: via, lat: a.lat, lon: a.lon });
     }
     if (el.dataset.fail) g.flight.fail(el.dataset.fail);
     switch (el.id) {
@@ -465,18 +609,6 @@ export class Panels {
       case 'addCity':
         add(cities[+this.content.querySelector('[data-key="point"]').value]);
         break;
-      case 'addAir':
-      case 'destAir': {
-        const code = $('icao').value.trim().toUpperCase(),
-          a = code === 'EGLL' ? { ...runways[0], id: 'EGLL' } : g.nav.airports.get(code);
-        $('routeError').textContent = a ? '' : 'No supported runway found. Use an ICAO code.';
-        if (a && el.id === 'addAir') add(a);
-        else if (a) {
-          g.nav.setApproach(code === 'EGLL' ? '09L' : code);
-          this.open('fms');
-        }
-        break;
-      }
       case 'skip':
         route.shift();
         break;
@@ -502,6 +634,39 @@ export class Panels {
       s = g.s,
       nav = g.nav,
       c = g.cfg;
+    if ($('wxRadar')) drawRadar($('wxRadar'),g.s);
+    if ($('wxNow') && g.weather.current) {
+      const wx = g.weather.current, live = c.weather === 'live', report = g.weather.report;
+      const asUTC = sec => new Date(sec*1000).toISOString().slice(11,16)+' UTC';
+      let source = live ? g.weather.status + (report ? ' · Open-Meteo · '+asUTC(report.observed) : '') : 'Simulated';
+      if(live && report) {
+        const age=sec=>Math.max(0,Math.floor((Date.now()/1000-sec)/60))+' min ago';
+        source+=' ('+age(report.observed)+') / '+(report.grid?.filter(Boolean).length??1)+' points';
+        if(g.weather.stationDistance<32) {
+          const st=g.weather.station;
+          source+='<br>METAR '+st.code+' / '+rnd(g.weather.stationDistance)+' km / '+asUTC(st.observed)+' ('+age(st.observed)+')';
+        }
+      }
+      const summary = tiles([
+        ['Wind',rnd(wx.wind)%360+'° / '+rnd(wx.windSpeed)+' kt'],
+        ['Outside air',wx.actualTemp.toFixed(1)+' °C'],
+        ['Pressure',rnd(wx.pressure)+' hPa'],
+        ['Visibility',wx.visibility.toFixed(1)+' km'],
+        [wx.cover<.03?'High cirrus':cloudNames[wx.kind],rnd((wx.cover<.03?wx.highCover:wx.cover)*100)+'%'],
+        ['Base MSL',wx.cover<.03?(wx.highCover>.03?'29,856 ft':'Clear'):rnd(wx.base*3.281)+' ft'],
+        [wx.surfaceSnow>.5?'Snow (water)':'Rain at surface',wx.precip.toFixed(1)+' mm/h'],
+        ...(live && report ? [['Dew point',g.weather.local.dew.toFixed(1)+' &deg;C'],
+          ['Freezing level',rnd(wx.freezing*3.281)+' ft MSL']] : []),
+        ['Middle deck',wx.midCover>.01 ? rnd(wx.midCover*100)+'% / '+rnd(wx.midBase*3.281)+' ft' : 'Clear'],
+        ['Vertical wind',(wx.updraft>0?'+':'')+rnd(wx.updraft*196.85)+' ft/min'],
+        ['Icing',wx.icing>.1?'Risk':'Low',wx.icing>.1?'warn':''],
+        ['Turbulence',wx.turbulence>.5?'Heavy':wx.turbulence>.15?'Moderate':'Light'],
+        ['Surface wind',rnd(wx.surfaceWind)%360+'° / '+rnd(wx.surfaceSpeed)+' kt'],
+        ['Humidity',rnd(wx.humidity)+'%'],
+        ['Runway',wx.wetness<.1?'Dry':wx.surfaceSnow>.5?'Snow':'Wet'],
+      ])+'<p>'+source+' · '+s.lat.toFixed(2)+'°, '+s.lon.toFixed(2)+'°</p>';
+      if ($('wxNow').innerHTML !== summary) $('wxNow').innerHTML = summary;
+    }
     if ($('mass')) {
       const a = g.flight.spec,
         w = a.emptyMass + (a.maxFuel * c.fuelPct) / 100 + (a.maxPayload * c.payloadPct) / 100;
@@ -515,36 +680,57 @@ export class Panels {
       const k = b.dataset.do;
       b.classList.toggle(
         'on',
-        !!(k === 'fuel' ? s.fuelOn : k.startsWith('start') ? s.engineRunning[+k.slice(-1) - 1] : s[k]),
+        !!(k === 'fuel' ? s.fuelOn : k === 'managed' ? s.speedManaged : k.startsWith('start') ? s.engineRunning[+k.slice(-1) - 1] : s[k]),
       );
     }
     if ($('telemetry')) {
-      $('telemetry').textContent =
-        'Engine ' +
-        s.engines.map((n) => rnd(n * 100) + '%').join('  /  ') +
-        (g.jet ? '   APU ' + rnd(s.apuRpm * 100) + '%' : '') +
-        '\nBattery ' +
-        rnd(s.batteryCharge * 100) +
-        '%   ·   ' +
-        (g.jet
-          ? 'Hyd G ' +
-            rnd((s.greenPressure ?? s.hydraulicPressure) * 100) +
-            '% / Y ' +
-            rnd((s.yellowPressure ?? s.hydraulicPressure) * 100) +
-            '%  ·  Cabin ' +
-            rnd(s.cabinAltitude || 0) +
-            ' ft'
-          : 'Mixture ' + rnd(s.mixture * 100) + '% · Tank ' + (s.tank || 'BOTH')) +
-        '\nTanks L / R  ' +
-        g.flight.tanks.map((n) => n.toFixed(1)).join(' / ') +
-        ' kg\nFlow ' +
-        rnd(s.fuelFlow) +
-        ' kg/h   ·   ' +
-        rnd(s.mass) +
-        ' kg   ·   ' +
-        s.gLoad.toFixed(2) +
-        ' g' +
-        (s.damage ? '   ·   Damage ' + rnd(100 * s.damage) + '%' : '');
+      const tanks = g.flight.tanks,
+        fuelMax = g.flight.spec.maxFuel / tanks.length,
+        state = (v, lo) => (v < lo ? 'warn' : 'ok');
+      $('telemetry').innerHTML =
+        tiles(
+          s.engines.map((n, i) => [
+            'ENGINE ' + (i + 1),
+            rnd(n * 100) + '%',
+            s.failures['engine' + (i + 1)] ? 'bad' : s.engineRunning[i] ? 'ok' : 'off',
+            n,
+          ]),
+          'engines',
+        ) +
+        tiles([
+          ...(g.jet ? [['APU', rnd(s.apuRpm * 100) + '%', s.apuRpm > 0.83 ? 'ok' : 'off', s.apuRpm]] : []),
+          ['BATTERY', rnd(s.batteryCharge * 100) + '%', state(s.batteryCharge, 0.25), s.batteryCharge],
+          ...(g.jet
+            ? [
+                [
+                  'HYD GREEN',
+                  rnd((s.greenPressure ?? s.hydraulicPressure) * 100) + '%',
+                  state(s.greenPressure ?? s.hydraulicPressure, 0.5),
+                  s.greenPressure ?? s.hydraulicPressure,
+                ],
+                [
+                  'HYD YELLOW',
+                  rnd((s.yellowPressure ?? s.hydraulicPressure) * 100) + '%',
+                  state(s.yellowPressure ?? s.hydraulicPressure, 0.5),
+                  s.yellowPressure ?? s.hydraulicPressure,
+                ],
+                ['CABIN ALT', num1(s.cabinAltitude || 0) + ' ft', (s.cabinAltitude || 0) > 8000 ? 'bad' : ''],
+              ]
+            : [
+                ['MIXTURE', rnd(s.mixture * 100) + '%', '', s.mixture],
+                ['TANK', s.tank || 'BOTH'],
+              ]),
+          ...tanks.map((n, i) => [
+            tanks.length === 2 ? (i ? 'FUEL RIGHT' : 'FUEL LEFT') : 'TANK ' + (i + 1),
+            num1(n) + ' kg',
+            n / fuelMax < 0.1 ? 'warn' : '',
+            n / fuelMax,
+          ]),
+          ['FUEL FLOW', num1(s.fuelFlow) + ' kg/h'],
+          ['MASS', num1(s.mass) + ' kg'],
+          ['LOAD', s.gLoad.toFixed(2) + ' g', Math.abs(s.gLoad - 1) > 1 ? 'warn' : ''],
+          ...(s.damage ? [['DAMAGE', rnd(100 * s.damage) + '%', 'bad', s.damage]] : []),
+        ]);
       for (const b of this.content.querySelectorAll('[data-fail]'))
         b.classList.toggle('fault', !!s.failures[b.dataset.fail]);
       const fault = Object.keys(s.failures).find((k) => s.failures[k]);
@@ -570,25 +756,24 @@ export class Panels {
     if ($('navInfo')) {
       this.syncTargets();
       const info = nav.info;
-      $('navInfo').textContent =
-        info.name +
-        '  ·  ' +
-        heading(info.heading) +
-        '  ·  ' +
-        (info.distance / NM).toFixed(1) +
-        ' nm   ·   GS ' +
-        rnd(s.groundSpeed) +
-        ' kt\n' +
+      const gs = (s.alt - info.glide) / 0.3048;
+      $('navInfo').innerHTML =
+        tiles([
+          ['NEXT', info.name],
+          ['BEARING', heading(info.heading)],
+          ['DISTANCE', (info.distance / NM).toFixed(1) + ' nm'],
+          ['GND SPEED', rnd(s.groundSpeed) + ' kt'],
+        ], 'quad') +
+        '<div class="devs"><b>' +
         info.target +
-        '   LOC ' +
-        rnd(info.cross) +
-        ' m   ·   G/S ' +
-        rnd((s.alt - info.glide) / 0.3048) +
-        ' ft\n' +
+        '</b>' +
+        dev('LOC', (Math.abs(info.cross) > 2000 ? (Math.abs(info.cross) / NM).toFixed(1) + ' nm ' : rnd(Math.abs(info.cross)) + ' m ') + (info.cross > 0 ? 'left' : 'right'), -info.cross / 300, ['L', 'R']) +
+        dev('G/S', (gs > 0 ? '+' : '') + rnd(gs) + ' ft', gs / 300, ['LOW', 'HIGH']) +
+        '</div><small class="pos">' +
         s.lat.toFixed(4) +
         '°, ' +
         s.lon.toFixed(4) +
-        '°';
+        '°</small>';
       if ($('routeList'))
         $('routeList').textContent = nav.route
           .map(
@@ -645,18 +830,18 @@ export class Panels {
     ctx.lineWidth = 4;
     ctx.stroke();
     ctx.fillStyle = '#99dcec';
-    for (const p of [...cities, ...nav.visible.map((i) => i.r), ...runways, ...nav.route, nav.dest]) {
+    for (const p of [...cities, ...nav.visible, ...nav.airports.get('EGLL').ends, ...nav.route, nav.dest]) {
       const [x, y] = xy(p);
       if (Math.abs(x) > 355 || Math.abs(y) > 305) continue;
       if (p.length) {
         ctx.save();
         ctx.translate(x, y);
-        ctx.rotate(p.heading * DEG);
+        ctx.rotate((p.heading ?? p.course) * DEG);
         ctx.fillRect(-3, 0, 6, -Math.max(8, (p.length * 280) / (this.zoom * NM)));
         ctx.restore();
       }
       if (p.length && this.zoom > 15 && p !== nav.dest) continue;
-      ctx.fillText(p.id, x + 6, y - 6);
+      ctx.fillText(p.id ?? p.airport, x + 6, y - 6);
     }
     ctx.rotate(s.heading * DEG);
     ctx.fillStyle = 'white';

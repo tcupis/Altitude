@@ -1,7 +1,12 @@
+import { despike } from './despike.js';
 import { loadBuildingHeights, buildingHeight as lidarHeight } from './heights.js';
 const lidar = loadBuildingHeights();
-import earcut from './earcut.js';
+import { buildBuildings, CLASS, inRing } from './buildings.js';
+import { planRoads, buildBridges, lampArray, bridged } from './roads.js';
 import { decodeTile } from './mvt.js';
+import { terrainPhoto } from './imagery.js';
+import { airfieldGround } from './airfield-ground.js';
+import { buildAirfield } from './airfield.js';
 import {
   seededRandom,
   tileSpace,
@@ -20,13 +25,7 @@ import { SEED_VECTOR, SEED_DEM } from './seed-index.js';
 
 const TERRARIUM = 'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/';
 const TILE_JSON = 'https://tiles.openfreemap.org/planet';
-// Sentinel-2 cloudless 2016 by EOX IT Services GmbH (CC BY 4.0). Real 10 m data
-// stops at zoom 13; deeper tiles crop and enlarge their zoom-13 parent.
-const IMAGERY = 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/';
-const IMAGERY_ZOOM = 13;
-const IMAGERY_CACHE_LIMIT = 48;
-const imageryCache = new Map();
-const DEM_CACHE_LIMIT = 72;
+const DEM_CACHE_LIMIT = 32;
 const demCache = new Map();
 let vectorTemplate;
 let vectorTemplatePromise;
@@ -45,34 +44,6 @@ async function response(url) {
   } finally {
     clearTimeout(timer);
   }
-}
-
-// Resolves to { bitmap, sx, sy, size } (a source rectangle) or null when unavailable.
-async function imagery(z, x, y) {
-  const iz = Math.min(z, IMAGERY_ZOOM),
-    shift = z - iz,
-    ix = x >> shift,
-    iy = y >> shift,
-    key = `${iz}/${ix}/${iy}`;
-  let entry = imageryCache.get(key);
-  if (!entry) {
-    entry = response(`${IMAGERY}${iz}/${iy}/${ix}.jpg`)
-      .then((r) => r.blob())
-      .then((blob) => createImageBitmap(blob));
-    entry.catch(() => imageryCache.delete(key));
-    imageryCache.set(key, entry);
-    if (imageryCache.size > IMAGERY_CACHE_LIMIT) {
-      const oldest = imageryCache.keys().next().value;
-      imageryCache.get(oldest).then((b) => b.close(), () => {});
-      imageryCache.delete(oldest);
-    }
-  } else {
-    imageryCache.delete(key);
-    imageryCache.set(key, entry);
-  }
-  const bitmap = await entry;
-  const size = bitmap.width >> shift;
-  return { bitmap, sx: (x - (ix << shift)) * size, sy: (y - (iy << shift)) * size, size };
 }
 
 async function template() {
@@ -113,6 +84,28 @@ async function vectorTile(z, x, y) {
   return decodeTile(buffer);
 }
 
+// Runways placed and levelled for the terrain, shared by every job in this worker.
+const airfields = airfieldGround({ getDEM: (z, x, y) => getDEM(z, x, y), vectorTile });
+
+// Terrain mesh heights of one tile, with any runways laid into the ground.
+async function tileHeights(space, size, rawHeights, runways) {
+  const cell = space.span / (size - 1);
+  const level = runways?.length
+    ? await airfields.shaper(runways, cell, [space.geo(0, 0), space.geo(1, 0), space.geo(0, 1), space.geo(1, 1)]).catch(() => null)
+    : null;
+  const heights = new Float32Array(size * size);
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const u = i / (size - 1),
+        v = j / (size - 1),
+        geo = space.geo(u, v),
+        h = Math.max(0, rawHeights(u, v));
+      heights[j * size + i] = flattenHeight(...geo, level ? level(...geo, h) : h);
+    }
+  }
+  return heights;
+}
+
 async function fetchDEM(z, x, y) {
   const key = tileKey(z, x, y);
   let result;
@@ -132,7 +125,57 @@ async function fetchDEM(z, x, y) {
   for (let i = 0; i < heights.length; i++) {
     heights[i] = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;
   }
+  // Sample spacing in metres: 40075 km around the equator, less towards the poles.
+  const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / 2 ** z)));
+  despike(heights, canvas.width, (40075017 * Math.cos(lat)) / 2 ** z / canvas.width);
   return { heights, size: canvas.width };
+}
+
+// A neighbour's bridges and water only, for bridges that cross the tile edge.
+const besideCache = new Map();
+function beside(z, x, y) {
+  const key = tileKey(z, x, y);
+  let entry = besideCache.get(key);
+  if (!entry) {
+    entry = Promise.race([vectorTile(z, x, y), new Promise((_, no) => setTimeout(no, 2500, new Error('slow')))]).then((layers) => ({
+      transportation: (layers.transportation || []).filter(bridged),
+      water: layers.water,
+    }));
+    entry.catch(() => besideCache.delete(key));
+    besideCache.set(key, entry);
+    if (besideCache.size > 24) besideCache.delete(besideCache.keys().next().value);
+  }
+  return entry;
+}
+
+// Level 13 map tiles merge buildings into blocks without heights. The tall ones
+// come from the four tiles below, so skylines stand at their real height.
+const TALL = 28;
+const towerCache = new Map();
+function towers(x, y) {
+  const key = x + '/' + y;
+  let entry = towerCache.get(key);
+  if (!entry) {
+    entry = vectorTile(14, x, y).then((layers) =>
+      (layers.building || []).filter((f) => f.type === 3 && Number(f.properties.render_height) >= TALL && !f.properties.hide_3d));
+    entry.catch(() => towerCache.delete(key));
+    towerCache.set(key, entry);
+    if (towerCache.size > 48) towerCache.delete(towerCache.keys().next().value);
+  }
+  return entry;
+}
+async function skyline(x, y) {
+  const quarters = await Promise.all([0, 1, 2, 3].map(async (i) => {
+    const [dx, dy] = [i % 2, i >> 1];
+    const found = await Promise.race([towers(x * 2 + dx, y * 2 + dy), new Promise((r) => setTimeout(r, 3000, []))]).catch(() => []);
+    return found.flatMap((f) => {
+      // One feature can hold many buildings: keep those centred in this quarter.
+      const paths = f.paths.map((ring) => ring.map(([u, v]) => [(u + dx) / 2, (v + dy) / 2]));
+      const [u, v] = f.paths[0].reduce((s, p) => [s[0] + p[0], s[1] + p[1]], [0, 0]).map((s) => s / f.paths[0].length);
+      return f.paths.length === 1 && (u < 0 || v < 0 || u >= 1 || v >= 1) ? [] : [{ ...f, paths }];
+    });
+  }));
+  return quarters.flat().sort((a, b) => b.properties.render_height - a.properties.render_height).slice(0, 1600);
 }
 
 function getDEM(z, x, y) {
@@ -214,8 +257,48 @@ function paintPolygons(ctx, features, size, color) {
   }
 }
 
-function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
-  const size = z === 14 ? 768 : z >= 10 ? 512 : 256;
+// Broken lines of surf along the sea's edge.
+function surf(ctx, water, size, space, random) {
+  const m = size / space.span;
+  ctx.save();
+  ctx.lineJoin = ctx.lineCap = 'round';
+  for (const [width, alpha, on, off] of [[15, 0.22, 60, 25], [8, 0.4, 34, 22], [4, 0.6, 18, 26]]) {
+    ctx.strokeStyle = `rgba(226,232,228,${alpha})`;
+    ctx.lineWidth = Math.max(0.6, width * m);
+    ctx.setLineDash(Array.from({ length: 14 }, (_, i) => (i % 2 ? off : on) * (0.4 + random() * 1.3) * m));
+    for (const f of water || []) {
+      if (f.type !== 3 || f.properties.class !== 'ocean') continue;
+      path(ctx, f.paths, size, true);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+// Width in metres of the runway a mapped line belongs to, or 0 for grass.
+function runwayWidth(line, space, runways) {
+  const [u, v] = line[line.length >> 1],
+    [lat, lon] = space.geo(u, v);
+  let near = 400,
+    width = runways.length ? 18 : 45;
+  for (const r of runways) {
+    const k = 111195 * Math.cos((lat * Math.PI) / 180),
+      dx = longitudeDelta(r.lo, r.lon) * k,
+      dy = (r.la - r.lat) * 111195,
+      x = longitudeDelta(lon, r.lon) * k,
+      y = (lat - r.lat) * 111195,
+      t = clamp((x * dx + y * dy) / (dx * dx + dy * dy), 0, 1),
+      d = Math.hypot(x - dx * t, y - dy * t);
+    if (d < near) {
+      near = d;
+      width = r.paved ? r.width : 0;
+    }
+  }
+  return width;
+}
+
+function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, aerial, runways = []) {
+  const size = z === 14 ? 1024 : z >= 10 ? 512 : 256;
   const canvas = new OffscreenCanvas(size, size),
     ctx = canvas.getContext('2d');
   const baseSize = 128;
@@ -224,6 +307,9 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
   const pixels = baseCtx.createImageData(baseSize, baseSize);
   const sea = baseCtx.createImageData(baseSize, baseSize);
   let seaPixels = 0;
+  // The map marks the sea. Low ground stands in for it only while the map is missing,
+  // because polders and deserts can lie below sea level.
+  const mapped = Object.keys(layers).length > 0;
   const random = seededRandom(z * 1000003 + x * 1297 + y);
   const lat = Math.abs(space.lat);
   for (let py = 0; py < baseSize; py++) {
@@ -252,7 +338,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
         b += (222 - b) * amount;
       }
       const i = (py * baseSize + px) * 4;
-      if (hasDEM && h < -1) {
+      if (hasDEM && !mapped && h < -1) {
         r = 42;
         g = 87;
         b = 108;
@@ -269,15 +355,10 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
   baseCtx.putImageData(pixels, 0, 0);
   ctx.drawImage(base, 0, 0, size, size);
   if (photo) {
-    // Sentinel-2 composites are dark and saturated next to the sky and models.
-    ctx.filter = 'brightness(1.16) saturate(0.82) contrast(1.06)';
     ctx.imageSmoothingQuality = 'high';
     try {
-      ctx.drawImage(photo.bitmap, photo.sx, photo.sy, photo.size, photo.size, 0, 0, size, size);
-    } catch {
-      photo = null; // evicted from the cache meanwhile: keep the painted cover
-    }
-    ctx.filter = 'none';
+      ctx.drawImage(photo, 0, 0, size, size);
+    } catch { photo = null; }
   }
   // The special airport's runways, taxiways and structures are supplied separately.
   const [nwX, nwY] = tileXY(AIRPORT.maxLat, AIRPORT.minLon, z);
@@ -292,42 +373,60 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
     paintPolygons(ctx, layers.park, size, () => '#789052');
     paintPolygons(ctx, layers.landcover, size, (f) => LANDCOVER[f.properties.class]);
   }
-  paintPolygons(ctx, layers.water, size, () => '#386d87');
+  // Seen only where the ground is too steep for the water shader: cliff feet.
+  paintPolygons(ctx, layers.water, size, () => '#2b4448');
+  if (z >= 13) surf(ctx, layers.water, size, space, random);
   ctx.lineJoin = ctx.lineCap = 'round';
   for (const river of layers.waterway || []) {
     if (river.type !== 2 || river.properties.brunnel === 'tunnel') continue;
+    const stream = !/river|canal/.test(river.properties.class);
+    if (stream && z < 14) continue;
     path(ctx, river.paths, size, false);
-    ctx.strokeStyle = '#477789';
+    ctx.strokeStyle = stream ? 'rgba(52,64,50,.45)' : '#47606a';
     ctx.lineWidth = Math.max(0.75, ((river.properties.class === 'river' ? 8 : 2.5) / space.span) * size);
     ctx.stroke();
   }
-  paintPolygons(ctx, layers.aeroway, size, (f) => (f.properties.class === 'runway' ? '#797d7c' : '#9b9b8f'));
+  // The airfield boundary is mostly grass or sand: leave what the photo shows.
+  const PAVED = { runway: '#797d7c', aerodrome: photo ? null : '#84935c', heliport: photo ? null : '#84935c' };
+  paintPolygons(ctx, layers.aeroway, size, (f) => (f.properties.class in PAVED ? PAVED[f.properties.class] : '#9b9b8f'));
   for (const taxiway of layers.aeroway || []) {
     if (taxiway.type !== 2) continue;
+    // Grass strips keep the colour of the photo.
+    const wide = taxiway.properties.class === 'runway' ? runwayWidth(taxiway.paths[0], space, runways) : 15;
+    if (!wide) continue;
     path(ctx, taxiway.paths, size, false);
     ctx.strokeStyle = '#8b8c85';
-    ctx.lineWidth = Math.max(0.8, ((taxiway.properties.class === 'runway' ? 45 : 15) / space.span) * size);
+    ctx.lineWidth = Math.max(0.8, (wide / space.span) * size);
     ctx.stroke();
   }
   const roads = (layers.transportation || []).filter(
-    (f) => f.type === 2 && ROAD[f.properties.class] && f.properties.brunnel !== 'tunnel',
+    (f) => f.type === 2 && ROAD[f.properties.class] && f.properties.brunnel !== 'tunnel' && !(z >= 13 && bridged(f)),
   );
   roads.sort((a, b) => ROAD[a.properties.class] - ROAD[b.properties.class]);
-  // Over imagery the mapped roads sharpen what the 10 m photo blurs, so soften them.
-  if (photo) ctx.globalAlpha = 0.72;
   for (const road of roads) {
     const cls = road.properties.class;
-    if ((cls === 'path' || cls === 'track') && z < 13) continue;
-    const width = Math.max(z >= 13 ? 0.75 : 0.65, (ROAD[cls] / space.span) * size);
+    const rough = cls === 'path' || cls === 'track',
+      rail = cls === 'rail' || cls === 'transit';
+    if (rough && z < 14) continue;
+    // Thin lines fade with their true width instead of growing to a full pixel,
+    // so distant tiles do not turn into a road map.
+    const real = (ROAD[cls] * 0.82 * size) / space.span,
+      width = Math.max(1, real),
+      cover = Math.min(1, real / width + 0.12);
     path(ctx, road.paths, size, false);
-    ctx.strokeStyle = cls === 'rail' || cls === 'transit' ? '#5e5d54' : '#716f65';
-    ctx.lineWidth = width + Math.min(1.2, width * 0.22);
-    ctx.stroke();
-    ctx.strokeStyle = ROAD[cls] >= 11 ? '#c0b8a0' : cls === 'track' || cls === 'path' ? '#9e977a' : '#a5a49a';
+    ctx.globalAlpha = (photo ? (rough ? 0.3 : aerial ? 0.45 : 0.82) : 1) * cover;
+    ctx.strokeStyle = rail ? '#6d665c' : rough ? '#a2947a' : ROAD[cls] >= 11 ? '#7d7c79' : '#86837c';
     ctx.lineWidth = width;
     ctx.stroke();
+    if (real > 5) {
+      // Centre reservation or lane line on wide roads seen close up.
+      ctx.globalAlpha *= 0.5;
+      ctx.strokeStyle = '#c9c7bd';
+      ctx.lineWidth = Math.max(0.6, (0.4 * size) / space.span);
+      ctx.stroke();
+    }
   }
-  if (photo) ctx.globalAlpha = 0.35;
+  ctx.globalAlpha = photo ? (aerial ? 0.15 : 0.35) : 1;
   paintPolygons(ctx, layers.building, size, () => '#90887d');
   ctx.globalAlpha = 1;
   ctx.restore();
@@ -338,12 +437,12 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo) {
   for (let i = 0; i < grain.data.length; i += 4) {
     const shade = random() > 0.5 ? 255 : 0;
     grain.data[i] = grain.data[i + 1] = grain.data[i + 2] = shade;
-    grain.data[i + 3] = Math.round(random() * (photo ? 12 : 22));
+    grain.data[i + 3] = Math.round(random() * (photo ? 7 : 22));
   }
   noiseCtx.putImageData(grain, 0, 0);
   ctx.fillStyle = ctx.createPattern(noiseCanvas, 'repeat');
   ctx.fillRect(0, 0, size, size);
-  const data = paintData(z, x, y, space, size >> 1, layers, seaPixels ? sea : null);
+  const data = paintData(z, x, y, space, size >> 1, layers, seaPixels ? sea : null, lamps);
   return { texture: canvas.transferToImageBitmap(), data };
 }
 
@@ -353,7 +452,7 @@ const GLOW = { motorway: 210, trunk: 190, primary: 170, secondary: 135, tertiary
 // Per-tile surface data for the terrain shader, in linear channels:
 // R water (polygons, rivers and DEM sea), G night lighting (roads and buildings),
 // B vegetation (255 wood, 170 grass, 110 fields, 60 built-up).
-function paintData(z, x, y, space, size, layers, sea) {
+function paintData(z, x, y, space, size, layers, sea, lamps) {
   const canvas = new OffscreenCanvas(size, size),
     ctx = canvas.getContext('2d');
   ctx.fillStyle = '#000';
@@ -369,9 +468,21 @@ function paintData(z, x, y, space, size, layers, sea) {
     ctx.drawImage(grid, 0, 0, size, size);
   }
   paintPolygons(ctx, layers.water, size, () => '#f00');
+  if (z >= 13) {
+    // Let the painted surf show through the water shader.
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.strokeStyle = 'rgb(105,255,255)';
+    ctx.lineWidth = (11 / space.span) * size;
+    for (const f of layers.water || []) {
+      if (f.type !== 3 || f.properties.class !== 'ocean') continue;
+      path(ctx, f.paths, size, true);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+  }
   ctx.lineJoin = ctx.lineCap = 'round';
   for (const river of layers.waterway || []) {
-    if (river.type !== 2 || river.properties.brunnel === 'tunnel') continue;
+    if (river.type !== 2 || river.properties.brunnel === 'tunnel' || !/river|canal/.test(river.properties.class)) continue;
     path(ctx, river.paths, size, false);
     ctx.strokeStyle = '#f00';
     ctx.lineWidth = Math.max(0.75, ((river.properties.class === 'river' ? 8 : 2.5) / space.span) * size);
@@ -379,66 +490,225 @@ function paintData(z, x, y, space, size, layers, sea) {
   }
   for (const road of layers.transportation || []) {
     const glow = GLOW[road.properties.class];
-    if (road.type !== 2 || !glow || road.properties.brunnel === 'tunnel') continue;
+    if (road.type !== 2 || !glow || road.properties.brunnel === 'tunnel' || (lamps && bridged(road))) continue;
     path(ctx, road.paths, size, false);
-    ctx.strokeStyle = `rgb(0,${glow},0)`;
+    // Near tiles get a pool under each lamp; far ones an even glow.
+    ctx.strokeStyle = `rgb(0,${lamps ? Math.round(glow * 0.28) : glow},0)`;
     ctx.lineWidth = Math.max(0.8, ((ROAD[road.properties.class] * 1.6) / space.span) * size);
     ctx.stroke();
   }
   paintPolygons(ctx, layers.building, size, () => 'rgb(0,48,0)');
+  if (lamps?.length) {
+    const r = Math.max(2.5, (19 / space.span) * size),
+      n = 32,
+      pool = new OffscreenCanvas(n, n),
+      p = pool.getContext('2d'),
+      g = p.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
+    for (const [at, v] of [[0, 1], [0.2, 0.86], [0.45, 0.45], [0.7, 0.15], [1, 0]]) g.addColorStop(at, `rgba(0,190,0,${v})`);
+    p.fillStyle = g;
+    p.fillRect(0, 0, n, n);
+    for (const l of lamps) ctx.drawImage(pool, l.road[0] * size - r, l.road[1] * size - r, r * 2, r * 2);
+  }
   return canvas.transferToImageBitmap();
 }
 
-function ringArea(ring) {
-  let sum = 0;
-  for (let i = 0; i < ring.length; i++) {
-    const a = ring[i],
-      b = ring[(i + 1) % ring.length];
-    sum += a[0] * b[1] - b[0] * a[1];
+// Land-use raster: which class, building or road covers a point of the tile.
+// R class code, G building, B road/water (no planting), A unused.
+const USE = { wood: 5, park: 6, field: 7 };
+const CODE = {
+  residential: CLASS.residential, commercial: CLASS.commercial, retail: CLASS.commercial,
+  industrial: CLASS.industrial, railway: CLASS.industrial, military: CLASS.industrial,
+  school: CLASS.civic, hospital: CLASS.civic, stadium: CLASS.civic, university: CLASS.civic,
+};
+const COVER = { wood: USE.wood, grass: USE.park, farmland: USE.field };
+function landRaster(space, layers) {
+  const size = 512,
+    canvas = new OffscreenCanvas(size, size),
+    ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  const code = (v) => (v ? `rgb(${v * 20},0,0)` : null);
+  paintPolygons(ctx, layers.landuse, size, (f) => code(CODE[f.properties.class]));
+  paintPolygons(ctx, layers.landcover, size, (f) => code(COVER[f.properties.class]));
+  paintPolygons(ctx, layers.park, size, () => code(USE.park));
+  ctx.globalCompositeOperation = 'lighter';
+  paintPolygons(ctx, layers.building, size, () => '#0f0');
+  paintPolygons(ctx, layers.water, size, () => '#00f');
+  paintPolygons(ctx, layers.aeroway, size, () => '#00f');
+  ctx.lineCap = 'round';
+  // No trees on taxiways that are mapped as lines.
+  for (const way of layers.aeroway || []) {
+    if (way.type !== 2) continue;
+    path(ctx, way.paths, size, false);
+    ctx.strokeStyle = '#00f';
+    ctx.lineWidth = (34 / space.span) * size;
+    ctx.stroke();
   }
-  return sum * 0.5;
-}
-
-function ringsToPolygons(paths) {
-  const polygons = [];
-  let orientation;
-  for (const ring of paths) {
-    const area = ringArea(ring);
-    if (ring.length < 3 || Math.abs(area) < 1e-12) continue;
-    if (orientation === undefined) orientation = Math.sign(area);
-    if (Math.sign(area) === orientation || !polygons.length) polygons.push([ring]);
-    else polygons.at(-1).push(ring);
+  for (const road of layers.transportation || []) {
+    const width = ROAD[road.properties.class];
+    if (road.type !== 2 || !width || road.properties.brunnel === 'tunnel') continue;
+    path(ctx, road.paths, size, false);
+    ctx.strokeStyle = '#00f';
+    ctx.lineWidth = Math.max(1, (width * 0.9 / space.span) * size);
+    ctx.stroke();
   }
-  return polygons;
+  const px = ctx.getImageData(0, 0, size, size).data;
+  const at = (u, v) => (clamp(Math.floor(v * size), 0, size - 1) * size + clamp(Math.floor(u * size), 0, size - 1)) * 4;
+  return {
+    built: (u, v) => px[at(u, v) + 1] >= 90,
+    // Built-up: the land use says so, or buildings stand all around.
+    town: (u, v) => {
+      const use = Math.round(px[at(u, v)] / 20);
+      if (use >= 1 && use <= 4) return true;
+      if (use === USE.wood || use === USE.field) return false;
+      let near = 0;
+      for (let i = 0; i < 12; i++) near += px[at(u + (Math.cos(i * 2.4) * (12 + i * 5)) / space.span, v + (Math.sin(i * 2.4) * (12 + i * 5)) / space.span) + 1] >= 90;
+      return near >= 2;
+    },
+    use: (u, v) => Math.round(px[at(u, v)] / 20),
+    free: (u, v) => {
+      const i = at(u, v);
+      return px[i + 1] < 90 && px[i + 2] < 90;
+    },
+  };
 }
 
-function inRing(u, v, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [ax, ay] = ring[i],
-      [bx, by] = ring[j];
-    if (ay > v !== by > v && u < ((bx - ax) * (v - ay)) / (by - ay) + ax) inside = !inside;
+// Where the photo shows trees: green that is darker than its surroundings picks
+// out hedgerows and copses, and dark green on its own means closed woodland.
+function photoTrees(canvas) {
+  const n = 256,
+    read = (size) => {
+      const c = new OffscreenCanvas(size, size),
+        ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(canvas, 0, 0, size, size);
+      return ctx.getImageData(0, 0, size, size).data;
+    };
+  const fine = read(n),
+    broad = read(16);
+  const lum = (d, i) => d[i] * 0.21 + d[i + 1] * 0.72 + d[i + 2] * 0.07;
+  const step = (a, b, x) => clamp((x - a) / (b - a), 0, 1);
+  return (u, v) => {
+    const i = (clamp(Math.floor(v * n), 0, n - 1) * n + clamp(Math.floor(u * n), 0, n - 1)) * 4,
+      j = (clamp(Math.floor(v * 16), 0, 15) * 16 + clamp(Math.floor(u * 16), 0, 15)) * 4;
+    const l = lum(fine, i),
+      mean = lum(broad, j),
+      green = step(-4, 8, fine[i + 1] - Math.max(fine[i], fine[i + 2]));
+    return {
+      cover: green * Math.max(step(0.06, 0.24, (mean - l) / Math.max(mean, 1)), step(84, 62, l)),
+      colour: [fine[i], fine[i + 1], fine[i + 2]],
+    };
+  };
+}
+
+// Trees are instanced: x, y, z, height, then crown width, tint, conifer and
+// arrival order as bytes. Woods, parks, gardens and field edges each get their
+// own density; rural lanes and streams carry hedgerow trees.
+function plantTrees(z, space, height, layers, land, blocked, random, photo) {
+  const near = z === 14,
+    spacing = near ? 10.5 : 19,
+    limit = near ? 5200 : 3600;
+  const cells = Math.floor(space.span / spacing),
+    share = { [USE.wood]: 0.82, [USE.park]: 0.07, [USE.field]: 0.006, 1: 0.2, 2: 0.03, 3: 0.015, 4: 0.07, 0: 0.018 };
+  const place = [],
+    look = [],
+    leaf = [];
+  const seen = photo && photoTrees(photo);
+  const add = (u, v, tall) => {
+    if (u < 0 || v < 0 || u >= 1 || v >= 1 || !land.free(u, v) || blocked(u, v)) return;
+    const ground = height(u, v),
+      lat = Math.abs(space.lat);
+    // Treeline falls with latitude; conifers take over below it.
+    const line = 2350 - Math.max(0, lat - 44) * 62;
+    if (ground > line) return;
+    const conifer = random() < clamp((ground - (line - 1450)) / 700, lat > 56 ? 0.55 : 0.06, 0.95);
+    const stunt = clamp((line - ground) / 260, 0.35, 1);
+    const high = tall * (0.65 + random() * 0.75) * stunt * (near ? 1 : 1.12) * (conifer ? 1.35 : 1);
+    place.push(...space.point(u, v, ground - 0.4), high);
+    leaf.push(...(seen ? seen(u, v).colour : [74, 88, 52]), 255);
+    look.push(
+      Math.round(clamp((conifer ? 0.2 : 0.42) + random() * 0.17 + (near ? 0 : 0.15), 0, 1) * 255),
+      Math.floor(random() * 256),
+      conifer ? 255 : 0,
+      Math.floor(random() * 256),
+    );
+  };
+  // Hedgerows first, so woods cannot use up the budget.
+  for (const line of [...(layers.transportation || []), ...(layers.waterway || [])]) {
+    const c = line.properties.class;
+    if (line.type !== 2 || !['minor', 'tertiary', 'secondary', 'track', 'service', 'stream', 'river', 'path'].includes(c)) continue;
+    const side = ((ROAD[c] || 5) / 2 + 4) / space.span;
+    for (const p of line.paths)
+      for (let i = 1; i < p.length && place.length < limit * 1.7; i++) {
+        const du = p[i][0] - p[i - 1][0],
+          dv = p[i][1] - p[i - 1][1],
+          len = Math.hypot(du, dv);
+        if (len < 1e-6) continue;
+        const steps = Math.floor((len * space.span) / (near ? 13 : 24));
+        for (let k = 0; k < steps; k++) {
+          const f = (k + random()) / steps,
+            s = random() < 0.5 ? -side : side,
+            u = p[i - 1][0] + du * f - (dv / len) * s,
+            v = p[i - 1][1] + dv * f + (du / len) * s;
+          const use = land.use(u, v);
+          const open = use === USE.field || use === USE.park || use === 0;
+          if (random() < (seen ? 0.06 + seen(u, v).cover * 0.8 : 0.4) * (open ? 1 : 0.4)) add(u, v, 8);
+        }
+      }
   }
-  return inside;
+  // Woods larger than the budget keep an even spread by thinning the grid.
+  let wooded = 0;
+  for (let j = 0; j < 24; j++) for (let i = 0; i < 24; i++) wooded += land.use((i + 0.5) / 24, (j + 0.5) / 24) === USE.wood;
+  if (seen)
+    for (let j = 0; j < 24; j++)
+      for (let i = 0; i < 24; i++) {
+        const u = (i + 0.5) / 24,
+          v = (j + 0.5) / 24;
+        if (land.use(u, v) !== USE.wood) wooded += seen(u, v).cover * 0.6;
+      }
+  const expected = (wooded / 576) * cells * cells * 0.82,
+    room = Math.max(400, limit - place.length / 4),
+    thin = Math.min(1, room / Math.max(1, expected));
+  for (let j = 0; j < cells; j++)
+    for (let i = 0; i < cells; i++) {
+      const u = (i + random()) / cells,
+        v = (j + random()) / cells,
+        use = land.use(u, v);
+      let chance = share[use] || 0;
+      if (seen && use !== USE.wood) chance = chance * 0.35 + seen(u, v).cover * (use === 1 ? 0.45 : use >= 2 && use <= 4 ? 0.2 : 0.62);
+      const full = chance > 0.3;
+      if (random() < chance * (full ? thin : 1) && look.length / 4 < limit)
+        add(u, v, full ? 13 * Math.min(1.35, 1 / Math.sqrt(thin)) : use === 1 ? 7.5 : 9.5);
+    }
+  return { place: new Float32Array(place), look: new Uint8Array(look), leaf: new Uint8Array(leaf), count: look.length / 4 };
 }
 
-function srgb(value) {
-  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-}
-function rgb(r, g, b) {
-  return [srgb(r / 255), srgb(g / 255), srgb(b / 255)];
+// Airport buildings: a terminal has gates along it, the rest are hangars and sheds.
+function airside(layers, space) {
+  const grounds = (layers.aeroway || []).filter((f) => f.type === 3 && f.properties.class === 'aerodrome').flatMap((f) => f.paths),
+    gates = (layers.aeroway || []).filter((f) => f.type === 1 && f.properties.class === 'gate').flatMap((f) => f.paths.map((p) => p[0]));
+  if (!grounds.length) return null;
+  return (u, v, area, shell) => {
+    if (area < 260 || !grounds.some((ring) => inRing(u, v, ring))) return null;
+    if (area < 1800) return 'hangar';
+    const reach = 45 / space.span;
+    const served = gates.length
+      ? gates.some((g) => inRing(g[0], g[1], shell) || shell.some((p, i) => {
+          const q = shell[(i + 1) % shell.length],
+            dx = q[0] - p[0],
+            dy = q[1] - p[1],
+            t = clamp(((g[0] - p[0]) * dx + (g[1] - p[1]) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+          return Math.hypot(p[0] + dx * t - g[0], p[1] + dy * t - g[1]) < reach;
+        }))
+      : area > 14000;
+    return served ? 'terminal' : 'hangar';
+  };
 }
 
-function buildDetails(z, x, y, space, height, layers, exclusions) {
+function buildDetails(z, x, y, space, height, layers, exclusions, photo, land, plan) {
   if (z < 13) return null;
-  const vertices = [],
-    colors = [];
   const random = seededRandom(x * 24131 + y * 113 + z * 326);
-  function triangle(a, b, c, color) {
-    vertices.push(...a, ...b, ...c);
-    colors.push(...color, ...color, ...color);
-  }
-  function blocked(u, v) {
+  const blocked = (u, v) => {
     const [lat, lon] = space.geo(u, v);
     if (airportBlend(lat, lon) === 0) return true;
     for (const item of exclusions) {
@@ -447,130 +717,42 @@ function buildDetails(z, x, y, space, height, layers, exclusions) {
       if (dx * dx + dy * dy < item.radius * item.radius) return true;
     }
     return false;
-  }
-  let buildings = 0;
-  if (z >= 13) {
-    for (const feature of layers.building || []) {
-      if (feature.type !== 3 || feature.properties.hide_3d) continue;
-      for (const rings of ringsToPolygons(feature.paths)) {
-        const shell = rings[0];
-        const u = shell.reduce((sum, p) => sum + p[0], 0) / shell.length;
-        const v = shell.reduce((sum, p) => sum + p[1], 0) / shell.length;
-        if (u < 0 || u >= 1 || v < 0 || v >= 1 || blocked(u, v)) continue;
-        if (++buildings > (z === 14 ? 3600 : 2400) || vertices.length > 1200000) break;
-        const area = Math.abs(ringArea(shell)) * space.span ** 2;
-        const ground = height(u, v);
-        // OpenMapTiles assigns a generic height to untagged roofs. Prefer LiDAR for those footprints.
-        const mapped = Number(feature.properties.render_height);
-        const measured = !mapped || mapped === 5 ? lidarHeight(...space.geo(u, v)) : 0;
-        const buildingHeight = clamp(
-          measured || mapped || (area < 90 ? 3.6 + random() * 3 : 6 + random() * 9),
-          2.5,
-          520,
-        );
-        const baseHeight = clamp(
-          Number(feature.properties.render_min_height) || 0,
-          0,
-          Math.max(0, buildingHeight - 1),
-        );
-        const highGround = shell.reduce((maximum, point) => Math.max(maximum, height(...point)), ground);
-        const topY = Math.max(ground + buildingHeight, highGround + 2);
-        const bottomY = ground + baseHeight - (baseHeight < 1 ? 0.6 : 0);
-        const points = [],
-          holes = [];
-        const shade = random();
-        const wall = rgb(152 + shade * 38, 143 + shade * 36, 128 + shade * 36);
-        const roof =
-          random() < 0.43
-            ? rgb(102 + shade * 42, 76 + shade * 28, 62 + shade * 23)
-            : rgb(105 + shade * 35, 103 + shade * 35, 99 + shade * 32);
-        for (let i = 0; i < rings.length; i++) {
-          if (i) holes.push(points.length / 2);
-          const ring = rings[i];
-          for (let j = 0; j < ring.length; j++) {
-            const a = ring[j],
-              b = ring[(j + 1) % ring.length];
-            points.push(a[0], a[1]);
-            const p0 = space.point(...a, baseHeight < 1 ? height(...a) - 0.6 : bottomY);
-            const p1 = space.point(...b, baseHeight < 1 ? height(...b) - 0.6 : bottomY);
-            const p2 = space.point(...b, topY),
-              p3 = space.point(...a, topY);
-            triangle(p0, p1, p2, wall);
-            triangle(p0, p2, p3, wall);
-          }
-        }
-        const indices = earcut(points, holes, 2);
-        for (let i = 0; i < indices.length; i += 3) {
-          const flat = (idx) => space.point(points[idx * 2], points[idx * 2 + 1], topY);
-          // Earcut's winding is clockwise in tile coordinates; roof normals must face up.
-          triangle(flat(indices[i]), flat(indices[i + 2]), flat(indices[i + 1]), roof);
-        }
-      }
-      if (buildings > (z === 14 ? 3600 : 2400) || vertices.length > 1200000) break;
-    }
-  }
-  let trees = 0;
-  const wood = (layers.landcover || []).filter((f) => f.properties.class === 'wood' && f.type === 3);
-  for (const feature of wood) {
-    for (const rings of ringsToPolygons(feature.paths)) {
-      const ring = rings[0];
-      const minX = clamp(Math.min(...ring.map((p) => p[0])), 0, 1);
-      const maxX = clamp(Math.max(...ring.map((p) => p[0])), 0, 1);
-      const minY = clamp(Math.min(...ring.map((p) => p[1])), 0, 1);
-      const maxY = clamp(Math.max(...ring.map((p) => p[1])), 0, 1);
-      const attempts = Math.min(
-        900,
-        Math.ceil(((maxX - minX) * (maxY - minY) * space.span ** 2) / (z === 14 ? 540 : 1700)),
-      );
-      for (let i = 0; i < attempts && trees < 320; i++) {
-        const u = minX + random() * (maxX - minX),
-          v = minY + random() * (maxY - minY);
-        if (!inRing(u, v, ring) || rings.slice(1).some((hole) => inRing(u, v, hole)) || blocked(u, v)) continue;
-        trees++;
-        const ground = height(u, v),
-          high = 5 + random() * 9,
-          wide = 2 + random() * 2.5;
-        const base = space.point(u, v, ground),
-          crown = [base[0], base[1] + high, base[2]];
-        const bottom = [base[0], base[1] + high * 0.34, base[2]];
-        const shade = random();
-        const color = rgb(46 + shade * 25, 81 + shade * 35, 35 + shade * 20);
-        const color2 = rgb(40 + shade * 20, 68 + shade * 32, 31 + shade * 18);
-        for (let side = 0; side < 5; side++) {
-          const a = (side / 5) * Math.PI * 2,
-            b = ((side + 1) / 5) * Math.PI * 2;
-          const p = [base[0] + Math.cos(a) * wide, base[1] + high * 0.53, base[2] + Math.sin(a) * wide];
-          const q = [base[0] + Math.cos(b) * wide, base[1] + high * 0.53, base[2] + Math.sin(b) * wide];
-          triangle(p, crown, q, color);
-          triangle(p, q, bottom, color2);
-        }
-        // A small crossed trunk gives the canopy a visible connection to the ground.
-        const trunk = rgb(92, 72, 53),
-          w = high * 0.035,
-          trunkTop = base[1] + high * 0.5;
-        const a = [base[0] - w, base[1], base[2]],
-          b = [base[0] + w, base[1], base[2]];
-        const c = [a[0], trunkTop, base[2]],
-          d = [b[0], trunkTop, base[2]];
-        triangle(a, b, d, trunk);
-        triangle(a, d, c, trunk);
-      }
-    }
-  }
-  return { positions: new Float32Array(vertices), colors: new Float32Array(colors), buildings, trees };
+  };
+  const classAt = (u, v) => Math.min(4, land.use(u, v));
+  const b = buildBuildings({ z, space, layers, height, blocked, classAt, airside: airside(layers, space), lidar: lidarHeight, random, extra: plan && ((out) => buildBridges(out, plan, space)) });
+  const t = plantTrees(z, space, height, layers, land, blocked, random, photo);
+  return { ...b, lamps: plan ? lampArray(plan.lamps, space) : new Float32Array(0), route: plan?.route, cars: plan?.cars, buildings: b.count, trees: t.count, place: t.place, look: t.look, leaf: t.leaf };
 }
 
-async function makeTile({ z, x, y, id, exclusions }) {
+// Landmark bridges as deck heights along a straight span.
+const spanDeck = (z) => ({ lat, lon, heading, half, width, mid, end, base }) => {
+  const [cx, cy] = tileXY(lat, lon, z),
+    m = tileSpace(z, Math.floor(cx), Math.floor(cy)).span,
+    s = Math.sin((heading * Math.PI) / 180),
+    c = Math.cos((heading * Math.PI) / 180);
+  return {
+    deck: (px, py) => {
+      const e = (px - cx) * m,
+        n = (cy - py) * m,
+        along = (e * s + n * c) / half;
+      if (Math.abs(along) > 1 || Math.abs(e * c - n * s) > width / 2 + 9) return null;
+      return base + end + (mid - end) * (1 - along * along);
+    },
+  };
+};
+
+async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], imagery = 'enhanced' }) {
   const dZoom = Math.min(12, z),
     dShift = 2 ** (z - dZoom);
   const dx = Math.floor(x / dShift),
     dy = Math.floor(y / dShift);
-  const [demResult, vectorResult, imageryResult] = await Promise.allSettled([
+  // Fetch imagery in parallel with the terrain and detail preparation. Let a
+  // slow photo finish within its own bounded timeout, including provider fallback.
+  const photoRequest = terrainPhoto(z, x, y, imagery).catch(() => ({ photo: null, aerial: false }));
+  const [demResult, vectorResult] = await Promise.allSettled([
     getDEM(dZoom, dx, dy),
     vectorTile(z, x, y),
-    imagery(z, x, y),
   ]);
-  const photo = imageryResult.status === 'fulfilled' ? imageryResult.value : null;
   const dem = demResult.status === 'fulfilled' ? demResult.value : null;
   const layers = vectorResult.status === 'fulfilled' ? vectorResult.value : {};
   const space = tileSpace(z, x, y);
@@ -580,27 +762,63 @@ async function makeTile({ z, x, y, id, exclusions }) {
     return fallbackHeight(...space.geo(u, v));
   };
   const size = z >= 12 ? 49 : 33;
-  const heights = new Float32Array(size * size);
-  for (let j = 0; j < size; j++) {
-    for (let i = 0; i < size; i++) {
-      const u = i / (size - 1),
-        v = j / (size - 1);
-      heights[j * size + i] = flattenHeight(...space.geo(u, v), Math.max(0, rawHeights(u, v)));
+  const heights = await tileHeights(space, size, rawHeights, dem && z >= 12 ? runways : null);
+  const surface = (u, v) => sampleSurface(heights, size, u, v);
+  let land = null,
+    plan = null;
+  if (z >= 13) {
+    land = landRaster(space, layers);
+    if (z === 13 && layers.building?.length) {
+      let town = 0;
+      for (let i = 0; i < 144; i++) town += land.built(((i % 12) + 0.5) / 12, (Math.floor(i / 12) + 0.5) / 12);
+      if (town > 7) layers.building = [...(await skyline(x, y)), ...layers.building];
     }
+    // Raw elevations for bridge ends, which may lie in another elevation tile.
+    const elevation = async (points) => {
+      const grids = new Map();
+      for (const p of points)
+        for (const [i, j] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          const pad = 20 / space.span;
+          grids.set(Math.floor((p[0] + i * pad) / dShift) + '/' + Math.floor((p[1] + j * pad) / dShift), null);
+        }
+      await Promise.all([...grids.keys()].map(async (key) => {
+        const [gx, gy] = key.split('/').map(Number);
+        grids.set(key, await Promise.race([getDEM(dZoom, gx, gy), new Promise((r) => setTimeout(r, 2500, null))]).catch(() => null));
+      }));
+      return (px, py) => {
+        const gx = Math.floor(px / dShift),
+          gy = Math.floor(py / dShift),
+          grid = grids.get(gx + '/' + gy);
+        const geo = space.geo(px - x, py - y);
+        return flattenHeight(...geo, grid ? Math.max(0, sampleGrid(grid.heights, grid.size, px / dShift - gx, py / dShift - gy)) : surface(px - x, py - y));
+      };
+    };
+    try {
+      plan = await planRoads({
+        z, x, y, space, layers, land, elevation, height: surface, random: seededRandom(x * 7919 + y * 104729 + z),
+        tile: (tx, ty) => beside(z, tx, ty), spans: spans.map(spanDeck(z)),
+      });
+    } catch (error) {
+      console.warn('Roads skipped', z, x, y, error);
+    }
+    await lidar;
   }
-  const { texture, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem), photo);
-  if (z >= 13) await lidar;
+  const { photo: graded, aerial } = await photoRequest;
+  const { texture, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem), graded, plan?.lamps, aerial, runways);
   const details = buildDetails(
     z,
     x,
     y,
     space,
-    (u, v) => sampleSurface(heights, size, u, v),
+    surface,
     layers,
     exclusions,
+    graded,
+    land,
+    plan,
   );
   const transfers = [heights.buffer, texture, data];
-  if (details) transfers.push(details.positions.buffer, details.colors.buffer);
+  if (details) transfers.push(...new Set([details.positions, details.normals, details.tint, details.facade, details.index, details.place, details.look, details.leaf, details.lamps, ...(details.route ? [details.route, details.cars] : [])].map((a) => a.buffer)));
   self.postMessage(
     {
       z,
@@ -614,12 +832,53 @@ async function makeTile({ z, x, y, id, exclusions }) {
       details,
       dem: Boolean(dem),
       vector: vectorResult.status === 'fulfilled',
+      photo: Boolean(graded),
     },
     transfers,
   );
 }
 
+// Everything on the ground at one airport. Runway rows are as in airfield-ground.js.
+async function makeAirfield({ id, rows, around, reach, z }) {
+  const runways = await Promise.all(rows.map((r) => airfields.prepare(r)));
+  const longest = runways.reduce((a, b) => (b.length > a.length ? b : a)),
+    middle = [(longest.lat + longest.la) / 2, longest.lon + longitudeDelta(longest.lo, longest.lon) / 2];
+  const keys = new Set();
+  for (const r of runways)
+    for (let s = -reach; s <= r.length + reach; s += 350)
+      for (let x = -reach; x <= reach; x += 350) {
+        const [tx, ty] = tileXY(...r.frame.from(x, s), z);
+        keys.add(Math.floor(tx) + '/' + Math.floor(ty));
+      }
+  const tiles = await Promise.all([...keys].map(async (key) => {
+    const [x, y] = key.split('/').map(Number),
+      space = tileSpace(z, x, y),
+      shift = 2 ** (z - 12),
+      dx = Math.floor(x / shift),
+      dy = Math.floor(y / shift);
+    const [layers, dem] = await Promise.all([vectorTile(z, x, y), getDEM(12, dx, dy)]),
+      raw = (u, v) => sampleGrid(dem.heights, dem.size, x / shift - dx + u / shift, y / shift - dy + v / shift);
+    return { z, x, y, space, layers, size: 49, heights: await tileHeights(space, 49, raw, around) };
+  }));
+  const field = buildAirfield({ lat: middle[0], lon: middle[1], heading: longest.heading, size: longest.size, runways, tiles, seed: Math.round(Math.abs(middle[0] * 9176 + middle[1] * 3571)) });
+  const base = longest.heights[longest.heights.length >> 1];
+  const arrays = [field.lights, field.fence.position, field.fence.uv, ...[field.pavement, field.paint].flatMap((s) => [s.position, s.kind, s.glow])];
+  self.postMessage({ id, field: { ...field, lat: middle[0], lon: middle[1], heading: longest.heading, base } }, arrays.map((a) => a.buffer));
+}
+
 self.onmessage = (event) => {
-  if (event.data.type !== 'tile') return;
+  const { type, id, row } = event.data;
+  if (type === 'airfield') {
+    makeAirfield(event.data).catch((error) => self.postMessage({ id, error: String(error) }));
+    return;
+  }
+  if (type === 'locate') {
+    airfields
+      .locate(row)
+      .then(({ lat, lon, la, lo, moved }) => self.postMessage({ id, found: moved ? { lat, lon, la, lo } : null }))
+      .catch((error) => self.postMessage({ id, error: String(error) }));
+    return;
+  }
+  if (type !== 'tile') return;
   makeTile(event.data).catch((error) => self.postMessage({ id: event.data.id, error: String(error) }));
 };

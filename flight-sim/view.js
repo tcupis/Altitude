@@ -1,11 +1,25 @@
 import * as T from 'three';
-import { Atmosphere, sunDirection } from './atmosphere.js';
+import { Atmosphere, sunDirection, sunlight } from './atmosphere.js';
 import { createAircraft } from './aircraft.js';
 import { Heathrow } from './airport.js';
+import { updateLamps } from './airfield-lights.js';
 import { World } from './world.js';
-import { DEG, clamp, projector, offset } from './navigation.js';
+import { DEG, clamp, projector, offset, leg, cities } from './navigation.js';
 import { Landmarks } from './landmarks.js';
 import { loadModel } from './models.js';
+import { Contrails } from './contrails.js';
+import { WorldShadows } from './shadows.js';
+import { C172_EYE, fitCessna } from './cockpit-c172.js';
+
+// The captain's eyes, 7.2 m above the ground and just behind the model's windscreen.
+const A380_EYE = [-0.55, -2.3, -33.2];
+import { Windscreen } from './windscreen.js';
+import { Spray } from './spray.js';
+import { solarHour } from './cabin.js';
+
+// Nozzle centres in aircraft metres after the imported model's scale and offset.
+const outlets = [[-25.73,-5.68,2.42],[-14.85,-6.74,-5.24],
+  [14.85,-6.74,-5.24],[25.73,-5.68,2.42],[0,-.92,33.9]];
 const V = (...args) => new T.Vector3(...args);
 function shadowMap(jet) {
   const canvas = document.createElement('canvas');
@@ -16,6 +30,7 @@ function shadowMap(jet) {
   ctx.fillStyle = 'white';
   ctx.shadowColor = '#fff';
   ctx.shadowBlur = 8;
+  ctx.filter = 'blur(9px)';
   ctx.beginPath();
   ctx.ellipse(0, 0, jet ? 3.9 : 4.6, jet ? 36 : 31, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -62,6 +77,7 @@ function lit(ambient = 1) {
     sun = new T.DirectionalLight(0xfff2df, 2.25);
   scene.add(sky, sun, sun.target);
   scene.sun = sun;
+  scene.sky = sky;
   scene.light = (f) => {
     sun.position.copy(f.sunDir).add(sun.target.position);
     sky.intensity = (0.23 + f.sun * 1.62) * ambient * (1 + f.sunDim * 0.45);
@@ -70,6 +86,7 @@ function lit(ambient = 1) {
   return scene;
 }
 const SHADOW = [0, 2048, 4096];
+
 export class View {
   constructor(canvas) {
     this.canvas = canvas;
@@ -89,17 +106,41 @@ export class View {
     this.camera = new T.PerspectiveCamera(52, 1, 0.35, 700000);
     this.deckCam = new T.PerspectiveCamera(65, 1, 0.012, 20);
     this.scene = lit();
-    this.model = lit(0.45);
+    this.contrails = new Contrails(this.atmos.vapour, this.atmos.land.depthTexture);
+    this.nozzles = outlets.map(() => new T.Vector4());
+    this.plumes = outlets.map(() => new T.Vector4());
+    this.crosswind = new T.Vector3();
+    this.engines = this.nozzles.slice(0,4);
+    this.aft = new T.Vector3();
+    this.source = new T.Vector3();
+    this.landingBeam = new T.SpotLight(0xfff5df,0,420,.27,.68,2);
+    this.scene.add(this.landingBeam,this.landingBeam.target);
+    this.model = lit(.32);
+    this.model.environmentIntensity = 1.32;
     this.deck = lit(0.6);
-    // Receives the aircraft's shadow on the ground near the aircraft.
-    this.catcher = new T.Mesh(
-      new T.PlaneGeometry(1, 1),
-      new T.ShadowMaterial({ color: 0x0a1520, opacity: 0.55, depthWrite: false }),
-    );
-    this.catcher.rotation.x = -Math.PI / 2;
-    this.catcher.receiveShadow = true;
-    this.catcher.visible = false;
-    this.model.add(this.catcher);
+    // The aircraft's shadow map is drawn first each frame, in every view, so the
+    // ground can use it. This camera sees nothing: only the shadow pass runs.
+    this.blind = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 1);
+    this.blind.position.y = -1e6;
+    this.speck = new T.WebGLRenderTarget(1, 1);
+    this.model.sun.shadow.autoUpdate = false;
+    // The belly beacon washes the ground below with red.
+    this.wash = new T.PointLight(0xff2a14, 0, 70, 2);
+    this.scene.add(this.wash);
+    this.windscreen = new Windscreen();
+    this.spark = new T.Vector3();
+    this.flow = new T.Vector3();
+    this.starboard = new T.Vector3();
+    this.outside = { rain: 0, thunder: null, heavy: 0, hail: 0, slush: 0 };
+    this.spray = new Spray(this.atmos.vapour, this.atmos.land.depthTexture);
+    this.sunDeck = new T.Vector3();
+    this.moving = new T.Vector3();
+    this.air = new T.Vector3();
+    this.daylight = new T.Color();
+    this.environmentSun = new T.Color();
+    this.lastLocation = null;
+    this.offset = V();
+    this.scale = 1; // lowered by the frame-rate guard in main.js
     this.showcase = 0;
     this.yaw = 0;
     this.tilt = 0;
@@ -115,6 +156,17 @@ export class View {
   initWorld() {
     if (this.world) return;
     this.world = new World(this.scene);
+    this.worldShadows = new WorldShadows(this.scene);
+    // Low sun reddens the ground as it does the clouds, and shade turns blue.
+    this.scene.light = (f) => {
+      const direct = sunlight(f.sunDir, 0.00003, this.daylight),
+        peak = Math.max(direct.r, direct.g, direct.b, 1e-4),
+        power = clamp(peak / 0.7, 0, 1);
+      this.scene.sun.color.copy(direct).multiplyScalar(1 / peak);
+      this.scene.sun.intensity = f.sun * 3.5 * power * (1 - f.sunDim);
+      this.scene.sky.intensity = (0.1 + f.sun * 1.28) * (1 + f.sunDim * 0.9);
+      this.scene.sky.color.setRGB(0.80, 0.90, 1.06);
+    };
     // Hide the uncovered polar caps beyond the limit of Web Mercator tiles.
     const pole = new T.Mesh(
       new T.SphereGeometry(6370950, 384, 256),
@@ -143,7 +195,7 @@ export class View {
     this.scene.add(this.shadow);
   }
   resize() {
-    this.r.setPixelRatio(Math.min(devicePixelRatio, [0.85, 1.25, 1.7][this.frame.quality]));
+    this.r.setPixelRatio(Math.min(devicePixelRatio, [0.85, 1.25, 1.7][this.frame.quality]) * this.scale);
     this.r.setSize(innerWidth, innerHeight, false);
     for (const c of [this.camera, this.deckCam]) {
       c.aspect = innerWidth / innerHeight;
@@ -158,37 +210,45 @@ export class View {
     this.type = type;
     this.jet = type === 'a380';
     this.active = this.planes[type] ??= createAircraft(type);
-    this.active.exterior.traverse((o) => {
-      if (!o.isMesh) return;
-      const m = o.material;
-      o.castShadow = o.receiveShadow = !m.transparent && !m.isMeshBasicMaterial;
-    });
     this.model.add(this.active.exterior);
     this.deck.add(this.active.cockpit);
     this.showcase = 0;
-    this.importModel(this.active, type);
+    return this.importModel(this.active, type);
   }
-  // Swaps in the imported glTF model when it loads; the procedural model stays
-  // (hidden) as the fallback if loading fails.
+  // Keep a single load promise per aircraft, including when switching types
+  // during loading. A failed load can be retried by selecting the type again.
   importModel(active, type) {
-    if (active.imported !== undefined) return;
-    active.imported = null;
-    loadModel(type)
-      .then((m) => {
-        const procedural = new T.Group();
-        procedural.name = 'Procedural fallback';
-        procedural.visible = false;
-        procedural.add(...active.exterior.children);
-        active.exterior.add(procedural, m.root);
-        active.imported = m;
-      })
-      .catch((e) => console.warn(`Using the built-in ${type} model:`, e.message));
+    if (!active.modelReady) {
+      active.modelReady = loadModel(type)
+        .then((m) => {
+          try {
+            if (type === 'c172') {
+              const fitted = fitCessna(m.root, [], m.uniforms);
+              active.fit(fitted);
+              active.fitted = fitted;
+            }
+            active.exterior.add(m.root);
+            active.imported = m;
+            return m;
+          } catch (error) {
+            m.dispose();
+            throw error;
+          }
+        })
+        .catch((error) => {
+          active.modelReady = null;
+          throw error;
+        });
+    }
+    return active.modelReady;
   }
   pick(x, y) {
     if (this.index !== 1) return;
     this.pointer.set((x / innerWidth) * 2 - 1, 1 - (y / innerHeight) * 2);
     this.hit.setFromCamera(this.pointer, this.deckCam);
-    const hits = this.hit.intersectObjects(this.active.cockpit.children, true);
+    // The fitted Cessna deck lists its switches; testing every cabin panel is slow.
+    const targets = this.active.fitted?.targets;
+    const hits = targets ? this.hit.intersectObjects(targets, false) : this.hit.intersectObjects(this.active.cockpit.children, true);
     for (const { object } of hits) {
       for (let o = object; o; o = o.parent) if (o.userData.action) return o.userData.action;
     }
@@ -196,6 +256,8 @@ export class View {
   switchView(index) {
     this.index = index;
     this.yaw = this.tilt = 0;
+    // Rest the eyes a little lower in the Cessna, taking in the panel and the runway.
+    if (index === 1) this.tilt = this.jet ? -0.22 : -0.2;
     this.zoom = 1;
     this.fly = null;
   }
@@ -207,39 +269,80 @@ export class View {
     this.r.info.reset();
     f.time += dt;
     Object.assign(f, {
+      viewIndex: preview ? -1 : this.index,
+      scale: this.scale,
+      imagery: settings.imagery ?? 'enhanced',
+      temporal: settings.temporal !== false,
+      reflections: settings.reflections !== false,
+      adaptiveExposure: settings.adaptiveExposure !== false,
+      dt,
       lat: s.lat,
       lon: s.lon,
       alt: s.alt,
       heading: s.heading,
       project: projector(s.lat, s.lon),
-      weather: settings.weather,
-      wind: settings.wind,
-      windSpeed: settings.windSpeed,
+      wx: settings.wx,
+      day: settings.day,
+      year: settings.year,
+      utc: settings.utc ?? (settings.hour + f.time / 3600),
+      weather: settings.wx?.weather ?? settings.weather,
+      wind: settings.wx?.wind ?? settings.wind,
+      windSpeed: settings.wx?.windSpeed ?? settings.windSpeed,
     });
-    if (!preview) sunDirection(s.lat, s.lon, settings.hour + f.time / 3600, f.sunDir);
+    if (preview) {
+      f.groundMSL = settings.previewGround ?? 0;
+      f.drift.set(0, 0, 0);
+    }
+    sunDirection(s.lat, s.lon, f.utc, f.sunDir, settings.day);
     f.sun = clamp((f.sunDir.y + 0.09) * 2.7, 0.025, 1);
     // Thick cloud diffuses the sun: less direct light, more sky fill.
-    const cover = { clear: 0, scattered: 0.41, overcast: 0.82, storm: 0.96, fog: 0.68 }[f.weather] ?? 0.4;
-    f.sunDim = preview ? 0 : 0.78 * clamp((cover - 0.45) / 0.5, 0, 1);
-    if (preview) f.sunDir.set(-0.46, 0.68, 0.54).normalize();
-    this.model.sun.target.position.set(0, preview ? 3400 : s.alt, 0);
+    const cover = f.wx?.cover ?? .4;
+    const wx = f.wx;
+    const ceiling = wx ? wx.base + wx.thickness : 2900;
+    const low = .76 * clamp((cover-.42)/.53,0,1) * clamp((ceiling-s.alt)/450,0,1);
+    const mid = wx ? .55 * wx.midCover ** 2 * clamp((wx.midBase+wx.midDepth-s.alt)/400,0,1) : 0;
+    const high = (wx?.highCover ?? 0)*.16*clamp((9700-s.alt)/600,0,1);
+    const local = wx ? Math.max(wx.cellCover,wx.storm*clamp((wx.rainTop-s.alt)/500,0,1)) : 0;
+    const shade = 1-(1-low)*(1-mid)*(1-high)*(1-.84*local);
+    f.sunDim = preview ? shade : f.sunDim+(shade-f.sunDim)*(1-Math.exp(-dt*3.2));
+    this.model.sun.target.position.set(0, s.alt, 0);
     this.model.light(f);
     this.scene.light(f);
     this.deck.light(f);
+    // Warm direct light and cooler diffuse sky converge in dense cloud.
+    // Use the same solar extinction as the atmosphere at aircraft altitude.
+    const direct = sunlight(f.sunDir, .00003, this.environmentSun, s.alt);
+    const peak = Math.max(.0001,direct.r,direct.g,direct.b);
+    direct.multiplyScalar(1/peak);
+    const diffuse = f.sunDim, sunPower = clamp(peak/.78,0,1);
+    for (const scene of [this.model,this.deck]) {
+      scene.sun.color.copy(direct);
+      scene.sun.intensity *= sunPower*(scene===this.model ? 1.52 : 1.06);
+      scene.sky.color.setRGB(.64+.28*diffuse,.79+.15*diffuse,1);
+      scene.sky.groundColor.setRGB(.36+.13*diffuse,.35+.13*diffuse,.29+.18*diffuse);
+      scene.sky.intensity *= 1+diffuse*.43;
+    }
+    this.model.environmentIntensity = 1.29 + .14*diffuse;
+    if (this.active.fitted) this.active.fitted.deck.userData.daylight = clamp((f.sun - 0.05) * 1.6, 0, 1);
     const env = this.atmos.environment;
     this.model.environment = this.deck.environment = this.scene.environment = env;
-    this.r.toneMappingExposure = 0.9 + (1 - f.sun) * 0.5;
+    this.r.toneMappingExposure = .94 + (1 - f.sun) * .5;
     this.active.update(s, dt);
-    this.active.imported?.update(s, dt);
     plane.position.set(0, s.alt, 0);
     plane.rotation.set(s.pitch * DEG, -s.heading * DEG, -s.roll * DEG, 'YXZ');
+    this.atmos.updateLightning(f, preview ? { ground: () => f.groundMSL } : this.world);
+    this.surroundings(s, dt, f, preview, nav, settings);
+    const beam = this.landingBeam;
+    beam.intensity = !preview && s.electrical && s.landingLights && s.gear > .85 ? (jet ? 28000 : 8000) * (1 - .93 * clamp(f.sun,0,1)) : 0;
+    beam.position.set(0,jet ? -5 : -.3,jet ? -23 : -3).applyQuaternion(plane.quaternion).add(plane.position);
+    beam.target.position.set(0,-.105,-1).applyQuaternion(plane.quaternion).add(beam.position);
     let show = true;
     if (preview) {
       const narrow = matchMedia('(max-width:790px),(max-aspect-ratio:9/10)').matches;
       const setup = document.getElementById('setup').getBoundingClientRect();
       const fraction = narrow ? 0.5 : (setup.left / innerWidth) * (jet ? 0.47 : 0.52);
       c.fov = 37;
-      c.position.set(0, 3400, 0);
+      c.position.set(0, s.alt, 0);
       c.rotation.set(-0.107, 0, 0);
       const size = jet ? 65 : 10.2,
         span = narrow ? 0.77 : Math.min(0.61, (setup.left / innerWidth) * 0.765);
@@ -260,43 +363,48 @@ export class View {
         jet ? -0.225 : 0.19,
         'YXZ',
       );
-      f.drift.set(0, 0, -f.time * 11);
-      this.catcher.visible = false;
+      this.lastLocation = null;
     } else {
-      f.drift.x += Math.sin(s.heading * DEG) * s.groundSpeed * 0.51444 * dt;
-      f.drift.z -= Math.cos(s.heading * DEG) * s.groundSpeed * 0.51444 * dt;
+      // Reproject the actual flown path, including crosswind and sideslip.
+      if (this.lastLocation) {
+        const delta=f.project(this.lastLocation.lat,this.lastLocation.lon,0,this.offset);
+        if (delta.lengthSq()<1500**2) {
+          f.drift.x-=delta.x;
+          f.drift.z-=delta.z;
+        } else f.drift.set(0,0,0);
+      } else this.lastLocation={};
+      this.lastLocation.lat=s.lat;
+      this.lastLocation.lon=s.lon;
       this.polar.visible = Math.abs(s.lat) > 83;
       this.world.update(f, dt);
       this.airport.root.visible = Math.abs(s.lat - 51.47) < 0.43 && Math.abs(s.lon + 0.46) < 0.75;
       if (this.airport.root.visible) this.airport.update(f, dt);
       this.landmarks.update(f, dt);
+      nav.attach(this.atmos.vapour);
       nav.update(f, this.world);
+      if (nav.fields.changed || this.airport.changed) {
+        nav.fields.changed = this.airport.changed = false;
+        this.world.changed = true; // new shapes cast shadows
+      }
       const ground = nav.ground(s, this.world),
         agl = s.alt - ground;
-      const sunUp = f.sunDir.y > 0.12 && f.sun > 0.1;
-      const catcher = f.quality > 0 && sunUp && agl < (jet ? 160 : 70);
-      this.catcher.visible = catcher;
-      if (catcher) {
-        const size = (jet ? 110 : 22) + agl * 1.2;
-        this.catcher.position.set(
-          (-f.sunDir.x / f.sunDir.y) * agl,
-          ground + 0.62,
-          (-f.sunDir.z / f.sunDir.y) * agl,
-        );
-        this.catcher.scale.set(size, size, 1);
-      }
-      this.shadow.visible = !catcher && agl < 200;
-      this.shadow.position.set(-f.sunDir.x * agl, ground + 0.62, -f.sunDir.z * agl);
+      f.groundMSL = ground;
+      this.worldShadows.update(f, ground, this.world.changed, dt, (on) => this.world.castScenery(on));
+      this.world.changed = false;
+      // Skylight is also blocked right under the aircraft, in any weather.
+      const gap = Math.max(0, agl - (jet ? 9.5 : 1.35)) / (jet ? 26 : 5);
+      this.shadow.visible = gap < 1;
+      this.shadow.position.set(0, ground + 0.1, 0);
       this.shadow.material.map = this.shadows[this.type];
       this.shadow.rotation.z = -s.heading * DEG;
-      this.shadow.scale.set(jet ? 87 : 12, jet ? 87 : 12, 1);
-      this.shadow.material.opacity = 0.41 * clamp(1 - agl / 200, 0, 1) * f.sun;
+      this.shadow.scale.setScalar((jet ? 87 : 12) * (1 + gap * 0.35));
+      this.shadow.material.opacity = 0.36 * (1 - gap) ** 2;
       c.fov = 56;
       if (this.index === 1) {
         show = false;
         c.fov = this.deckCam.fov = 65 * this.zoom;
         c.position
-          .set(jet ? -1.1 : -0.26, jet ? 1.1 : 0.45, jet ? -30 : -0.25)
+          .fromArray(jet ? A380_EYE : this.active.fitted ? C172_EYE : [-0.26, 0.45, -0.25])
           .applyQuaternion(plane.quaternion)
           .add(plane.position);
         this.deckCam.rotation.set(this.tilt, -this.yaw, 0, 'YXZ');
@@ -336,18 +444,160 @@ export class View {
         c.lookAt(0, s.alt + distance * 0.059, 0);
       }
     }
+    // Outside views keep the aircraft in sight when it flies through cloud.
+    const away = c.position.distanceTo(plane.position);
+    f.clearing = this.active.imported && this.index !== 1 && away < 900 ? away : 0;
     c.updateProjectionMatrix();
-    this.shadowSetup(f, preview, show, s);
+    if (jet) {
+      for (let i=0; i<5; i++) {
+        const p = this.source.fromArray(outlets[i]);
+        // The nacelles ride up and down with the wing.
+        if (i < 4) p.y += this.active.imported?.bend(p.x) ?? 0;
+        p.applyQuaternion(plane.quaternion).add(plane.position);
+        const power = i === 4 ? s.apuRpm : s.engineRunning[i] ? s.engines[i] : 0;
+        this.nozzles[i].set(p.x,p.y,p.z,power || 0);
+      }
+    } else {
+      const p = this.source.set(.28,-.65,-1.35).applyQuaternion(plane.quaternion).add(plane.position);
+      this.nozzles[0].set(p.x,p.y,p.z,s.engineRunning[0] ? s.engines[0] : 0);
+    }
+    f.aft = this.aft.set(0,0,1).applyQuaternion(plane.quaternion);
+    f.nozzles = this.nozzles;
+    f.heatCount = show && this.active.imported ? (jet ? 5 : 1) : 0;
+    // Wind is reported from a bearing. Keep its lateral component near the
+    // ground and let the aircraft-relative flow straighten the wake at speed.
+    const wind = f.wind * DEG;
+    const lateral = this.crosswind.set(-Math.sin(wind),0,Math.cos(wind));
+    lateral.addScaledVector(f.aft,-lateral.dot(f.aft));
+    lateral.multiplyScalar(.51444*f.windSpeed/(1+(s.tas/55)**2));
+    f.plumes = this.plumes;
+    for (let i=0; i<f.heatCount; i++) {
+      const power = this.nozzles[i].w;
+      const plume = this.plumes[i];
+      // Integrate motion instead of multiplying absolute time by throttle.
+      const phase = plume.w + dt*(1.6+4.2*power);
+      const bend = 1/((jet && i!==4 ? 32 : 16)+power*67);
+      plume.set(lateral.x*bend,lateral.y*bend,lateral.z*bend,phase);
+    }
+    f.heatLift = 1/(1+(s.tas/75)**2);
+    this.active.imported?.place(plane);
+    this.contrails.update(s,dt,f,jet && !preview ? this.engines : []);
+    this.shadowSetup(f, preview, nav, s);
     const scenes = preview ? [this.model] : show ? [this.scene, this.model] : [this.scene];
-    this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam]);
+    f.aircraftMatrix = show && !preview ? plane.matrixWorld : null;
+    f.aircraftRadius = jet ? 54 : 7;
+    f.reflectScene = !preview && f.reflections && show && f.quality > 0 && s.alt-f.groundMSL < 4200 ? this.scene : null;
+    updateLamps(f, c, this.r.domElement.height, this.atmos.land.depthTexture);
+    this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen]);
   }
-  // Fits a sun shadow camera around the aircraft (and its ground shadow when low).
-  shadowSetup(f, preview, show, s) {
+  // Everything around the aircraft that its skin, cabin, glass and sound react to.
+  surroundings(s, dt, f, preview, nav, settings) {
+    const wx = f.wx,
+      jet = this.jet,
+      daylight = clamp(f.sun, 0, 1),
+      model = this.active.imported;
+    const agl = s.alt - (preview ? f.groundMSL : nav.ground(s, this.world));
+    let rainShare = 0,
+      mist = 0;
+    if (wx) {
+      const depth = (wx.rainTop ?? wx.base + wx.thickness) - wx.base;
+      const k = clamp((s.alt - wx.base - depth * 0.25) / (depth * 0.55), 0, 1);
+      rainShare = 1 - k * k * (3 - 2 * k);
+      const cloud = clamp((s.alt - wx.base) / 90, 0, 1) * clamp((wx.base + wx.thickness - s.alt) / 120, 0, 1) * clamp((wx.cover - 0.3) / 0.5, 0, 1);
+      mist = Math.max(cloud, wx.cellCover || 0, wx.midCover * clamp((s.alt-wx.midBase)/100,0,1)*clamp((wx.midBase+wx.midDepth-s.alt)/100,0,1) || 0, clamp((2.5 - wx.visibility) / 2.2, 0, 1) * clamp(1 - agl / 700, 0, 1));
+    }
+    const flash = this.atmos.u.flash.value;
+    // The nearest big city, and which side of the aircraft it lies.
+    this.cityAge = (this.cityAge ?? 9) + dt;
+    if (!preview && jet && this.cityAge > 2) {
+      this.cityAge = 0;
+      this.city = null;
+      for (const c of cities) {
+        const to = leg(s, c),
+          near = clamp(1 - (to.distance - 15000) / 35000, 0, 1) * clamp(1 - (agl - 5000) / 3000, 0, 1);
+        if (near > (this.city?.near || 0)) this.city = { near, side: Math.sin((to.heading - s.heading) * DEG) };
+      }
+    }
+    const utc = f.utc;
+    this.starboard.set(1, 0, 0).applyQuaternion(this.active.exterior.quaternion);
+    const env = {
+      wx, rainShare, mist, agl, flash, daylight,
+      storm: wx ? wx.storm * rainShare : 0,
+      city: preview ? null : this.city,
+      hour: solarHour(utc, s.lon),
+      sunSide: this.starboard.dot(f.sunDir),
+      sunHeight: f.sunDir.y,
+      wiper: jet ? this.windscreen.wiper : null,
+    };
+    // Hail falls in short shafts from the strongest storms.
+    const shaft = clamp(Math.sin(f.time / 11 + 1.2) * 1.6 + Math.sin(f.time / 4.3) * 0.5 - 0.3, 0, 1);
+    env.hail = wx ? clamp((wx.storm - 0.45) / 0.35, 0, 1) * clamp((wx.precip - 6) / 9, 0, 1) * rainShare * shaft : 0;
+    // Reverse thrust at low speed throws water over the aircraft's own nose.
+    const roll = (s.groundSpeed || 0) * 0.51444,
+      film = wx ? Math.max(wx.wetness > 0.25 ? wx.wetness : 0, wx.surfaceSnow || 0) : 0;
+    env.splash = !s.grounded || !film ? 0 : jet
+      ? (s.reverse ? clamp(((s.engines[1] || 0) - 0.4) * 2, 0, 1) * clamp(1.3 - roll / 45, 0, 1) : 0) * film
+      : clamp((roll - 6) / 18, 0, 1) * 0.22 * film;
+    env.sun = this.sunDeck.copy(f.sunDir).applyQuaternion(this.active.exterior.quaternion.clone().invert());
+    env.glare = preview ? 0 : (1 - f.sunDim) * clamp((f.sunDir.y + 0.02) / 0.05, 0, 1) * (1 - mist) * (1 - 0.75 * clamp((wx?.precip ?? 0) / 2, 0, 1));
+    const night = 1 - daylight,
+      lamps = model?.flash;
+    const beam = s.electrical && s.landingLights && s.gear > 0.85 ? night : 0;
+    this.spark.setScalar(beam * 0.5 + (lamps?.strobe || 0) * night * 0.6 + flash * 0.5);
+    this.spark.x += (lamps?.beacon || 0) * night * 0.04;
+    env.spark = this.spark;
+    this.windscreen.fit(this.active.cockpit, jet, Boolean(!jet && this.active.fitted));
+    this.windscreen.update(s, env, dt);
+    model?.update(s, dt, daylight, env);
+    if (this.active.fitted) Object.assign(this.active.fitted.deck.userData, { sun: env.sun, beam: env.glare * clamp(f.sun, 0, 1) });
+    if (jet) {
+      const flood = !s.electrical ? 0.02 : env.storm > 0.3 ? 0.55 : s.cabinLights ? 0.2 : 0.09;
+      this.active.cockpit.userData.utc = utc;
+      this.active.brightness(preview ? 1 : flood + (1 - flood) * daylight, env.sun, env.glare * clamp(f.sun, 0, 1));
+    }
+    // Lightning reaches into the cabin and across the skin.
+    this.deck.sky.intensity += flash * 2.4;
+    this.model.sky.intensity += flash * 1.5;
+    this.scene.sky.intensity += flash * 0.8;
+    // The aircraft's flashing lamps light up cloud, fog and falling rain around it.
+    f.scatter = (f.scatter ?? new T.Vector3()).setScalar((lamps?.strobe || 0) * 0.075);
+    f.scatter.x += (lamps?.beacon || 0) * 0.01;
+    f.scatter.multiplyScalar(night);
+    f.mist = mist;
+    f.beam = beam;
+    this.wash.intensity = preview || agl > 60 ? 0 : (lamps?.beacon || 0) * (jet ? 95 : 3.5);
+    this.wash.position.set(0, jet ? -4.6 : 0.9, jet ? 3 : 5).applyQuaternion(this.active.exterior.quaternion).add(this.active.exterior.position);
+    // Precipitation as seen from the moving aircraft.
+    const wind = (wx?.wind ?? 0) * DEG,
+      gust = (wx?.windSpeed ?? 0) * 0.51444,
+      ground = s.groundSpeed * 0.51444,
+      track = (s.track ?? s.heading) * DEG;
+    f.flow = this.flow.set(
+      -Math.sin(track) * ground - Math.sin(wind) * gust,
+      -(wx ? 8.5 - 7 * clamp(wx.snow, 0, 1) : 8.5) - (s.grounded ? 0 : s.vs || 0),
+      Math.cos(track) * ground + Math.cos(wind) * gust,
+    );
+    const o = this.outside;
+    o.rain = wx ? Math.sqrt(1 - Math.exp((-wx.precip * (1 - wx.snow)) / 8)) * rainShare : 0;
+    o.thunder = this.atmos.thunder;
+    o.heavy = wx ? clamp((wx.precip * (1 - wx.snow) * rainShare - 6) / 14, 0, 1) : 0;
+    o.hail = f.hail = env.hail;
+    o.slush = s.grounded ? film * clamp((roll - 4) / 40, 0, 1) : 0;
+    this.air.set(-Math.sin(wind) * gust, 0, Math.cos(wind) * gust);
+    this.moving.set(Math.sin(track) * ground, 0, -Math.cos(track) * ground);
+    this.spray.update(s, jet, this.active.exterior, this.moving, this.air, wx, s.alt - agl, daylight, this.r.domElement.height, preview ? 0 : dt);
+  }
+  // Fits the sun's shadow camera around the aircraft, draws the map, and lends it
+  // to the ground below.
+  shadowSetup(f, preview, nav, s) {
     const sun = this.model.sun,
       size = SHADOW[f.quality],
-      on = show && size > 0 && f.sun > 0.08 && f.sunDir.y > 0.02;
+      on = Boolean(this.active.imported) && size > 0 && f.sun > 0.08 && f.sunDir.y > 0.02;
     sun.castShadow = on;
-    if (!on) return;
+    if (!on) {
+      this.worldShadows?.aircraft(sun, 0, 0);
+      return;
+    }
     const sh = sun.shadow;
     if (sh.mapSize.x !== size) {
       sh.mapSize.set(size, size);
@@ -355,18 +605,26 @@ export class View {
       sh.map = null;
     }
     sun.target.position.copy(this.active.exterior.position);
-    const radius = this.jet ? 46 : 7.5,
-      reach = this.catcher.visible ? this.catcher.scale.x : 0,
+    // Half the width of the sun's disc, carried over the distance to the ground.
+    const agl = preview ? 0 : Math.max(0, s.alt - nav.ground(s, this.world)),
+      soft = 0.00465 * (agl / Math.max(f.sunDir.y, 0.04)),
+      faint = this.jet ? 11 : 2.4;
+    const radius = (this.jet ? 56 : 8.6) + Math.min(soft, faint),
       back = radius * 3 + 20;
     sun.position.copy(f.sunDir).multiplyScalar(back).add(sun.target.position);
     const cam = sh.camera;
     cam.left = cam.bottom = -radius;
     cam.right = cam.top = radius;
     cam.near = 1;
-    cam.far = back + radius + reach / Math.max(f.sunDir.y, 0.12);
+    cam.far = back + radius * 1.3;
     cam.updateProjectionMatrix();
     sh.bias = -0.00025;
     sh.normalBias = this.jet ? 0.06 : 0.012;
     sh.radius = 2;
+    sh.needsUpdate = true;
+    this.r.setRenderTarget(this.speck);
+    this.r.render(this.model, this.blind);
+    this.r.setRenderTarget(null);
+    if (!preview) this.worldShadows.aircraft(sun, Math.max(soft, 0.025) / (2 * radius), clamp((1 - soft / faint) * 2.5, 0, 1));
   }
 }

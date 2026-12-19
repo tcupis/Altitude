@@ -1,3 +1,4 @@
+import { readyCoverage, sceneryDetails } from './geo/streaming.js';
 import * as THREE from 'three';
 import {
   AIRPORT,
@@ -13,13 +14,13 @@ import {
   sampleSurface,
   seededRandom,
 } from './geo/geodesy.js';
-import { terrainMaterial, surfaceTexture, updateTerrainUniforms } from './terrain-material.js';
+import { terrainMaterial, surfaceTexture, terrainUniforms, updateTerrainUniforms } from './terrain-material.js';
 
 export const SCENERY_ATTRIBUTION =
   '© OpenStreetMap contributors · OpenFreeMap · © OpenMapTiles · Elevation: Mapzen/AWS Terrain Tiles · ' +
-  'Imagery: Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)';
-const CACHE_LIMIT = 110;
-const MAX_ACTIVE_REQUESTS = 6;
+  'Imagery: Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016 and 2025) · ' +
+  'Aerial photos: USGS/USDA NAIP, IGN France, PNOA scne.es, swisstopo, Beeldmateriaal.nl/PDOK';
+const CACHE_LIMIT = 156;
 
 function makeTerrainGeometry(tile, heights, size) {
   const { space } = tile;
@@ -150,34 +151,50 @@ export class World {
     this.selectionLon = NaN;
     this.selectionQuality = -1;
     this.selectionAltitude = -Infinity;
+    this.imagery = 'enhanced';
     this.tick = 0;
     this.stats = 'Scenery preparing';
     this.fallbackMaterial = makeFallbackMaterial();
-    this.detailMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    this.worker = null;
-    try {
-      this.worker = new Worker(new URL('./geo/tile-worker.js', import.meta.url), { type: 'module' });
-      this.worker.onmessage = (e) => {
-        if (!this.disposed) this.results.push(e.data);
-        else e.data.texture?.close();
-      };
-      this.worker.onerror = (e) => {
-        console.warn('Scenery worker unavailable. Using terrain fallback.', e.message);
-        this.worker.terminate();
-        this.worker = null;
-        for (const tile of this.jobs.values()) {
-          tile.pending = false;
-          tile.job = null;
-        }
-        this.queue.length = 0;
-        this.jobs.clear();
-      };
-    } catch (error) {
-      console.warn('Scenery worker unavailable. Using terrain fallback.', error);
+    this.wanted = new Set();
+    this.retiring = new Set();
+    this.blending = new Map();
+    this.workers = [];
+    const count = clamp(Math.floor((navigator.hardwareConcurrency || 4) / 2), 2, 4);
+    for (let i = 0; i < count; i++) {
+      try {
+        const worker = new Worker(new URL('./geo/tile-worker.js', import.meta.url), { type:'module', name:'Scenery ' + i });
+        worker.tasks = new Set();
+        worker.onmessage = ({data}) => {
+          worker.tasks.delete(data.id);
+          if (!this.disposed) this.results.push(data);
+          else {
+            data.texture?.close();
+            data.data?.close();
+          }
+        };
+        worker.onerror = e => {
+          console.warn('Scenery worker unavailable', e.message);
+          worker.terminate();
+          this.workers = this.workers.filter(w => w !== worker);
+          for (const id of worker.tasks) {
+            const tile = this.jobs.get(id);
+            this.jobs.delete(id);
+            if (tile?.job !== id) continue;
+            tile.pending = tile.attempted = false;
+            tile.job = null;
+          }
+          this.selectionTime = -Infinity;
+        };
+        this.workers.push(worker);
+      } catch (error) {
+        console.warn('Scenery worker unavailable', error);
+        break;
+      }
     }
   }
 
   setExclusions(exclusions = []) {
+    this.spans = exclusions.filter((item) => item.half > 0);
     this.exclusions = exclusions
       .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lon) && item.radius > 0)
       .map((item) => ({ lat: item.lat, lon: item.lon, radius: item.radius }));
@@ -186,7 +203,7 @@ export class World {
       if (tile.z < 13) continue;
       if (tile.details) {
         tile.group.remove(tile.details);
-        tile.details.geometry.dispose();
+        tile.details.userData.dispose();
         tile.details = null;
       }
       tile.buildings = tile.trees = 0;
@@ -245,7 +262,7 @@ export class World {
     tile.group.matrixAutoUpdate = false;
     tile.group.name = `Scenery ${tile.key}`;
     tile.mesh = new THREE.Mesh(makeTerrainGeometry(tile, tile.heights, tile.size), this.fallbackMaterial);
-    tile.mesh.receiveShadow = true;
+    tile.mesh.receiveShadow = tile.mesh.castShadow = true;
     tile.group.add(tile.mesh);
     this.tiles.set(tile.key, tile);
     return tile;
@@ -260,6 +277,13 @@ export class World {
     const rootZ = clamp(Math.floor(Math.log2(scale / radius)), 3, 8);
     const maxZ = quality === 0 ? 13 : 14;
     const lod = quality === 2 ? 1.5 : quality === 1 ? 2.15 : 2.7;
+    // Bound the extra ring by local Mercator tile width near the poles.
+    const unit = Math.min(1, scale / (8192 * 3000));
+    const far = [5400,7400,9900][quality] * unit * weatherScale;
+    const near = [0,2200,3100][quality] * unit * weatherScale;
+    this.targetRange = far;
+    this.range ??= far;
+    const heading = frame.heading * RAD;
     const newVisible = new Set();
     const nextQueue = [];
     const visit = (z, unwrappedX, y) => {
@@ -271,7 +295,9 @@ export class World {
       const dy = Math.max(0, y - oy, oy - y - 1) * span;
       const distance = Math.hypot(dx, dy);
       if (distance > radius) return;
-      if (z < maxZ && span > Math.max(900, (distance + Math.max(0, altitude - 90) * 0.7) * lod)) {
+      const range = Math.hypot(distance, altitude * 1.15);
+      const refine = z < 13 ? range < far : range < near;
+      if (z < maxZ && (refine || span > Math.max(900, (distance + Math.max(0, altitude - 90) * 0.7) * lod))) {
         for (let j = 0; j < 2; j++) {
           for (let i = 0; i < 2; i++) visit(z + 1, unwrappedX * 2 + i, y * 2 + j);
         }
@@ -283,9 +309,11 @@ export class World {
       const tile = this.tiles.get(key) || this.createTile(z, x, y);
       newVisible.add(key);
       tile.lastUsed = this.tick;
-      if (!this.visible.has(key)) this.root.add(tile.group);
-      if (this.worker && !tile.pending && (!tile.attempted || performance.now() >= tile.retryAt)) {
-        nextQueue.push({ tile, priority: distance + (tile.attempted ? 10000 : 0) });
+      if (this.workers.length && !tile.pending && (!tile.attempted || performance.now() >= tile.retryAt)) {
+        const east = (unwrappedX + .5 - ox) * span, south = (y + .5 - oy) * span;
+        const ahead = east * Math.sin(heading) - south * Math.cos(heading);
+        const priority = distance - clamp(ahead * .28, -1800, 1800);
+        nextQueue.push({ tile, priority: priority + (tile.attempted ? 10000 : 0) });
       }
     };
     const [ox, oy] = tileXY(frame.lat, frame.lon, rootZ);
@@ -293,10 +321,8 @@ export class World {
     for (let j = -count; j <= count; j++) {
       for (let i = -count; i <= count; i++) visit(rootZ, Math.floor(ox) + i, Math.floor(oy) + j);
     }
-    for (const key of this.visible) {
-      if (!newVisible.has(key)) this.root.remove(this.tiles.get(key).group);
-    }
-    this.visible = newVisible;
+    this.wanted = newVisible;
+    this.updateCoverage();
     this.queue = nextQueue.sort((a, b) => a.priority - b.priority).map((item) => item.tile);
     this.selectionLat = frame.lat;
     this.selectionLon = frame.lon;
@@ -306,27 +332,85 @@ export class World {
     this.selectionTime = performance.now();
   }
 
+  // Previous maps stay alive only while they are actually sampled. A split
+  // uses one quadrant of the parent; a merge uses each of the four children.
+  blendFrom(tile, sources, scale, x=0, y=0) {
+    const blend = tile.material?.userData.blend;
+    if (!blend || sources.some(t => !t?.material)) return;
+    this.finishBlend(tile);
+    blend.handoff.value.set(x,y,scale,0);
+    sources.forEach((t,i) => { blend['prior'+i].value = t.material.map; });
+    this.blending.set(tile,sources);
+  }
+
+  finishBlend(tile) {
+    if (!this.blending.delete(tile)) return;
+    const blend = tile.material.userData.blend;
+    blend.handoff.value.w = 1;
+    for (let i=0;i<4;i++) blend['prior'+i].value = tile.material.map;
+  }
+
+  updateCoverage() {
+    const next = readyCoverage(this.wanted, this.visible, this.tiles);
+    for (const key of this.visible) {
+      if (next.has(key)) continue;
+      const tile = this.tiles.get(key);
+      this.finishBlend(tile);
+      tile.mesh.visible = false;
+      if (tile.details) this.retiring.add(tile);
+      else this.root.remove(tile.group);
+    }
+    for (const key of next) {
+      if (this.visible.has(key)) continue;
+      const tile = this.tiles.get(key);
+      this.retiring.delete(tile);
+      const parent = tileKey(tile.z-1,tile.x>>1,tile.y>>1);
+      if (this.visible.has(parent)) {
+        this.blendFrom(tile,[this.tiles.get(parent)],.5,(tile.x%2)*.5,(tile.y%2)*.5);
+      } else if (tile.z < 14 && tile.material) {
+        const children = [0,1,2,3].map(i => tileKey(tile.z+1,tile.x*2+i%2,tile.y*2+(i>>1)));
+        if (children.every(k => this.visible.has(k))) this.blendFrom(tile,children.map(k => this.tiles.get(k)),2);
+      }
+      tile.mesh.visible = true;
+      if (!tile.group.parent) this.root.add(tile.group);
+    }
+    this.visible = next;
+    this.changed = true;
+  }
+
   pump() {
-    if (!this.worker) return;
-    while (this.jobs.size < MAX_ACTIVE_REQUESTS && this.queue.length) {
+    if (!this.workers.length) return;
+    while (this.jobs.size < this.workers.length * 3 && this.queue.length) {
       const tile = this.queue.shift();
-      if (tile.pending || (tile.attempted && performance.now() < tile.retryAt) || !this.visible.has(tile.key))
+      if (tile.pending || (tile.attempted && performance.now() < tile.retryAt) || !this.wanted.has(tile.key))
         continue;
       const id = ++this.jobId;
       tile.job = id;
+      tile.jobImagery = this.imagery;
       tile.pending = true;
       tile.attempted = true;
       tile.retryAt = Infinity;
       this.jobs.set(id, tile);
-      this.worker.postMessage({
+      const worker = this.workers.reduce((best,w) => w.tasks.size < best.tasks.size ? w : best);
+      worker.tasks.add(id);
+      worker.postMessage({
         type: 'tile',
         id,
         z: tile.z,
         x: tile.x,
         y: tile.y,
-        exclusions: this.exclusions,
+        imagery: this.imagery,
+        runways: tile.z < 12 ? [] : this.runwaysNear?.(tile) || [],
+        exclusions: tile.z < 13 ? [] : this.exclusions.concat(this.clearings?.(tile) || []),
+        // Landmark bridges within reach of the tile.
+        spans: tile.z < 13 ? [] : (this.spans || []).filter((s) => Math.abs(s.lat - tile.space.lat) < 0.12 && Math.abs(s.lon - tile.space.lon) < 0.15),
       });
     }
+  }
+
+  castScenery(on) {
+    for (const tile of this.tiles.values())
+      if (tile.details) for (const mesh of tile.details.children) mesh.castShadow = on && !mesh.userData.plain;
   }
 
   applyResult(result) {
@@ -338,6 +422,15 @@ export class World {
       return;
     }
     tile.pending = false;
+    if (tile.jobImagery !== this.imagery) {
+      // The settings changed while the worker was loading this tile. Keep its
+      // previous visible map and schedule a replacement in the new mode.
+      result.texture?.close();
+      result.data?.close();
+      tile.attempted = false;
+      this.selectionTime = -Infinity;
+      return;
+    }
     if (result.error) {
       console.warn('Scenery tile fallback:', tile.key, result.error);
       tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
@@ -349,7 +442,9 @@ export class World {
       tile.mesh.geometry.dispose();
       tile.mesh.geometry = makeTerrainGeometry(tile, result.heights, result.size);
     }
-    if (!tile.vector || result.vector) {
+    const keepPhoto = tile.photo && tile.vector && !result.photo;
+    if ((!tile.vector || result.vector) && !keepPhoto) {
+      const initial = !tile.material && this.visible.has(tile.key);
       this.disposeTexture(tile);
       const texture = new THREE.Texture(result.texture);
       texture.colorSpace = THREE.SRGBColorSpace;
@@ -357,45 +452,48 @@ export class World {
       texture.magFilter = THREE.LinearFilter;
       texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.generateMipmaps = true;
-      texture.anisotropy = 4;
+      texture.anisotropy = 16;
       texture.needsUpdate = true;
       tile.material = result.data
         ? terrainMaterial(texture, surfaceTexture(result.data))
         : new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide });
       tile.mesh.material = tile.material;
+      tile.photo = result.photo;
+      tile.imagery = this.imagery;
+      if (initial) this.blendFrom(tile,[{material:this.fallbackMaterial}],5);
     } else {
       result.texture.close();
       result.data?.close();
     }
     if (result.vector && (result.dem || !tile.dem)) {
+      const previous = tile.details?.userData.transition;
       if (tile.details) {
         tile.group.remove(tile.details);
-        tile.details.geometry.dispose();
+        tile.details.userData.dispose();
         tile.details = null;
       }
       const details = result.details;
-      if (details?.positions.length) {
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.BufferAttribute(details.positions, 3));
-        geometry.setAttribute('color', new THREE.BufferAttribute(details.colors, 3));
-        geometry.computeVertexNormals();
-        geometry.computeBoundingSphere();
-        tile.details = new THREE.Mesh(geometry, this.detailMaterial);
-        tile.details.receiveShadow = true;
+      if (details?.positions.length || details?.trees || details?.cars?.length) {
+        tile.details = sceneryDetails(details);
+        if (previous) tile.details.userData.transition.copy(previous);
         tile.group.add(tile.details);
       }
       tile.buildings = details?.buildings || 0;
       tile.trees = details?.trees || 0;
     }
+    this.changed = true;
     tile.dem ||= result.dem;
     tile.vector ||= result.vector;
-    if (!result.dem || !result.vector) {
+    if (tile.vector && !this.visible.has(tile.key) && this.wanted.has(tile.key)) this.updateCoverage();
+    if (!result.dem || !result.vector || !result.photo) {
       tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
     } else tile.retryCount = 0;
   }
 
   disposeTexture(tile) {
     if (!tile.material) return;
+    this.finishBlend(tile);
+    for (const [other,sources] of this.blending) if (sources.includes(tile)) this.finishBlend(other);
     const texture = tile.material.map;
     texture.dispose();
     texture.image?.close();
@@ -411,7 +509,7 @@ export class World {
   disposeTile(tile) {
     this.root.remove(tile.group);
     tile.mesh.geometry.dispose();
-    tile.details?.geometry.dispose();
+    tile.details?.userData.dispose();
     this.disposeTexture(tile);
     this.tiles.delete(tile.key);
   }
@@ -419,6 +517,16 @@ export class World {
   update(frame, dt) {
     if (this.disposed || !Number.isFinite(frame.lat) || !Number.isFinite(frame.lon)) return;
     this.tick++;
+    const imagery = frame.imagery === 'classic' ? 'classic' : 'enhanced';
+    if (imagery !== this.imagery) {
+      this.imagery = imagery;
+      for (const tile of this.tiles.values()) {
+        if (tile.imagery === imagery || tile.pending) continue;
+        tile.attempted = false;
+        tile.retryCount = 0;
+      }
+      this.selectionTime = -Infinity;
+    }
     updateTerrainUniforms(frame, frame);
     const quality = clamp(Number(frame.quality ?? 1), 0, 2);
     const time = performance.now();
@@ -427,7 +535,7 @@ export class World {
       Math.abs(frame.lon - this.selectionLon) * 111195 * Math.cos(frame.lat * RAD);
     if (
       time - this.selectionTime > 1500 ||
-      moved > 500 ||
+      moved > 260 ||
       Math.abs(frame.alt - this.selectionAltitude) > 250 ||
       quality !== this.selectionQuality ||
       frame.weather !== this.selectionWeather
@@ -436,6 +544,12 @@ export class World {
     // Integrate one finished mesh per frame so streamed tiles do not stall rendering.
     if (this.results.length) this.applyResult(this.results.shift());
     this.pump();
+    this.range += (this.targetRange-this.range) * (1-Math.exp(-dt * 1.7));
+    for (const tile of this.blending.keys()) {
+      const mix = tile.material.userData.blend.handoff.value;
+      mix.w += dt / 1.2;
+      if (mix.w >= 1) this.finishBlend(tile);
+    }
     let terrain = 0,
       mapped = 0,
       buildings = 0,
@@ -443,27 +557,53 @@ export class World {
     for (const key of this.visible) {
       const tile = this.tiles.get(key);
       placeTile(tile, frame);
+      if (tile.details) {
+        const transition = tile.details.userData.transition;
+        transition.set(Math.min(1, transition.x + dt / 1.65), this.range, frame.alt);
+        // A little slack stops a tile on the boundary from switching back and forth.
+        const m = tile.group.matrix.elements,
+          away = Math.hypot(m[12], m[13], m[14]),
+          reach = [1300, 2000, 2700][quality],
+          trim = [350, 500, 700][quality];
+        if (away < reach) tile.sharp = true;
+        else if (away > reach * 1.12) tile.sharp = false;
+        // Buildings under about two pixels are left out.
+        const edge = Math.max(0, away - tile.space.span * 0.6);
+        tile.details.userData.detail(tile.sharp, edge < trim, edge * [0.0034, 0.0026, 0.002][quality]);
+        tile.details.userData.streets(edge, terrainUniforms.uNight.value);
+      }
       if (tile.dem) terrain++;
       if (tile.vector) mapped++;
       buildings += tile.buildings;
       trees += tile.trees;
     }
-    if (this.tiles.size > CACHE_LIMIT) {
+    for (const tile of this.retiring) {
+      placeTile(tile,frame);
+      const fade = tile.details?.userData.transition;
+      if (fade && (fade.x = Math.max(0,fade.x - dt / 1.65)) > 0) continue;
+      this.root.remove(tile.group);
+      this.retiring.delete(tile);
+    }
+    const limit = Math.max(CACHE_LIMIT, this.wanted.size + 16);
+    if (this.tiles.size > limit) {
+      const sampled = new Set([...this.blending.values()].flat());
       const stale = [...this.tiles.values()]
-        .filter((tile) => !this.visible.has(tile.key) && !tile.pending)
+        .filter((tile) => !this.visible.has(tile.key) && !this.wanted.has(tile.key) && !this.retiring.has(tile) && !sampled.has(tile) && !tile.pending)
         .sort((a, b) => a.lastUsed - b.lastUsed);
-      while (this.tiles.size > CACHE_LIMIT && stale.length) this.disposeTile(stale.shift());
+      while (this.tiles.size > limit && stale.length) this.disposeTile(stale.shift());
     }
     this.stats =
       `${terrain}/${this.visible.size} DEM · ${mapped} map · ${buildings} bldgs · ${trees} trees` +
-      (this.jobs.size || this.queue.length ? ' · streaming' : this.worker ? '' : ' · fallback');
+      (this.jobs.size || this.queue.length ? ' · streaming' : this.workers.length ? '' : ' · fallback');
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.worker?.terminate();
-    this.worker = null;
+    for (const worker of this.workers) worker.terminate();
+    this.workers.length = 0;
+    this.retiring.clear();
+    this.wanted.clear();
     for (const result of this.results) {
       result.texture?.close();
       result.data?.close();
@@ -474,7 +614,6 @@ export class World {
     this.visible.clear();
     this.fallbackMaterial.map.dispose();
     this.fallbackMaterial.dispose();
-    this.detailMaterial.dispose();
     this.scene.remove(this.root);
   }
 }

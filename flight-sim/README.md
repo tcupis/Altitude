@@ -1,4 +1,4 @@
-﻿# Altitude
+# Altitude
 
 A desktop WebGL 2 flight simulator. Launch it from the GTJ directory with Python 3.10 or newer.
 
@@ -8,21 +8,62 @@ python flight-sim/launch.py
 
 The launcher serves only the simulator on the loopback interface, opens your browser and prints its URL. Keep the console open while flying. Press Ctrl+C to stop it. If you already serve GTJ over HTTP, open `flight_simulator.html` on that server instead. Browser module and worker restrictions prevent direct file access.
 
+## Weather
+
+Select **Stratus**, **Stratocumulus**, **Altocumulus**, **Towering cumulus** or **Cirrus** at setup or during flight. Scattered conditions use fair-weather cumulus, rain and snow use nimbostratus, and thunderstorms use deep cumulonimbus with a spreading top. High cirrus cover is adjustable separately. The main cloud volume and upper ice layer approximate the forms on the [National Weather Service cloud chart](https://www.weather.gov/media/sgf/Education/cloud_chart.pdf).
+
+Thunderstorms produce bright flashes. Cloud-to-ground bolts and discharges within clouds share a position with their light and thunder. Multiple strokes can illuminate the same path. Thunder follows with a distance-based delay of about three seconds per kilometre. See [NWS flash types](https://www.weather.gov/safety/lightning-science-types-flashes) and [NOAA lightning basics](https://www.nssl.noaa.gov/education/svrwx101/lightning/). Live mode estimates the main cloud family from low, middle and high cloud fractions and precipitation. Individual lightning strikes are simulated.
+
+Choose a preset at setup or open **Weather** while flying. Manual presets work offline. Adjust cloud fraction, base above ground, layer depth, visibility, precipitation and storm intensity. Surface wind blends into the selected wind aloft with altitude. **Changing fronts** moves simulated weather across your route. Wetness builds and dries gradually, affecting braking. Cold, cloudy air can cause icing.
+
+**Weather radar** is available in the Weather panel for either aircraft when the avionics are powered. Select a range from 10 to 80 NM, adjust gain, and tilt the beam down to look below cruise altitude. The display looks forward with heading up. Green, yellow, red and magenta indicate increasing precipitation intensity. On the A380, enable **Show on A380 navigation displays** to replace the navigation maps with radar. Turn it off to restore the maps. The low-altitude windshear warning estimates storm outflow ahead during flight and the takeoff roll.
+
+**Regional weather** uses geographic storm cells that drift, grow and decay. Changing fronts generates showers along the route. The manual storm preset starts with a cell ahead of the aircraft. The nearest 12 cells can form visible towers, rain curtains and shadows. Radar can show more distant cells. The main and middle cloud decks have separate controls, with a minimum separation of 150 m when the main deck is present. Vertical wind includes daytime thermals, terrain lift and storm updrafts and downdrafts. The Weather panel shows vertical wind in feet per minute.
+
+**Live weather** requests a three-by-three grid centred on the simulated aircraft from [Open-Meteo](https://open-meteo.com/en/docs). Samples are 48 km apart. The simulator blends conditions between grid points, interpolates wind, humidity and temperature across pressure levels, and samples the surrounding precipitation field when generating storms. Dew point helps estimate the cloud base. The Weather panel shows the freezing level, report time, age and available sample count. No device geolocation or account is required. The report updates after ten minutes or 25 km, at most once per minute. A failed request keeps the last nearby report for up to 30 minutes or 120 km, then falls back to scattered conditions. The panel identifies the source and report time in UTC. The displayed simulation blends toward each update.
+
+When started with `python flight-sim/launch.py`, the simulator also requests the nearest eligible airport's [NOAA METAR](https://tgftp.nws.noaa.gov/data/observations/metar/stations/) by station code. Airport observations adjust surface conditions and reported cloud layers within 32 km. The launcher caches reports for five minutes. Reports older than 90 minutes are discarded. Static web servers use the Open-Meteo grid alone.
+
+**Atmospheric optics** in Weather ranges from 0 (disabled) to 1 (full). Look towards the sun through broken clouds for light shafts, thin cloud for diffraction rings, or high cirrus for a halo and sundogs. Look away from a low sun into illuminated rain for a double rainbow. From above a cloud deck, look down opposite the sun for a glory. The effects depend on viewing angle, intervening cloud and sunlight.
+
+Live weather selects **Real time** for the sun position. You can override the clock independently. The storm locations, radar returns, windshear alerts and lightning are simulated even in live mode. Cloud base and depth, turbulence, icing, precipitation phase and runway grip are estimated. This is an entertainment simulation and must not be used for real flight planning.
+
+## Light and weather on the aircraft
+
+- Beacons, strobes, navigation, logo and wing scan lights illuminate the airframe, and the belly beacon lights the ground.
+- A380 cabin lights and blinds follow the flight: bright at the gate, dark for night cruise, raised near a city and on approach, dimmed for landing. Each passenger has their own habits.
+- Rain, snow and ice collect on both aircraft and their windscreens. A380 wipers run automatically; **J** selects off, slow, fast or automatic. The Cessna has none, and relies on the airflow.
+- **O** switches the A380 window heat or the Cessna defroster, which clears ice and mist. The defroster needs a running engine and works upwards from the base of the windscreen. Both have cockpit switches.
+- **Mouse in the cockpit:** rest the pointer on a control to see its name and state. Click switches. Scroll or drag dials (hold Shift for bigger steps). Drag levers up and down, hold the trim, and drag the yoke or sidestick to fly. Drag anywhere else, or with the right button, to look around.
+- **Guide in the cockpit:** the control for the current step is ringed and labelled, and while parked the view turns to it. **Show me** on the guide card does the same at any time, from any camera.
+- `node flight-sim/tests/mouse.cjs <url> chrome a380` works every cockpit control with a real pointer and follows the guide from a cold aircraft to take-off. Use `c172` for the Cessna.
+- The A380 flight deck follows the real layout: standby displays left of the engine display, gear and autobrake to its right, three lower screens, and a three-column overhead. Logo lights, wing scan lights, seat belt signs and panel lighting have working switches there and in Systems. Buttons without a simulated system are plain black caps.
+- The Cessna panel pairs its gauges as the 172S does: left and right fuel in gallons, oil temperature and pressure. A magnetic compass hangs at the windscreen. NAV 2 shows its red flag because no second station is simulated.
+- Strong storms bring short bursts of hail. Wheels, jet blast and reverse thrust throw spray from wet or snowy runways.
+- Facing the sun shows up smudges and scratches in the glass. At night the instruments reflect in it.
+- The aircraft's shadow falls on runways, terrain and buildings, and softens with height.
+
 ## First flight
 
 1. Pick the Airbus A380-800 or Cessna 172S with the arrows. Drag the preview to inspect it. The sliders beside Flight setup open fuel, payload and weather options.
-2. Leave **Runway 09R** and **Beginner guide** selected. Click **Start flight**.
+2. Choose a continent and airport, then **Runway** or **Airborne**. Search by city or name within a continent, or enter an exact airport code to jump across continents. The preview follows the weather and local time. Start flight becomes available when the full aircraft model loads. For a first flight leave **London Heathrow**, **Runway 09R** and **Beginner guide** selected and click **Start flight**.
 3. Press **B** to release the parking brake and hold **W** to advance power. Steer on the ground with **A** and **D**. The guide prompts you when to pull back with **↓**.
 4. Press **C** to switch cameras or **1** to enter the cockpit. Use **G** to raise the A380 gear and **V** to retract flaps. **S** reduces power. Look around by dragging and use the wheel to zoom.
-5. Open **N** for the flight computer. Engage AP in flight, set speed and altitude, and add cities, custom coordinates or supported airport codes. Use NAV for route tracking or HDG for a selected heading. An altitude or speed constraint of zero leaves that target unchanged. Select a destination before flying beyond your last waypoint. The default return destination is Heathrow.
-6. To practise an approach, use **Esc → Main menu**, then select **Final approach · 27L**. Try **Assist landing** or fly manually. Use **Space** for wheel brakes when down. For a longer session choose a gate start, follow the electrical and engine checklist, then follow the blue arrows or use **Assist taxi**.
+5. Open **N** for the flight computer. Search for any airport by name, city or code and choose **Land here**, then engage AP and NAV. The autopilot flies the route, descends, sets flaps and gear, lands and brakes to a stop. APP does the same from wherever you are. HDG and ALT hold the values you enter, and **Automatic speed** leaves speed to the autothrottle. A firm stick input or a throttle key takes control back.
+6. To practise an approach, use **Esc → Main menu**, select an airport, choose **Airborne** and pick the approach runway. For sightseeing, choose **Scenic flights** from the continent list. Try **Assist landing** or fly manually. Use **Space** for wheel brakes when down. For a longer session pick Heathrow and set its runway to **Gate · Cold and dark**, follow the electrical and engine checklist, then follow the blue arrows or use **Assist taxi**.
 
 **I** opens aircraft systems and fault injection. Clear the cause of an engine failure before restarting. **M** shows the moving map. **H** toggles guide prompts. The stabilisation assist is independent. **U** hides the HUD. **Esc** closes a panel or pauses. The Controls panel contains all bindings, mouse steering and controller axis calibration. Browser-recognised devices may need a button press before they appear. Axis preferences are local to that browser origin.
 
 ## Scenery and simulation limits
 
 - Fuel burns by default. Turn on **Unlimited fuel** in settings to keep exploring. The aircraft position wraps at the date line. World tiles stream as you fly, subject to internet speed, source availability and coverage. The simulator requests map tiles for the simulated location. No account is needed.
-- Heathrow is the only selectable departure airport. Other airports use basic runway strips where end coordinates are known. Sloped terrain, obstacles and incomplete mapping can affect the fit. Collision is based on terrain and runway height. Scenery objects do not have full physical collision models.
+- You can take off from and land at 29,500 airports, in either direction. Heathrow is modelled by hand. Every other airport is built from OpenStreetMap: taxiways, aprons, gates, parked aircraft, signs, fences and a tower where the map has enough detail. Away from Heathrow the flight waits a few seconds for the terrain to load. About half have surveyed runway ends. The rest are moved to the mapped runway when the simulator finds one that fits. Without a match they are placed from the published length and heading, and may not line up with the imagery. Another 18,000 small fields have no published runway and are left out. Where hills block a straight approach the simulator tries a steeper path or the opposite end, and says so if neither is safe. Sloped terrain, obstacles and incomplete mapping can affect the fit. Collision is based on terrain and runway height. Scenery objects do not have full physical collision models.
+- Choose a **Gate** or **Parking** start at most airports. The A380 starts pushed back on the taxi line, the Cessna at its parking place, and **Assist taxi** follows the arrows to the runway. If the map has no usable route, the flight starts on the runway. Lighting follows airport size, because the data only says whether a runway is lit. Parked airliners are light copies of the A380 model: full size where the stand has room, otherwise twin-engined versions in the size of an A330, A320 or regional jet. Parked aircraft, vehicles and unmapped towers are invented, do not move and have no collision.
+- Buildings, trees and hedgerows are placed from map data and tree colour in the satellite photo, so individual ones are approximate. 29 landmarks are modelled at their real size and position. World shadows follow the sun out to the hills and are off at low quality.
+- Roads carry street lamps and moving cars, vans and lorries on the correct side for the country. After dark, headlights and tail lights also light the road nearby. Traffic follows the simulator clock and stops when paused. It does not react to junctions, signals or other vehicles.
+- Mapped road, rail and foot bridges have decks, piers or arches. The map has no deck heights, so these are estimated from bridge length and what lies below. The busiest stacked interchanges can be wrong.
+- If frames run long, the simulator lowers its drawing resolution in steps and tries full resolution again later.
+- With stabilisation assist off, both aircraft fly by hand with adverse yaw, propeller effects, a slow pitch cycle and stalls that can drop a wing. All engine, wind and warning sounds are synthesised. The A380 callouts use your browser's speech voice and stay silent if it has none.
 - Cockpits, aircraft systems, autopilot, weather, landmark models and airport structures are interactive approximations for entertainment. They do not replicate all manufacturer procedures. The approach mode uses runway geometry and a synthetic glide path. Never use this game for navigation or real-world flight instruction.
 - The included London and Heathrow height grids come from the [Environment Agency surface](https://environment.data.gov.uk/dataset/9ba4d5ac-d596-445a-9056-dae3ddec0178) and [terrain](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) composites. © Environment Agency copyright and/or database right 2022. All rights reserved. [Open Government Licence v3](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Elsewhere, mapped and estimated building heights vary in accuracy.
 - See [scenery sources](geo/README.md) for OpenStreetMap, OpenFreeMap, OpenMapTiles and terrain credits. The airport layout is derived from OpenStreetMap via OpenFreeMap and is available under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). The local runway index uses [OurAirports public-domain data](https://ourairports.com/data/). Three.js, Earcut and Manrope licences are included beside those assets.
@@ -33,7 +74,13 @@ Run the aircraft tests from the GTJ directory using Node 20 or newer.
 
 ```powershell
 node --experimental-default-type=module flight-sim/tests/physics.mjs
+node --experimental-default-type=module flight-sim/tests/autopilot.mjs
+node --experimental-default-type=module flight-sim/tests/starts.mjs
+node --experimental-default-type=module flight-sim/tests/cabin.mjs
+node --experimental-default-type=module flight-sim/tests/airfields.mjs
 ```
+
+The autopilot test makes 126 full landings. Add an aircraft and a shard, such as `a380 1/3`, to split it across terminals. Rebuild the airport list from the OurAirports CSV files with `geo/build-airports.py`.
 
 For browser tests, use a separate terminal with the server running, Playwright Core on the Node search path, and Chrome or Edge installed. Supply the launcher's actual URL. The tests use an isolated headless profile and put screenshots in the system temporary folder.
 

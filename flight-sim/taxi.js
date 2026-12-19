@@ -81,12 +81,17 @@ export class TaxiGuide {
     this.line.visible = false;
     root.add(this.line);
   }
-  begin(type) {
+  // `way` is a route at another airport: { path, frame, heading, course, root, height }.
+  begin(type, way) {
+    this.way = way || null;
+    (way?.root || this.root).add(this.line);
+    this.turn = way?.heading || 0;
+    this.course = way?.course ?? 90;
     this.index = 1;
     this.auto = false;
     this.jet = type === 'a380';
     this.path = [];
-    const pts = routes[type];
+    const pts = way?.path || routes[type];
     for (let i = 1; i < pts.length; i++) {
       const [x, z] = pts[i - 1],
         dx = pts[i][0] - x,
@@ -94,12 +99,11 @@ export class TaxiGuide {
         n = Math.ceil(Math.hypot(dx, dz) / 10);
       for (let j = 0; j < n; j++) this.path.push([x + (dx * j) / n, z + (dz * j) / n, Math.atan2(dx, dz)]);
     }
-    this.path.push([...pts.at(-1), Math.PI / 2]);
+    this.path.push([...pts.at(-1), (this.course - this.turn) * DEG]);
     this.remaining = this.path.length * 10;
   }
   steer(s, c, guide) {
-    const x = (s.lon - lon0) * kx,
-      z = (s.lat - lat0) * k,
+    const [x, z] = this.way ? this.way.frame.to(s.lat, s.lon) : [(s.lon - lon0) * kx, (s.lat - lat0) * k],
       p = this.path;
     const distance = (i) => Math.hypot(p[i][0] - x, p[i][1] - z);
     while (
@@ -113,8 +117,8 @@ export class TaxiGuide {
     if (this.auto) {
       const i = Math.min(p.length - 1, this.index + (this.jet ? 2 : 1)),
         to = p[i];
-      const turn = angle(Math.atan2(to[0] - x, to[1] - z) / DEG - s.heading);
-      const target = this.remaining < 20 ? 0 : Math.abs(turn) > 12 ? 6 : 11;
+      const turn = angle(Math.atan2(to[0] - x, to[1] - z) / DEG + this.turn - s.heading);
+      const target = this.remaining < 20 ? 0 : Math.abs(turn) > 12 ? 6 : this.way && this.remaining > 150 && Math.abs(turn) < 4 ? 18 : 11;
       c.yaw = clamp(turn * 0.055, -1, 1);
       c.throttle = clamp((target - s.groundSpeed) * 0.11 + 0.04, 0, 0.38);
       c.brake = clamp((s.groundSpeed - target) * 0.42, 0, 1);
@@ -123,7 +127,7 @@ export class TaxiGuide {
         return true;
       }
     }
-    return distance(p.length - 1) < 24 && Math.abs(angle(s.heading - 90)) < 17 && !this.auto;
+    return distance(p.length - 1) < 24 && Math.abs(angle(s.heading - this.course)) < 17 && !this.auto;
   }
   draw(visible) {
     this.line.visible = visible;
@@ -132,10 +136,10 @@ export class TaxiGuide {
     this.lastPath = this.path;
     const m = new T.Matrix4();
     let count = 0;
-    for (let i = this.index; i < this.path.length; i++) {
+    for (let i = this.index; i < this.path.length && count < 240; i++) {
       const [x, n, h] = this.path[i];
       m.makeRotationY(-h);
-      m.setPosition(x, 0.68 - (x * x + n * n) / (2 * R), -n);
+      m.setPosition(x, (this.way ? this.way.height(x, n) + 0.45 : 0.68) - (x * x + n * n) / (2 * R), -n);
       this.line.setMatrixAt(count++, m);
     }
     this.line.count = count;

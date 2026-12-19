@@ -1,6 +1,8 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import { estate, aprons, taxiways, gates as osmGates, buildings } from './airport-layout.js';
 import { RADIUS, RAD, seededRandom } from './geo/geodesy.js';
+import { ParkedJets, livery } from './parked-jets.js';
+import { aerodromeMaterial, runwayMaterial, tarmacMaterial } from './pavement.js';
 
 // Local tangent plane, +x east and -z north. Every surface and instance compensates
 // for the curvature of the 25 m AMSL airport surface.
@@ -70,7 +72,7 @@ function canvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  return [c, c.getContext('2d', { willReadFrequently: true })];
+  return [c, c.getContext('2d', {})];
 }
 function texture(c) {
   const t = new THREE.CanvasTexture(c);
@@ -92,19 +94,6 @@ function taxiWidth(ref) {
   if (ref.startsWith('Link')) return 24;
   if (/^[A-Z]$/.test(ref)) return 30;
   return 26;
-}
-function noise(ctx, w, h, amplitude, seed) {
-  const p = ctx.getImageData(0, 0, w, h),
-    d = p.data,
-    random = seededRandom(seed);
-  for (let i = 0; i < d.length; i += 4) {
-    if (!d[i + 3]) continue;
-    const k = (random() - 0.5) * amplitude;
-    d[i] += k;
-    d[i + 1] += k;
-    d[i + 2] += k;
-  }
-  ctx.putImageData(p, 0, 0);
 }
 function aerodromeTexture() {
   const [c, ctx] = canvas(4096, 2048);
@@ -162,71 +151,8 @@ function aerodromeTexture() {
     ctx.strokeStyle = '#54585a';
     ctx.stroke();
   }
-  noise(ctx, c.width, c.height, 21, 374);
   return texture(c);
 }
-function runwayTexture(r) {
-  const [c, ctx] = canvas(4096, 128),
-    w = 50,
-    l = r.length;
-  ctx.setTransform(c.width / l, 0, 0, c.height / w, 0, 0);
-  ctx.fillStyle = '#3e4246';
-  ctx.fillRect(0, 0, l, w);
-  const random = seededRandom(75);
-  for (let x = 0; x < l; x += 70) {
-    ctx.fillStyle = x % 140 === 0 ? '#3a3e41' : '#424649';
-    ctx.fillRect(x, 0, 1.1, w);
-  }
-  // Rubber deposits in the touchdown zones and along the main gear tracks.
-  for (const s of [1, -1])
-    for (let i = 0; i < 1300; i++) {
-      const x = (s === 1 ? 0 : l) + s * (120 + Math.pow(random(), 1.5) * 1050);
-      const y = w / 2 + (random() < 0.5 ? -1 : 1) * (3 + random() * 7);
-      ctx.fillStyle = 'rgba(16,17,20,' + random() * 0.13 + ')';
-      ctx.fillRect(Math.min(x, x + s * random() * 115), y, 8 + random() * 75, 0.2 + random() * 0.25);
-    }
-  noise(ctx, c.width, c.height, 18, 179);
-  ctx.fillStyle = '#e5e3da';
-  ctx.fillRect(0, 1.2, l, 0.7);
-  ctx.fillRect(0, w - 1.9, l, 0.7);
-  for (let x = 175; x < l - 175; x += 60) ctx.fillRect(x, w / 2 - 0.45, 30, 0.9);
-  // Draw each threshold in the pilot's direction. The reciprocal's markings are rotated.
-  for (let i = 0; i < 2; i++) {
-    ctx.save();
-    if (i) {
-      ctx.translate(l, w);
-      ctx.rotate(Math.PI);
-    }
-    const designation = r.ids[i];
-    ctx.fillRect(1, 1.1, 1.1, w - 2.2);
-    for (let j = 0; j < 12; j++) ctx.fillRect(7, 3.0 + (j % 6) * 3.05 + (j >= 6 ? 25 : 0), 28, 1.45);
-    ctx.save();
-    ctx.translate(90, w / 2);
-    ctx.rotate(Math.PI / 2);
-    ctx.font = 'bold 15px Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(designation.slice(0, 2), 0, 0);
-    ctx.restore();
-    ctx.save();
-    ctx.translate(125, w / 2);
-    ctx.rotate(Math.PI / 2);
-    ctx.font = 'bold 14px Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(designation[2], 0, 0);
-    ctx.restore();
-    for (const z of [8.2, w - 12.7]) ctx.fillRect(300, z, 45, 4.5);
-    for (const x of [150, 450, 600, 750, 900])
-      for (let j = 0; j < (x === 150 ? 3 : x === 450 ? 2 : 1); j++) {
-        ctx.fillRect(x, 6.5 + j * 2.6, 23, 1.4);
-        ctx.fillRect(x, w - 7.9 - j * 2.6, 23, 1.4);
-      }
-    ctx.restore();
-  }
-  return texture(c);
-}
-
 class SurfaceBatch {
   constructor(material) {
     this.material = material;
@@ -295,6 +221,7 @@ class Instances {
     for (const [mat, group] of this.groups)
       for (const [geo, list] of group) {
         const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+        mesh.castShadow = mesh.receiveShadow = true;
         list.forEach((m, i) => mesh.setMatrixAt(i, m));
         mesh.computeBoundingSphere();
         this.root.add(mesh);
@@ -357,6 +284,12 @@ export class Heathrow {
     this.lights = [];
     this.papis = [];
     this._build();
+    const flat = new Set(['Airport pavements and turf', ...runwayDefs.map((r) => r.ids.join('/'))]);
+    this.root.traverse((m) => {
+      if (!m.isMesh) return;
+      m.receiveShadow = true;
+      m.castShadow = !flat.has(m.name);
+    });
   }
   _build() {
     const root = this.root,
@@ -387,7 +320,7 @@ export class Heathrow {
         (bounds.north + bounds.south) / 2,
         0.14,
       ),
-      material(0xffffff, 0.99, { map: aerodromeTexture(), alphaTest: 0.3 }),
+      aerodromeMaterial(aerodromeTexture()),
     );
     ground.name = 'Airport pavements and turf';
     root.add(ground);
@@ -410,7 +343,7 @@ export class Heathrow {
       }
     // Runway pavement is placed independently of the texture so the published thresholds,
     // aircraft spawn and runway markings coincide at metre precision.
-    const shoulder = material(0x555b5e);
+    const shoulder = tarmacMaterial(0x555b5e);
     const lightWhite = material(0xfff6dd, 0.25, { emissive: 0xffedca, emissiveIntensity: 0.7 });
     const lightRed = material(0xf22725, 0.25, { emissive: 0xff3025, emissiveIntensity: 0.7 });
     const lightGreen = material(0x54df9b, 0.25, { emissive: 0x23ff99, emissiveIntensity: 0.6 });
@@ -421,7 +354,7 @@ export class Heathrow {
       root.add(new THREE.Mesh(planeGeometry(r.length + 100, 68, e, n, 0.22, r.angle), shoulder));
       const surface = new THREE.Mesh(
         planeGeometry(r.length, 50, e, n, 0.32, r.angle),
-        material(0xffffff, 0.96, { map: runwayTexture(r) }),
+        runwayMaterial(r.ids, r.length),
       );
       surface.name = r.ids.join('/');
       root.add(surface);
@@ -564,65 +497,14 @@ export class Heathrow {
     const candidates = polys.filter((b) => b.terminal || b.area > 1000);
     const accepted = [],
       occupied = [];
-    let jetCount = 0;
-    const jetWing = new THREE.Shape();
-    jetWing.moveTo(0, 0.2);
-    jetWing.lineTo(0.48, -0.16);
-    jetWing.lineTo(0.49, -0.23);
-    jetWing.lineTo(0, -0.1);
-    jetWing.lineTo(-0.49, -0.23);
-    jetWing.lineTo(-0.48, -0.16);
-    jetWing.closePath();
-    const wingGeo = new THREE.ShapeGeometry(jetWing);
-    wingGeo.rotateX(-Math.PI / 2);
-    const tailShape = new THREE.Shape();
-    tailShape.moveTo(0, 0);
-    tailShape.lineTo(-0.19, 0.2);
-    tailShape.lineTo(-0.25, 0.2);
-    tailShape.lineTo(-0.29, 0);
-    tailShape.closePath();
-    const finGeo = new THREE.ShapeGeometry(tailShape);
-    finGeo.rotateY(Math.PI / 2);
-    const jetBody = new THREE.LatheGeometry(
-      [
-        new THREE.Vector2(0, -0.5),
-        new THREE.Vector2(0.02, -0.47),
-        new THREE.Vector2(0.041, -0.38),
-        new THREE.Vector2(0.049, -0.25),
-        new THREE.Vector2(0.049, 0.35),
-        new THREE.Vector2(0.04, 0.43),
-        new THREE.Vector2(0.02, 0.48),
-        new THREE.Vector2(0, 0.5),
-      ],
-      16,
-    );
-    jetBody.rotateX(Math.PI / 2);
-    const aircraftPaint = material(0xe2e4e2, 0.46, { side: THREE.DoubleSide });
-    const aircraftAccent = [red, blue, material(0x487a62), material(0x876c44)];
-    aircraftAccent.forEach((m) => (m.side = THREE.DoubleSide));
     // Nose is oriented along the outward apron direction, matching taxi-out gate starts.
-    const jet = (e, n, dir, L, accent) => {
-      const angle = dir - Math.PI / 2; // default model forward +z, east/north rotation
-      const loc = (forward, right) => [
-        e + Math.cos(dir) * forward - Math.sin(dir) * right,
-        n + Math.sin(dir) * forward + Math.cos(dir) * right,
-      ];
-      instances.add(jetBody, aircraftPaint, e, n, L * 0.075, L, L, L, angle + Math.PI);
-      instances.add(wingGeo, aircraftPaint, e, n, L * 0.062, L * 0.99, L, L, angle);
-      instances.add(wingGeo, aircraftPaint, ...loc(-L * 0.39, 0), L * 0.089, L * 0.36, L, L * 0.36, angle);
-      instances.add(finGeo, accent, ...loc(-L * 0.29, 0), L * 0.1, L, L, L, angle);
-      for (const side of [-1, 1]) {
-        const p = loc(-L * 0.035, L * 0.23 * side);
-        cyl(...p, L * 0.043, L * 0.044, L * 0.17, aircraftPaint, angle, Math.PI / 2);
-        cyl(...loc(L * 0.048, L * 0.23 * side), L * 0.043, L * 0.033, 0.65, dark, angle, Math.PI / 2);
-        for (let j = 0; j < 15; j++) {
-          const q = loc(L * (-0.22 + j * 0.037), L * 0.049 * side);
-          box(...q, L * 0.085, 0.6, 0.54, 0.22, dark, dir);
-        }
-        cyl(...loc(-L * 0.12, L * 0.07 * side), 1.15, 0.93, 1.6, rubber, dir, 0, Math.PI / 2);
-      }
-      cyl(...loc(L * 0.35, 0), 0.8, 0.59, 0.85, rubber, dir, 0, Math.PI / 2);
-    };
+    const jets = [];
+    const jet = (e, n, dir, type) =>
+      jets.push({
+        type,
+        colour: livery(jets.length * 7),
+        matrix: new THREE.Matrix4().makeRotationY(Math.atan2(-Math.cos(dir), Math.sin(dir))).setPosition(position(e, n, 0)),
+      });
     for (const [ref, p] of osmGates) {
       if (accepted.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 23)) continue;
       const wall = nearestWall(p, candidates);
@@ -640,7 +522,9 @@ export class Heathrow {
       }
       const dir = Math.atan2(y, x);
       const big = /^[ABC]/.test(ref),
-        len = big ? 64 : 47;
+        room = Math.min(...osmGates.map(([, q]) => (q === p ? Infinity : Math.hypot(q[0] - p[0], q[1] - p[1])))),
+        type = !big ? 'narrow' : room > 84 ? 'jumbo' : 'wide',
+        half = { jumbo: 42, wide: 29, narrow: 29 }[type];
       const reserved = Math.hypot(p[0] + 1660.4, p[1] - 15.3) < 5;
       const stand = [p[0] + x * (big ? 46 : 34), p[1] + y * (big ? 46 : 34)];
       if (isRunway(...stand)) continue;
@@ -673,13 +557,12 @@ export class Heathrow {
       if (
         !reserved &&
         clear &&
-        jetCount < 37 &&
+        jets.length < 37 &&
         random() < 0.64 &&
-        !occupied.some((q) => Math.hypot(q[0] - stand[0], q[1] - stand[1]) < 58)
+        !occupied.some((q) => Math.hypot(q[0] - stand[0], q[1] - stand[1]) < half + q[2])
       ) {
-        jet(...stand, dir + Math.PI, len, aircraftAccent[jetCount % aircraftAccent.length]);
-        occupied.push(stand);
-        jetCount++;
+        jet(...stand, dir + Math.PI, type);
+        occupied.push([...stand, half]);
       }
       if (clear && random() < 0.4) {
         const q = offset(17, -15),
@@ -739,6 +622,8 @@ export class Heathrow {
     solid.finish(root, 'Terminal roofs and facade bands');
     glazing.finish(root, 'Terminal glazing');
     instances.finish();
+    this.jets = new ParkedJets(jets, () => (this.changed = true));
+    root.add(this.jets.group);
   }
   update(frame, dt) {
     if (!frame?.project) return;
@@ -760,6 +645,7 @@ export class Heathrow {
     const sun = THREE.MathUtils.clamp(frame.sun ?? 0.7, 0, 1);
     for (const m of this.lights) m.emissiveIntensity = 0.25 + (1 - sun) * 1.8;
     const [e, n] = en(frame);
+    this.jets.update(e, frame.alt - 25, -n);
     for (const { r, threshold, dir, materials } of this.papis) {
       const [along, cross] = runwayDistance(r, e, n);
       const distance = (threshold - along) * dir + 300;

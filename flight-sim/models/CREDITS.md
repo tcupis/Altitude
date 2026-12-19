@@ -7,6 +7,7 @@ licence. They are shown in the simulator's credits line, which links here.
 | File | Work | Author | Source | Licence |
 |---|---|---|---|---|
 | `a380.glb` | "Airbus A380" | Brout ([davidbroutian](https://sketchfab.com/davidbroutian)) | https://sketchfab.com/3d-models/airbus-a380-98d21f9c8104445f814cef47ef992889 | CC BY 4.0 |
+| `a380-parked.glb` | Adapted from "Airbus A380" above | Brout ([davidbroutian](https://sketchfab.com/davidbroutian)) | https://sketchfab.com/3d-models/airbus-a380-98d21f9c8104445f814cef47ef992889 | CC BY 4.0 |
 | `c172.glb` | "Cessna172" | KOG_THORNS ([ioai25312](https://sketchfab.com/ioai25312)) | https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4 | CC BY 4.0 |
 
 Required notices from the downloads:
@@ -29,6 +30,11 @@ Required notices from the downloads:
   simulator cuts the merged airframe and gear meshes along hinge planes, to
   make separate flaps, ailerons, spoilers, elevators, rudder and gear legs
   (see `RIGS` in `flight-sim/models.js`).
+- **a380-parked.glb:** light copies of `a380.glb` for aircraft parked at
+  airports, about 9,000 triangles near and 1,400 far instead of 67,580. Small
+  parts are removed, the texture is 1024 px, and the livery is recoloured for
+  each aircraft. The `twin` meshes also lose the outer engines and the upper
+  deck windows, and are scaled to stand in for smaller airliners.
 - **c172.glb:** textures were reduced to 2048 px. In the simulator the model
   is scaled by 0.875 to the real 11.0 m span.
 
@@ -41,6 +47,14 @@ Rebuild with:
 npx @gltf-transform/cli@4 metalrough src/a380/scene.gltf a380-mr.glb
 npx @gltf-transform/cli@4 optimize a380-mr.glb a380.glb --compress meshopt --texture-compress webp --texture-size 4096 --flatten false --join false --instance false --simplify false --palette false
 npx @gltf-transform/cli@4 optimize src/c172/scene.gltf c172.glb --compress meshopt --texture-compress webp --texture-size 2048 --flatten false --join false --instance false --simplify false --palette false
+```
+
+`a380-parked.glb` is made from `a380.glb`. Copy `build-parked.mjs` to a folder
+where its packages are installed, then run it:
+
+```sh
+npm i @gltf-transform/core@4 @gltf-transform/extensions@4 @gltf-transform/functions@4 meshoptimizer sharp
+node build-parked.mjs a380.glb a380-parked.glb
 ```
 
 `node flight-sim/models/inspect.mjs <file>` prints a file's node tree, bounds
