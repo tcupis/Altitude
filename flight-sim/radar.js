@@ -45,7 +45,31 @@ export function drawRadar(canvas,s) {
   ctx.fillRect(-cx,-cy,w,cy);
   // Broad stratiform precipitation appears as a weaker background return.
   // Sample the beam along its range so tilting below the ground cuts it off.
-  if(r.backgroundRain*r.gain>=.5) {
+  if(r.rainAt) {
+    // The weather map knows the rain in every direction: draw it in sectors.
+    const sector=5*rad, bin=radius/30;
+    ctx.lineWidth=bin+.6;
+    ctx.globalAlpha=.36;
+    for(let k=0;k<30;k++) {
+      const px=(k+.5)*bin, d=px/scale;
+      let from=0, last=null;
+      const stroke=to=>{
+        if(!last) return;
+        ctx.strokeStyle=last;
+        ctx.beginPath();ctx.arc(0,0,px,Math.PI+from*sector,Math.PI+to*sector);ctx.stroke();
+      };
+      for(let i=0;i<36;i++) {
+        const a=hdg-Math.PI/2+(i+.5)*sector;
+        const rain=r.rainAt(Math.sin(a)*d,-Math.cos(a)*d);
+        const hit=rain*r.gain>=.5 && returns({x:0,z:-d,radius:1,top:r.top,ground:r.ground,rain},s.alt,0,r.tilt*rad,r.gain);
+        const colour=hit ? colours[hit.peak>=40?3:hit.peak>=20?2:hit.peak>=8?1:0] : null;
+        if(colour!==last) { stroke(i); from=i; last=colour; }
+      }
+      stroke(36);
+    }
+    ctx.globalAlpha=1;
+    ctx.lineWidth=1;
+  } else if(r.backgroundRain*r.gain>=.5) {
     ctx.lineWidth=2.2;
     for(let px=1;px<radius;px+=2) {
       const sample=returns({x:0,z:-px/scale,radius:1,top:r.top,ground:r.ground,rain:r.backgroundRain},s.alt,0,r.tilt*rad,r.gain);

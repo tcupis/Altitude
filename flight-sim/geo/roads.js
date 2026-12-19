@@ -486,6 +486,8 @@ export function buildBridges(out, plan, space) {
         drop = Math.min(bay * 0.36, Math.max(0.4, p.h - b.level - 1.8));
       return p.h - deep - drop * (1 - Math.sqrt(Math.max(0, 1 - (2 * f - 1) ** 2)));
     };
+    // Collision shape of a straight piece of bridge.
+    const slab = (corners, bottom, top) => out.solids?.prism([corners.map((p) => [p[0], p[2]])], bottom, top);
     const fine = arched && near ? 3 : 1;
     for (let i = 1; i < n; i++)
       for (let k = 0; k < fine; k++) {
@@ -496,6 +498,7 @@ export function buildBridges(out, plan, space) {
         const s0 = p.s / 38,
           s1 = q.s / 38;
         out.face([edge(p, -1, p.h), edge(q, -1, q.h), edge(q, 1, q.h), edge(p, 1, p.h)], [[s0, 0], [s1, 0], [s1, 1], [s0, 1]], [0, 1, 0], road, b.rail || b.foot ? STYLE.roof : STYLE.deck);
+        slab([edge(p, -1, p.h), edge(q, -1, q.h), edge(q, 1, q.h), edge(p, 1, p.h)], Math.min(edge(p, 1, soffit(p))[1], edge(q, 1, soffit(q))[1]), Math.max(edge(p, 1, p.h)[1], edge(q, 1, q.h)[1]));
         for (const side of [-1, 1]) {
           const hint = [p.ox * side, 0, p.oy * side],
             inner = half - 0.35 / unit;
@@ -512,6 +515,7 @@ export function buildBridges(out, plan, space) {
       const cx = p.x + p.ox * shift, cy = p.y + p.oy * shift, fx = p.oy, fy = -p.ox;
       const c = (a, e, h, k) => at(cx + (fx * a * long * k) / 2 / unit + (p.ox * e * wide * k) / 2 / unit, cy + (fy * a * long * k) / 2 / unit + (p.oy * e * wide * k) / 2 / unit, h);
       const loop = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+      slab(loop.map((l) => c(...l, y0, 1)), c(0, 0, y0, 1)[1], c(0, 0, y1, 1)[1]);
       for (let i = 0; i < 4; i++) {
         const [a, d] = [loop[i], loop[(i + 1) % 4]],
           ha = (a[0] + d[0]) / 2,

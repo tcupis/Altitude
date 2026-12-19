@@ -13,6 +13,9 @@ for (const [kind, list] of [['ground', RUNWAY_STARTS], ['air', AIR_STARTS]]) {
   assert.equal(new Set(list.map((p) => p.id)).size, list.length, 'duplicate place');
   for (const p of list) {
     if (!p.code) {
+      assert.ok(['Europe', 'Asia', 'North America', 'South America', 'Africa', 'Oceania', 'Antarctica'].includes(p.continent), p.id);
+      assert.ok(Math.abs(p.lat) <= 85 && Math.abs(p.lon) <= 180 && p.heading >= 0 && p.heading < 360, p.id);
+      assert.ok(p.c172 || p.a380, p.id);
       for (const type of ['c172', 'a380']) {
         if (!p[type]) continue;
         const at = sightPoint(p, type);

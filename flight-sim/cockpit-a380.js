@@ -132,6 +132,12 @@ function seat(S, M, x) {
   // Harness over the shoulders, buckle, armrests.
   for (const s of [-1, 1]) {
     slab(back, s * 0.075 - 0.022, s * 0.075 + 0.022, 0.1, 0.7, -0.052, -0.046, M.strap);
+    if (s * (C - x) > 0) {
+      // Beside the pedestal it is folded up along the backrest: lowered, it would
+      // lie across the parking brake and the speedbrake lever.
+      pad(back, 0.06, 0.34, 0.065, s * 0.29, 0.36, 0.045, M.seatFrame, 0.027);
+      continue;
+    }
     pad(S, 0.07, 0.06, 0.34, x + s * 0.3, -0.57, 0.22, M.seatFrame, 0.027);
     pad(S, 0.03, 0.2, 0.05, x + s * 0.3, -0.68, 0.36, M.seatFrame, 0.012);
   }

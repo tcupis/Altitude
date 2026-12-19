@@ -1,3 +1,5 @@
+import { stormCover, stormDepth } from './sky-map.js';
+
 const rad = Math.PI/180, metre = 6371000*rad;
 const clamp = (x,a=0,b=1) => Math.max(a,Math.min(b,x));
 const wrap = d => ((d+180)%360+360)%360-180;
@@ -36,8 +38,9 @@ export class RegionalWeather {
     const w={...bg,cells:[],flowEast:0,flowNorth:0,updraft:0,shearRisk:0,cellCover:0};
     const agl=Math.max(0,s.alt-ground), dx=scale(s.lat);
     const dynamic=cfg.weather==='dynamic', tower=cfg.weather==='tower';
-    const intensity=dynamic ? .8 : tower ? .28 : bg.storm;
-    const rain=dynamic ? 22 : tower ? 5 : bg.precip;
+    const front=dynamic ? clamp(bg.precip/8) : 0; // storms stand along the fronts
+    const intensity=dynamic ? .8*front : tower ? .28 : bg.storm;
+    const rain=dynamic ? 22*front : tower ? 5 : bg.precip;
     const direction=bg.surfaceWind*rad, speed=bg.surfaceSpeed*.51444;
     const east=-Math.sin(direction)*speed, north=-Math.cos(direction)*speed;
     const heading=(s.heading||0)*rad;
@@ -63,8 +66,8 @@ export class RegionalWeather {
       while(history.length>2 && history[1].time<time-2400) history.shift();
     }
     const stormShare=clamp(intensity*2);
-    w.cover*=1-.49*stormShare;
-    w.thickness=Math.min(bg.thickness,1700+(1-stormShare)*8500);
+    w.cover*=stormCover(intensity);
+    w.thickness=stormDepth(bg.thickness,intensity);
     w.midBase=Math.max(w.midBase,w.cover>.001 ? w.base+w.thickness+150 : 0);
     w.rainTop=w.base+w.thickness;
     w.storm=0;
@@ -93,15 +96,17 @@ export class RegionalWeather {
         }
         const distance=Math.hypot(x,z);
         if(distance>174000 || life<.002) return;
-        const power=a.power*life, radius=a.radius*Math.sqrt(life);
         const remote=model?.showers?.(x,z);
         const blend=remote ? clamp((distance-3000)/15000) : 0;
         const cellRain=rain+blend*((remote?.rain??rain)-rain);
         const charge=intensity+blend*((remote?.storm??intensity)-intensity);
-        if(cellRain<.01 && charge<.01) return;
+        // Towers swell from nothing as showers set in, instead of popping up whole.
+        const grown=clamp(Math.max(cellRain/.5,charge/.1));
+        if(grown<.02) return;
+        const power=a.power*life, radius=a.radius*Math.sqrt(life*grown);
         const base=bg.base+blend*((remote?.base??bg.base)-bg.base);
         const depth=bg.thickness+blend*((remote?.depth??bg.thickness)-bg.thickness);
-        const top=base+Math.max(depth,charge*9100)*a.height*(.48+.52*life);
+        const top=base+Math.max(depth,charge*9100)*a.height*(.48+.52*life)*(.3+.7*grown);
         const cell={id:a.id,x,z,radius,ground,base,top,rain:cellRain*power*1.65,storm:charge*power,distance};
         w.cells.push(cell);
         const r=distance/radius, core=clamp(1-r*r)**2;
@@ -149,9 +154,18 @@ export class RegionalWeather {
       this.ridgeTime=time;
       const upwind=world.ground(s.lat-north*55/metre,wrap(s.lon-east*55/dx));
       this.lift=clamp((ground-upwind)/55,-4,4)*clamp(speed/5);
+      // Behind a ridge the air tumbles and sinks, up to a little above its crest
+      // and for about ten times its height downwind.
+      this.lee=this.crest=0;
+      if(speed>4) for(const d of [300,800,1500]) {
+        const top=world.ground(s.lat-north/speed*d/metre,wrap(s.lon-east/speed*d/dx)), steep=clamp(((top-ground)/d-.07)/.2);
+        if(steep>this.lee) { this.lee=steep; this.crest=top; }
+      }
+      this.lee*=clamp(speed/14);
     }
-    w.updraft=clamp((w.updraft+(this.lift||0)*Math.exp(-agl/950))*clamp(agl/65),-14,12);
-    w.turbulence=clamp(w.turbulence+.045*Math.abs(w.updraft)+mid*.08+
+    const crest=this.crest||0, lee=(this.lee||0)*Math.exp(-Math.max(0,s.alt-crest)/(40+.4*Math.max(0,crest-ground)));
+    w.updraft=clamp((w.updraft+(this.lift||0)*Math.exp(-agl/950)-3.5*lee)*clamp(agl/65),-14,12);
+    w.turbulence=clamp(w.turbulence+.045*Math.abs(w.updraft)+mid*.08+.4*lee+
       .22*clamp((w.windSpeed-65)/65)*Math.exp(-(((s.alt-10000)/2200)**2)));
     return w;
   }

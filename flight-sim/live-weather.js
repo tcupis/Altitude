@@ -31,6 +31,20 @@ export async function fetchWeather(lat, lon, signal) {
   return {...center,grid,lat,lon,spacing};
 }
 
+/** Current cloud and rain at many points, for the weather map. Order is kept; a bad point is null. */
+export async function fetchNodes(points, signal) {
+  const url = new URL(API);
+  url.search = new URLSearchParams({latitude:points.map(p=>p.lat.toFixed(3)).join(','),longitude:points.map(p=>p.lon.toFixed(3)).join(','),
+    current:'temperature_2m,dew_point_2m,relative_humidity_2m,pressure_msl,wind_speed_10m,wind_direction_10m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation,weather_code',
+    wind_speed_unit:'ms',timezone:'UTC'}).toString();
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`Open-Meteo request failed (${response.status})`);
+  const data = await response.json(), list = Array.isArray(data) ? data : [data];
+  return points.map((_,i)=>{
+    try { return parseReport(list[i],[]); } catch { return null; }
+  });
+}
+
 function parseReport(data,layers) {
   const c=data?.current;
   if (!c || typeof c.time !== 'string' ||

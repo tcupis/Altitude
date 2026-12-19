@@ -207,6 +207,7 @@ export class World {
         tile.details = null;
       }
       tile.buildings = tile.trees = 0;
+      tile.solids = null;
       if (tile.job) tile.job = null;
       tile.pending = false;
       tile.attempted = false;
@@ -400,6 +401,8 @@ export class World {
         x: tile.x,
         y: tile.y,
         imagery: this.imagery,
+        // Collision shapes are only needed on the finest tiles, close to the aircraft.
+        solid: tile.z === 14 || this.selectionQuality === 0,
         runways: tile.z < 12 ? [] : this.runwaysNear?.(tile) || [],
         exclusions: tile.z < 13 ? [] : this.exclusions.concat(this.clearings?.(tile) || []),
         // Landmark bridges within reach of the tile.
@@ -479,6 +482,7 @@ export class World {
         tile.group.add(tile.details);
       }
       tile.buildings = details?.buildings || 0;
+      tile.solids = details?.solids || null;
       tile.trees = details?.trees || 0;
     }
     this.changed = true;

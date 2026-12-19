@@ -1,17 +1,19 @@
 import * as THREE from 'three';
+import { AIRFRAME } from './structure.js';
 
 // Surface effects shared by every painted part of an aircraft: light thrown on
-// the skin by its own lamps, rain, snow and ice, and the bend of the A380 wing.
+// the skin by its own lamps, rain, snow and ice, the bend of the wings, and damage.
 // Everything works in the aircraft frame (metres, +X starboard, +Y up, -Z nose)
 // with its origin at the centre of gravity.
 export const LAMPS = 16;
+const CUTS = 10,
+  DENTS = 8;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export function airframeUniforms(jet) {
   const list = (make) => Array.from({ length: LAMPS }, make);
   return {
     uToE: { value: new THREE.Matrix4() },
-    uUpW: { value: new THREE.Vector3(0, 1, 0) },
     uLampAt: { value: list(() => new THREE.Vector4()) }, // position, softening radius²
     uLampAim: { value: list(() => new THREE.Vector4(0, 0, 0, -2)) }, // direction, cos of the cone
     uLampColour: { value: list(() => new THREE.Vector3()) },
@@ -19,39 +21,112 @@ export function airframeUniforms(jet) {
     uSkin: { value: new THREE.Vector4() }, // wet, ice, snow, rain falling
     uRush: { value: new THREE.Vector2() }, // distance water has run aft, airspeed share
     uClock: { value: 0 },
-    uFlex: { value: 0 },
+    uFlex: { value: new THREE.Vector4() }, // first and second bending mode, port and starboard
+    uTwist: { value: new THREE.Vector4() }, // twist, then skin buckled by overload
+    uDents: { value: 0 },
+    uDentAt: { value: Array.from({ length: DENTS }, () => new THREE.Vector4()) }, // position, radius
+    uDentBy: { value: Array.from({ length: DENTS }, () => new THREE.Vector4()) }, // direction, depth
+    uCuts: { value: 0 }, // boxes of the airframe that have torn off
+    uCutLo: { value: Array.from({ length: CUTS }, () => new THREE.Vector3()) },
+    uCutHi: { value: Array.from({ length: CUTS }, () => new THREE.Vector3()) },
+    uCutBy: { value: Array.from({ length: CUTS }, () => new THREE.Vector4()) }, // slant of the break, and its seed
+    uKeep: { value: 0 }, // on wreckage: only what lies inside this box is drawn
+    uKeepLo: { value: new THREE.Vector3() },
+    uKeepHi: { value: new THREE.Vector3() },
+    uKeepBy: { value: new THREE.Vector4() },
   };
 }
 
-export const FLEX = `
-uniform mat4 uToE; uniform vec3 uUpW; uniform float uFlex;
-float wingBend(vec3 p){
- float b=max(abs(p.x)-4.2,0.)/35.8;
- return uFlex*b*b*(1.-smoothstep(22.,27.,p.z));
+const f1 = (v) => v.toFixed(3);
+const TEAR = (jet) => `
+#define TEAR_SIZE ${f1(AIRFRAME[jet ? 'a380' : 'c172'].jag)}
+float tearHash(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
+float tearNoise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+ return mix(mix(mix(tearHash(i),tearHash(i+vec3(1.,0.,0.)),f.x),mix(tearHash(i+vec3(0.,1.,0.)),tearHash(i+vec3(1.,1.,0.)),f.x),f.y),
+  mix(mix(tearHash(i+vec3(0.,0.,1.)),tearHash(i+vec3(1.,0.,1.)),f.x),mix(tearHash(i+vec3(0.,1.,1.)),tearHash(i+vec3(1.)),f.x),f.y),f.z);}`;
+// Same shape as wingOffset() in structure.js, with the dents added. E axes.
+const FLEX = (jet) => {
+  const a = AIRFRAME[jet ? 'a380' : 'c172'];
+  return `
+uniform mat4 uToE; uniform vec4 uFlex,uTwist;
+uniform int uDents; uniform vec4 uDentAt[${DENTS}],uDentBy[${DENTS}];
+${TEAR(jet)}
+vec3 airframeShift(vec3 p){
+ float b=max(abs(p.x)-${f1(a.root)},0.)/${f1(a.span)};
+ vec3 m=vec3(0.);
+ if(b>0.){
+  vec3 q=p.x<0.?vec3(uFlex.xz,uTwist.x):vec3(uFlex.yw,uTwist.y);
+  m.y=(q.x*b*b+q.y*b*b*(5.*b-4.)+q.z*b*(p.z-mix(${f1(a.axis[0])},${f1(a.axis[1])},b)))*(1.-smoothstep(${f1(a.tail)},${f1(a.tail + (jet ? 5 : 1))},p.z));
+ }
+ for(int i=0;i<${DENTS};i++){
+  if(i>=uDents)break;
+  vec3 d=p-uDentAt[i].xyz;
+  float k=exp(-dot(d,d)*2.4/(uDentAt[i].w*uDentAt[i].w));
+  m+=uDentBy[i].xyz*uDentBy[i].w*k*(.55+.9*tearNoise(p*(1.6/TEAR_SIZE)));
+ }
+ return m;
 }`;
-const bent = (jet) => (jet ? '(uUpW*wingBend(vE))' : 'vec3(0.)');
+};
+const SHIFT = '(transpose(mat3(uToE))*airframeShift(vE))';
+// Leaves out what has torn away, along a ragged line.
+const CUT = `
+uniform int uCuts; uniform float uKeep;
+uniform vec3 uCutLo[${CUTS}],uCutHi[${CUTS}],uKeepLo,uKeepHi;
+uniform vec4 uCutBy[${CUTS}],uKeepBy;
+float tearEdge=9.;
+// Same region as inRegion() in structure.js.
+float tearBox(vec3 p,vec3 lo,vec3 hi,vec4 by){
+ p=vec3(p.x+by.x*clamp(p.z-by.y,-3.,5.),p.y,p.z+by.z*p.y);
+ vec3 a=min(p-lo,hi-p);return min(a.x,min(a.y,a.z));}
+void tear(vec3 e){
+ if(uCuts==0&&uKeep<.5)return;
+ // Only near a break is the ragged line worth working out.
+ float q=-1e3,keep=1e3,seed=0.;
+ for(int i=0;i<${CUTS};i++){
+  if(i>=uCuts)break;
+  float here=tearBox(e,uCutLo[i],uCutHi[i],uCutBy[i]);
+  if(here>q){q=here;seed=uCutBy[i].w;}
+ }
+ if(uKeep>.5){keep=tearBox(e,uKeepLo,uKeepHi,uKeepBy);if(keep<-q)seed=uKeepBy.w;}
+ if(min(-q,keep)<-TEAR_SIZE)discard;
+ tearEdge=min(-q,keep);
+ if(tearEdge<TEAR_SIZE*2.){
+  vec3 k=e/TEAR_SIZE+seed;
+  tearEdge+=TEAR_SIZE*(tearNoise(k*1.1)-.5+.5*(tearNoise(k*4.3+9.)-.5))*1.2;
+  if(tearEdge<0.)discard;
+ }
+ tearEdge/=TEAR_SIZE;
+}`;
 
 function vertex(shader, jet) {
-  shader.vertexShader = `varying vec3 vE;\n${FLEX}\n` + shader.vertexShader
+  shader.vertexShader = `varying vec3 vE;\n${FLEX(jet)}\n` + shader.vertexShader
     .replace(
       '#include <project_vertex>',
       `#include <project_vertex>
  vE=(uToE*(modelMatrix*vec4(transformed,1.))).xyz;
- mvPosition.xyz+=mat3(viewMatrix)*${bent(jet)};
+ mvPosition.xyz+=mat3(viewMatrix)*${SHIFT};
  gl_Position=projectionMatrix*mvPosition;`,
     )
     .replace(
       '#include <worldpos_vertex>',
       `#include <worldpos_vertex>
 #if defined( USE_ENVMAP ) || defined( DISTANCE ) || defined ( USE_SHADOWMAP ) || defined ( USE_TRANSMISSION ) || NUM_SPOT_LIGHT_COORDS > 0
- worldPosition.xyz+=${bent(jet)};
+ worldPosition.xyz+=${SHIFT};
 #endif`,
     );
 }
 
-const HEAD = `
+// Parts drawn with the plain materials only need the tear.
+function ragged(shader, jet) {
+  shader.fragmentShader = `varying vec3 vE;\n${TEAR(jet)}\n${CUT}\n` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);');
+}
+
+const HEAD = (jet) => `
 varying vec3 vE;
-uniform mat4 uToE;
+uniform mat4 uToE; uniform vec4 uTwist;
+uniform int uDents; uniform vec4 uDentAt[${DENTS}],uDentBy[${DENTS}];
+${TEAR(jet)}
+${CUT}
 uniform vec4 uLampAt[${LAMPS}], uLampAim[${LAMPS}], uHull, uSkin;
 uniform vec3 uLampColour[${LAMPS}];
 uniform vec2 uRush; uniform float uClock;
@@ -75,6 +150,55 @@ float pastHull(vec2 from,vec2 to){
 
 // Water, frost and snow change the surface before it is lit.
 const WEATHER = `#include <emissivemap_fragment>
+// Crushed and creased skin, buckles from overload and bare metal along a tear.
+float crush=0.;
+// Taken outside any branch, where derivatives hold good.
+vec3 crushFace=cross(dFdx(-vViewPosition),dFdy(-vViewPosition));
+{
+ for(int i=0;i<${DENTS};i++){
+  if(i>=uDents)break;
+  vec3 d=vE-uDentAt[i].xyz;
+  crush=max(crush,exp(-dot(d,d)*1.7/(uDentAt[i].w*uDentAt[i].w))*min(1.,uDentBy[i].w/(TEAR_SIZE*.8)));
+ }
+ float strain=(vE.x<0.?uTwist.z:uTwist.w)*smoothstep(.0,.1,abs(vE.x)-TEAR_SIZE*5.)*(1.-smoothstep(TEAR_SIZE*14.,TEAR_SIZE*26.,abs(vE.x)));
+ if(crush>.02||strain>.02||tearEdge<3.){
+  vec3 k=vE/TEAR_SIZE;
+  // Sheet metal folds into flat facets that meet in sharp creases.
+  vec3 slope=vec3(0.);
+  float fold=1.,bare=0.;
+  if(crush>.02){
+   vec3 c=k*.62+(vec3(tearNoise(k*.9),tearNoise(k*.9+7.),tearNoise(k*.9+13.))-.5)*.9,o=floor(c-.5);
+   float d1=9.,d2=9.;
+   for(int i=0;i<8;i++){
+    vec3 g=o+vec3(i&1,(i>>1)&1,(i>>2)&1);
+    vec3 at=g+.5+(vec3(tearHash(g),tearHash(g+37.),tearHash(g+71.))-.5)*.9-c;
+    float d=dot(at,at);
+    if(d<d1){d2=d1;d1=d;slope=vec3(tearHash(g+5.),tearHash(g+11.),tearHash(g+19.))-.5;}
+    else d2=min(d2,d);
+   }
+   fold=sqrt(d2)-sqrt(d1);
+   slope*=crush*1.15;
+   bare=(1.-smoothstep(.0,.07,fold))*smoothstep(.2,.8,crush)*step(.42,tearNoise(k*1.3+3.));
+  }
+  // Shear buckles run at a slant across the panels between the ribs.
+  float wave=cos((vE.z+abs(vE.x)*.9)*4.4/TEAR_SIZE)*strain*.22*smoothstep(.2,.5,sin(abs(vE.x)*1.6/TEAR_SIZE)*.5+.5);
+  slope+=vec3(sign(vE.x)*.67,0.,.74)*wave;
+  if(crush>.02){
+   // The dent has turned the skin away from its modelled direction.
+   if(dot(crushFace,crushFace)>0.)normal=normalize(mix(normal,normalize(crushFace),smoothstep(.02,.35,crush)));
+  }
+  normal=normalize(normal-(viewMatrix*vec4(transpose(mat3(uToE))*slope,0.)).xyz);
+  #ifdef USE_CLEARCOAT
+   clearcoatNormal=normal;
+  #endif
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.36,.37,.38)*(.4+.8*tearNoise(k*9.)),bare);
+  diffuseColor.rgb*=1.-crush*(.35*tearNoise(k*.8+3.)+.3*(1.-smoothstep(.0,.16,fold)));
+  float edge=1.-smoothstep(.0,.25+tearNoise(k*2.)*.75,tearEdge);
+  diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.15,.145,.14)*(.5+tearNoise(k*7.)),edge*.9);
+  roughnessFactor=mix(roughnessFactor,.72,max(edge,smoothstep(.0,.6,crush)));
+  metalnessFactor=mix(metalnessFactor,.6,bare*.6);
+ }
+}
 vec3 eNormal=normalize(mat3(uToE)*inverseTransformDirection(normal,viewMatrix));
 float skinSnow=0., skinIce=0., skinWet=uSkin.x;
 if(uSkin.x+uSkin.y+uSkin.z>.004){
@@ -133,18 +257,59 @@ for(int i=0;i<${LAMPS};i++){
  RE_Direct(directLight,geometryPosition,geometryNormal,geometryViewDir,geometryClearcoatNormal,material,reflectedLight);
 }`;
 
+const recipes = new WeakMap();
+// The same paint on a piece of wreckage, which has uniforms of its own.
+export function recoat(material, uniforms) {
+  const options = recipes.get(material);
+  return options ? weatherproof(material.clone(), uniforms, options) : null;
+}
+// What shows through a torn opening: the bare inside of the skin, ribbed.
+export function lining(uniforms, jet) {
+  return weatherproof(new THREE.MeshStandardMaterial({ color: 0x5d6353, roughness: 0.85, metalness: 0.15, side: THREE.BackSide }), uniforms, {
+    jet,
+    key: 'lining',
+    extra(shader) {
+      // Only near a break: further off it would show through the thin flaps.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+ if(tearEdge>${jet ? '30.' : '14.'})discard;
+ vec3 rib=abs(fract(vE/(TEAR_SIZE*vec3(.9,.9,.9)))-.5);
+ float frame=max(step(.40,abs(vE.x)>TEAR_SIZE*4.6?rib.x:rib.z),step(.44,rib.y));
+ diffuseColor.rgb*=.28+.5*frame;`);
+    },
+  });
+}
+// Copies the state of the structure into the uniforms.
+export function showDamage(uniforms, type, s, torn = s.torn) {
+  const boxes = (torn || []).slice(-CUTS);
+  boxes.forEach((r, i) => {
+    uniforms.uCutLo.value[i].fromArray(r.lo);
+    uniforms.uCutHi.value[i].fromArray(r.hi);
+    uniforms.uCutBy.value[i].fromArray(r.skew);
+  });
+  uniforms.uCuts.value = boxes.length;
+  const dents = s.dents || [];
+  dents.forEach((d, i) => {
+    uniforms.uDentAt.value[i].set(...d.at, d.radius);
+    uniforms.uDentBy.value[i].set(...d.push, d.depth);
+  });
+  uniforms.uDents.value = dents.length;
+}
+
 // `extra(shader)` lets a caller add its own changes; `key` names that variant.
-export function weatherproof(material, uniforms, { jet = false, key = 'plain', extra } = {}) {
+export function weatherproof(material, uniforms, options = {}) {
+  const { jet = false, key = 'plain', extra } = options;
+  recipes.set(material, options);
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     vertex(shader, jet);
     // The caller goes first: it may read the paint before weather covers it.
     extra?.(shader);
-    shader.fragmentShader = HEAD + "\n" + shader.fragmentShader
+    shader.fragmentShader = HEAD(jet) + "\n" + shader.fragmentShader
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);')
       .replace('#include <emissivemap_fragment>', WEATHER)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
  #ifdef USE_CLEARCOAT
-  material.clearcoat*=1.-max(skinSnow,skinIce*.8);
+  material.clearcoat*=1.-max(max(skinSnow,skinIce*.8),smoothstep(.0,.4,crush));
   material.clearcoatRoughness=mix(material.clearcoatRoughness,.03,skinWet*.8);
  #endif`)
       .replace('#include <lights_fragment_begin>', LIGHTING);
@@ -154,23 +319,25 @@ export function weatherproof(material, uniforms, { jet = false, key = 'plain', e
 }
 
 // Unpainted parts carried by the wing, such as the blurred fans, bend with it too.
-export function bendWithWing(material, uniforms) {
+export function bendWithWing(material, uniforms, jet = true) {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    vertex(shader, true);
+    vertex(shader, jet);
+    ragged(shader, jet);
   };
-  material.customProgramCacheKey = () => 'airframe-bent';
+  material.customProgramCacheKey = () => `airframe-bent-${jet}`;
   return material;
 }
 
 // Shadows must bend with the wing or it would shade itself.
-export function bentDepth(uniforms) {
+export function bentDepth(uniforms, jet = true) {
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depth.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    vertex(shader, true);
+    vertex(shader, jet);
+    ragged(shader, jet);
   };
-  depth.customProgramCacheKey = () => 'airframe-depth';
+  depth.customProgramCacheKey = () => `airframe-depth-${jet}`;
   return depth;
 }
 
@@ -182,7 +349,7 @@ export class SkinState {
   }
   reset() {
     this.fresh = true;
-    this.wet = this.snow = this.run = this.flex = this.flexSpeed = 0;
+    this.wet = this.snow = this.run = 0;
   }
   update(s, wx, rainShare, dt) {
     const rain = wx ? clamp(wx.precip / 3.5, 0, 1) * (1 - wx.snow) * rainShare : 0;
@@ -202,18 +369,6 @@ export class SkinState {
     this.snow = clamp(this.snow + dt * (flakes * (ias < 45 ? 0.011 : 0) - this.snow * blown * 0.35 - ((wx?.actualTemp ?? 10) > 1 ? 0.02 : 0)), 0, 1);
     this.run = (this.run + dt * (0.05 + ias * 0.028)) % 4096;
     this.rain = rain;
-    if (this.jet) {
-      // First bending mode of the wing, about one cycle a second.
-      const lift = s.grounded ? clamp((ias / 165) ** 2, 0, 1) * 0.8 : clamp(s.gLoad ?? 1, -0.5, 2.6);
-      const goal = -0.35 + 1.75 * lift;
-      if (this.settle) this.flex = goal;
-      for (let left = Math.min(dt, 0.1); left > 1e-6; left -= 1 / 120) {
-        const h = Math.min(left, 1 / 120);
-        this.flexSpeed += ((goal - this.flex) * 42 - this.flexSpeed * 2.6) * h;
-        this.flex += this.flexSpeed * h;
-      }
-      this.flex = clamp(this.flex, -1.6, 4.5);
-    }
     this.settle = false;
   }
 }

@@ -9,6 +9,7 @@ import { Navigation, offset, leg } from './navigation.js';
 import { Input } from './input.js';
 import { CockpitMouse } from './cockpit-mouse.js';
 import { Sound } from './sound.js';
+import { Surroundings } from './surroundings.js';
 import { Panels } from './panels.js';
 import { Weather, presets, middleCover } from './weather.js';
 const $ = (id) => document.getElementById(id);
@@ -46,6 +47,7 @@ class Game {
     this.weather = new Weather();
     this.view = new View($('sky'));
     this.nav = new Navigation(this.view.scene);
+    this.surroundings = new Surroundings();
     this.sound = new Sound();
     this.mouse = new CockpitMouse(this);
     this.input = new Input(this);
@@ -186,6 +188,7 @@ class Game {
     this.s.lon = point.lon;
     // Stay under low cloud decks, above fair-weather cumulus.
     this.s.alt = ground + (cfg.weather === 'scattered' ? base + cfg.thickness + 500 : Math.max(90, Math.min(2800, base * .72)));
+    this.weather.settle(); // Slow fades are for flight. The menu shows the current report.
     cfg.wx = this.weather.update(cfg, this.s, ground, dt, null, this.nav);
     if (live && this.view.active.imported && $('ready').textContent !== this.weather.status)
       $('ready').textContent = this.weather.status;
@@ -224,6 +227,7 @@ class Game {
         ? sightPoint(place, this.type)
         : { ...offset(end, end.course, final ? -run : strip ? 165 : end.length < 1000 ? 12 : this.jet ? 90 : 55), heading: end.course };
     this.flight = new Flight(this.type, {
+      seed: 1 + Math.floor(Math.random() * 1e9),
       ...this.cfg,
       ...point,
       airborne: air,
@@ -236,6 +240,7 @@ class Game {
     if (!this.playing && this.cfg.weather === 'live') {
       // Keep the preview's station report and in-flight request for this departure.
       this.weather.background = null;
+      this.weather.settle();
     } else this.weather.reset();
     this.nav.begin(this.type);
     // Away from Heathrow the terrain has to load before the aircraft can be placed on it.
@@ -484,6 +489,27 @@ class Game {
         'Engines stopped. Open Systems to restart or ' + kbd('Esc') + ' to return to the menu.',
         'ready',
         'Restart',
+      ];
+    if (s.wreck) return s.soft
+      ? ['Sliding', 'The landing gear is not holding the aircraft. Wait for it to come to rest.', 'systems', 'Inspect']
+      : ['Out of control', 'The aircraft is breaking up. Wait for it to come to rest.', 'systems', 'Inspect'];
+    const torn = s.shed?.at(-1);
+    if (torn)
+      return [
+        'Structural damage',
+        torn.label + ' has torn off. Keep the speed down, turn gently and land as soon as you can.',
+        'systems',
+        'Inspect',
+      ];
+    const burning = s.fire.findIndex((v) => v > 0.02);
+    if (burning >= 0 && s.failures['engineFire' + (burning + 1)])
+      return [
+        'Engine fire',
+        this.jet
+          ? 'Engine ' + (burning + 1) + ' is on fire. Use the fire handle in Systems to cut its fuel. Left alone, it will weaken the wing.'
+          : 'The engine is on fire. Close the fuel valve in Systems, then glide to a landing.',
+        'systems',
+        'Inspect',
       ];
     const failure = Object.keys(s.failures).find((k) => s.failures[k]);
     if (failure)
@@ -771,10 +797,13 @@ class Game {
           ground = this.nav.ground(s, this.view.world);
         const wx = this.weather.update(cfg,s,ground,dt,this.view.world,this.nav);
         s.wxRadar = {enabled:cfg.radarEnabled,cockpit:cfg.radarCockpit,range:cfg.radarRange,tilt:cfg.radarTilt,gain:cfg.radarGain,
-          cells:wx.cells,backgroundRain:wx.backgroundRain,ground,top:wx.base+wx.thickness};
+          cells:wx.cells,backgroundRain:wx.backgroundRain,rainAt:wx.sky?.mix===1 ? wx.sky.rainAt : null,ground,top:wx.base+wx.thickness};
         s.windShear = !!(cfg.radarEnabled && s.electrical && s.avionics && !s.failures.avionics &&
           wx.shearRisk>.55 && (!s.grounded || s.groundSpeed>30));
-        const env = { ...cfg, ...wx, ground };
+        const env = { ...cfg, ...wx, ground, hail: this.view.outside?.hail ?? 0 };
+        // Solid things within a short distance, for collisions.
+        env.near = this.staging ? null : this.surroundings.gather(this.flight, { world: this.view.world, nav: this.nav, airport: this.view.airport, landmarks: this.view.landmarks });
+        this.view.near = env.near;
         this.acc += dt;
         if (this.staging) {
           this.acc = 0;
@@ -791,7 +820,7 @@ class Game {
           this.acc -= 1 / 120;
         }
         this.taxi.draw(this.guide && this.gate && s.grounded);
-        if (this.wasAp && !s.ap && !s.crashed)
+        if (this.wasAp && !s.ap && !s.wreck)
           this.tell(s.grounded && s.groundSpeed < 2 ? 'Landed. Parking brake set.' : 'Autopilot off. You have control.');
         this.wasAp = s.ap;
         s.toWaypoint = this.nav.info.name;
@@ -801,7 +830,7 @@ class Game {
         if (!s.grounded) this.wasAir = true;
         else if (this.wasAir && !this.touched) {
           this.touched = true;
-          if (!s.crashed && s.lastLandingVs != null) this.landingCard();
+          if (!s.wreck && s.lastLandingVs != null) this.landingCard();
         }
         if (cfg.random && this.flight.time > this.nextFault) {
           this.flight.fail(['pitot', 'engine1', 'electrical', 'flaps'][Math.floor(Math.random() * 4)]);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { estate, aprons, taxiways, gates as osmGates, buildings } from './airport-layout.js';
 import { RADIUS, RAD, seededRandom } from './geo/geodesy.js';
 import { ParkedJets, livery } from './parked-jets.js';
+import { SolidList } from './geo/solids.js';
 import { aerodromeMaterial, runwayMaterial, tarmacMaterial } from './pavement.js';
 
 // Local tangent plane, +x east and -z north. Every surface and instance compensates
@@ -283,6 +284,7 @@ export class Heathrow {
     this.basis = new THREE.Matrix4();
     this.lights = [];
     this.papis = [];
+    this.origin = AIRPORT;
     this._build();
     const flat = new Set(['Airport pavements and turf', ...runwayDefs.map((r) => r.ids.join('/'))]);
     this.root.traverse((m) => {
@@ -424,6 +426,10 @@ export class Heathrow {
       material(0xffffff, 0.29, { vertexColors: true, metalness: 0.24, side: THREE.DoubleSide }),
     );
     const polys = [];
+    // The same volumes as collision shapes, 25 m above sea level.
+    const solids = new SolidList(),
+      outline = (path) => [path.map(([e, n]) => [e, -n])],
+      round = (e, n, r) => Array.from({ length: 12 }, (_, i) => [e + Math.cos((i * Math.PI) / 6) * r, n + Math.sin((i * Math.PI) / 6) * r]);
     for (const [osmHeight, minHeight, path] of buildings) {
       const { area, e, n } = polyInfo(path);
       if (!Number.isFinite(e) || isRunway(e, n)) continue;
@@ -436,6 +442,7 @@ export class Heathrow {
       );
       const base = Math.min(minHeight, height - 1);
       polys.push({ path, terminal, height, e, n, area });
+      solids.prism(outline(path), 25 + altitude(e, n) + base, 25 + altitude(e, n) + height, { standing: base <= 0 });
       const roofColor = terminal ? 0xa9b0b3 : 0xb5b2a9,
         baseColor = terminal ? 0x9a9e9e : 0x9b9c96;
       const pv = path.map((p) => new THREE.Vector2(p[0], -p[1]));
@@ -484,6 +491,8 @@ export class Heathrow {
     // The 87 m Heathrow control tower: tapering shaft, circular observation deck and antenna.
     const [te, tn] = [-520, 129];
     cyl(te, tn, 13, 7.4, 26, lightRoof);
+    for (const [r, low, high] of [[7.4, 0, 26], [4.2, 26, 78], [9.5, 78, 94]]) solids.prism(outline(round(te, tn, r)), 25 + low, 25 + high, { standing: !low });
+    this.solids = solids.pack();
     const taper = new THREE.CylinderGeometry(2.3, 5.2, 1, 12);
     instances.add(taper, lightRoof, te, tn, 53, 1, 56, 1);
     cyl(te, tn, 80, 7.3, 4.5, dark);

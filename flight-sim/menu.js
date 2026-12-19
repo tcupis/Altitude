@@ -18,7 +18,7 @@ const region = a => a.country === 'US' && /^PH/.test(a.code) ? 'Oceania' :
   a.country === 'RU' && a.ends[0].lon > 60 ? 'Asia' : regions.get(a.country);
 const featured = new Map(RUNWAY_STARTS.map(p => [p.code, p]));
 const approaches = new Map(AIR_STARTS.filter(p => p.code).map(p => [p.code, p]));
-const scenic = 'Scenic flights';
+const plain = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 export class StartMenu {
   constructor(game) {
@@ -30,7 +30,7 @@ export class StartMenu {
     $('continent').onchange = () => {
       const name = $('continent').value;
       const airports = this.groups.get(name);
-      this.pick(name === scenic ? this.sights()[0] :
+      this.pick(this.sight ? this.sights().find(p => p.continent === name) :
         airports.find(a => a.ends.some(e => e.length >= LENGTHS[this.g.type].ground)) || airports[0]);
       input.focus();
     };
@@ -39,6 +39,17 @@ export class StartMenu {
       if (!mode) return;
       this.mode = mode;
       if (mode === 'ground') this.sight = null;
+      this.render();
+    };
+    $('airMode').onclick = e => {
+      const kind = e.target.closest('[data-air]')?.dataset.air;
+      if (!kind) return;
+      if (kind === 'sight') {
+        const continent = $('continent').value;
+        const sights = this.sights();
+        this.sight = sights.find(p => p === this.lastSight && p.continent === continent)
+          || sights.find(p => p.continent === continent) || sights[0];
+      } else this.sight = null;
       this.render();
     };
     input.onfocus = () => {
@@ -84,7 +95,10 @@ export class StartMenu {
   pick(p) {
     this.sight = p.code ? null : p;
     if (p.code) this.code = p.code;
-    else this.mode = 'air';
+    else {
+      this.mode = 'air';
+      this.lastSight = p;
+    }
     document.activeElement?.blur();
     this.render();
   }
@@ -120,7 +134,10 @@ export class StartMenu {
     const group = $('continent').value;
     // Keep short strips available by explicit search, but lead with fields
     // that can accommodate the selected aircraft when browsing.
-    const items = group === scenic ? this.sights().filter(p => (p.name + ' ' + p.note).toLowerCase().includes(text.toLowerCase())) :
+    const query = plain(text);
+    const items = this.sight ? this.sights().filter(p => query
+      ? plain([p.name, p.note, p.group, p.continent].join(' ')).includes(query)
+      : p.continent === group) :
       text ? this.g.nav.search(text, 50, a => region(a) === group) :
         this.groups.get(group).filter(a => a.code === this.code || a.ends.some(e => e.length >= LENGTHS[this.g.type].air));
     box.replaceChildren();
@@ -147,7 +164,9 @@ export class StartMenu {
     box.onscroll = () => {
       if (box.scrollTop + box.clientHeight >= box.scrollHeight - 100) more();
     };
-    if (!items.length) box.innerHTML = '<p>No matches. Try another city or code.</p>';
+    if (!items.length) box.innerHTML = this.sight
+      ? '<p>No matches. Try a landmark, city or landscape.</p>'
+      : '<p>No matches. Try another city or code.</p>';
   }
   render() {
     const airports = this.g.nav.airports;
@@ -159,12 +178,26 @@ export class StartMenu {
         const a = airports.get(code);
         if (a) this.groups.get(region(a))?.push(a);
       }
-      const names = [...this.groups.keys()].filter(name => this.groups.get(name).length);
-      $('continent').replaceChildren(...[...names, scenic].map(name => new Option(name, name)));
     }
-    if (this.sight && !this.sight[this.g.type]) this.sight = this.sights()[0];
-    $('continent').value = this.sight ? scenic : region(airports.get(this.code));
-    $('placeBox').querySelector('label').textContent = this.sight ? 'Scenic flight' : 'Airport';
+    const sights = this.sights();
+    if (this.sight && !this.sight[this.g.type]) {
+      this.sight = sights.find(p => p.continent === this.sight.continent) || sights[0];
+    }
+    const names = Object.keys(countries).filter(name => this.sight
+      ? sights.some(p => p.continent === name) : this.groups.get(name).length);
+    $('continent').replaceChildren(...names.map(name => new Option(name, name)));
+    $('continent').value = this.sight?.continent || region(airports.get(this.code));
+    $('placeBox').querySelector('label').textContent = this.sight ? 'Flyover' : 'Airport';
+    $('airMode').hidden = this.mode !== 'air';
+    for (const b of $('airMode').children) {
+      b.setAttribute('aria-pressed', b.dataset.air === (this.sight ? 'sight' : 'approach'));
+    }
+    $('flyover').hidden = !this.sight;
+    if (this.sight) {
+      const [alt] = this.sight[this.g.type];
+      $('sightNote').textContent = this.sight.note;
+      $('sightInfo').textContent = [this.sight.group, metres(alt), String(this.sight.heading).padStart(3, '0') + '\u00b0'].join(' \u00b7 ');
+    }
     for (const b of $('startMode').children) {
       const on = b.dataset.mode === this.mode;
       b.classList.toggle('on', on);

@@ -17,22 +17,39 @@ vec2 surfaceProject(vec3 p) {
  if(v.z>=-.05)return vec2(-1.);
  return .5*(v.xy/(-v.z)/fov+1.)-jitterUV;
 }
-// Prefer the neighbour belonging to the current surface when one side of a
-// depth derivative crosses an object's silhouette. Keep the normal facing
-// the eye; the cross product is in world coordinates.
+// One over the distance along the view axis, which changes linearly across a
+// flat surface on the screen.
+float surfaceNear(vec2 uv) {
+ return length(vec3((uv*2.-1.)*fov,1.))/max(depthRange(uv),.01);
+}
+// Slope of that value per pixel. Where triangles meet, a multisampled depth can
+// belong to either side, so no single pixel may decide: four baselines are
+// compared and the outer two dropped. At a silhouette only the side of the
+// current surface counts.
+float surfaceSlope(vec2 uv,vec2 one,float k,out float jump) {
+ float r1=surfaceNear(uv+one),r2=surfaceNear(uv+one*2.);
+ float l1=surfaceNear(uv-one),l2=surfaceNear(uv-one*2.);
+ vec4 s=vec4((r1-l1)*.5,(r2-l2)*.25,(r2-l1)/3.,(r1-l2)/3.);
+ float lo=min(min(s.x,s.y),min(s.z,s.w)),hi=max(max(s.x,s.y),max(s.z,s.w));
+ float mid=(s.x+s.y+s.z+s.w-lo-hi)*.5;
+ float right=r1-k,left=k-l1;
+ float side=abs(right)<abs(left)?right:left;
+ // Spread of the estimates against the size of a pixel seen square on.
+ float broken=smoothstep(.5,1.5,(hi-lo)/max(abs(side)*.8+k*texel.y*fov.y*.35,1e-9));
+ float slope=mix(mid,side,broken);
+ jump=abs(slope)/k;
+ return slope;
+}
+// The plane through this pixel: k = a*x + b*y + c in view coordinates, so its
+// normal is (a, b, -c) and needs no differences of large positions.
 vec3 surfaceNormal(vec3 p,vec3 d,out float confidence) {
- vec3 right=surfacePosition(uv0+vec2(texel.x,0.))-p;
- vec3 left=p-surfacePosition(uv0-vec2(texel.x,0.));
- vec3 up=surfacePosition(uv0+vec2(0.,texel.y))-p;
- vec3 down=p-surfacePosition(uv0-vec2(0.,texel.y));
- vec3 dx=dot(right,right)<dot(left,left)?right:left;
- vec3 dy=dot(up,up)<dot(down,down)?up:down;
- vec3 cross0=cross(dx,dy);
- float area=length(cross0);
- float pixel=length(p)*2.*max(fov.x*texel.x,fov.y*texel.y);
- confidence=(1.-smoothstep(15.,48.,max(length(dx),length(dy))/max(pixel,.0001)))
-   *smoothstep(.02,.2,area/max(pixel*pixel,.0000001));
- vec3 n=cross0/max(area,.00000001);
+ float k=surfaceNear(uv0),jx,jy;
+ float sx=surfaceSlope(uv0,vec2(texel.x,0.),k,jx),sy=surfaceSlope(uv0,vec2(0.,texel.y),k,jy);
+ vec2 at=(uv0*2.-1.)*fov;
+ vec2 g=vec2(sx,sy)/(2.*fov*texel);
+ vec3 n=normalize(orientation*vec3(g,-(k-dot(g,at))));
+ float pixel=2.*max(fov.x*texel.x,fov.y*texel.y);
+ confidence=1.-smoothstep(15.,48.,max(jx,jy)/pixel);
  return dot(n,d)>0.?-n:n;
 }
 // Contact occlusion and one small diffuse bounce use the same depth taps.
@@ -84,16 +101,15 @@ float surfacePool(vec2 p) {
  float e=fract(sin(dot(cell+1.,vec2(127.1,311.7)))*43758.5453);
  return mix(mix(a,b,f.x),mix(c,e,f.x),f.y);
 }
-// The view-dependent contribution is evaluated only on low, nearly planar,
-// neutral ground. A miss preserves the pavement material's environmental
-// reflection; sky pixels and partial coverage can never be reflection hits.
-vec3 surfaceReflection(vec3 rgb,vec3 p,vec3 d,vec3 n,float r,float mask) {
+// Shared by wet pavement and mapped water. A miss preserves the material's
+// environmental reflection. Sky and partial coverage cannot be hits.
+vec3 surfaceReflection(vec3 rgb,vec3 p,vec3 d,vec3 n,float r,float mask,bool water) {
  if(mask<.01)return rgb;
  vec3 ray=reflect(d,n);
  if(ray.y<.015)return rgb;
  vec3 origin=p+n*.08;
- float reach=mix(95.,175.,smoothstep(12.,95.,r));
- int steps=surfaceQuality==1?20:32;
+ float reach=water?260.:mix(95.,175.,smoothstep(12.,95.,r));
+ int steps=water?16:(surfaceQuality==1?20:32);
  float previous=0.,previousGap=-.08;
  for(int i=1;i<=32;i++) {
   if(i>steps)break;
@@ -123,11 +139,17 @@ vec3 surfaceReflection(vec3 rgb,vec3 p,vec3 d,vec3 n,float r,float mask) {
    float thickness=clamp(.19+sceneR*.005,.19,1.5);
    if(error>=0.&&error<thickness&&elevation>.12&&hi>.3) {
     vec4 reflected=texture2D(terrain,q);
-    if(reflected.a>.995) {
+    if(reflected.a>.995&&(!water||reflected.a<1.002)) {
      float edge=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
      float weight=smoothstep(.006,.065,edge)*(1.-smoothstep(reach*.5,reach,hi))
        *smoothstep(.12,.5,elevation)*(1.-smoothstep(thickness*.35,thickness,error));
      float fresnel=.055+.945*pow(1.-clamp(dot(n,-d),0.,1.),5.);
+     if(water){
+      // Local geometry replaces part of the reflected sky. Keep the diffuse
+      // water colour at steep viewing angles, even alongside a bright wall.
+      float strength=mix(.12,.82,pow(1.-clamp(-d.y,0.,1.),2.));
+      return mix(rgb,min(reflected.rgb,vec3(3.)),mask*weight*strength);
+     }
      float pool=surfacePool((p+eye).xz/9.);
      return mix(rgb,min(reflected.rgb,vec3(10.)),mask*weight*fresnel*mix(.42,.85,pool));
     }
@@ -153,6 +175,6 @@ vec3 shadeSurface(vec3 rgb,vec3 d,float r) {
  float pavement=neutral*vegetation*(1.-smoothstep(.38,.9,top));
  float low=1.-smoothstep(.65+min(r*.005,.7),1.6+min(r*.012,2.1),height);
  float mask=surfaceWetness*pavement*low*confidence*smoothstep(.94,.992,n.y)*(1.-smoothstep(90.,230.,r));
- return surfaceReflection(c,p,d,n,r,mask);
+ return surfaceReflection(c,p,d,n,r,mask,false);
 }
 `;

@@ -105,14 +105,14 @@ for (const type of ['a380','c172']) {
   assert.equal(f.s.tank, 'BOTH');
 }
 
-// Excessive load is cumulative rather than instant; recovery clears damage.
+// Overspeed builds up rather than breaking things at once; recovery clears damage.
 {
-  const f = new Flight('a380', { airborne: true, alt: 3000, ias: 430 });
-  advance(f, 0.5, { throttle: 1 });
+  const f = new Flight('a380', { airborne: true, alt: 3000, ias: 455 });
+  advance(f, 0.2, { throttle: 1 });
   assert.equal(f.s.damage, 0);
   advance(f, 5, { throttle: 1 });
   assert.ok(f.s.overspeed && f.s.damage > 0.05);
-  assert.equal(f.s.warning, 'AIRFRAME LOAD DAMAGE');
+  assert.equal(f.s.warning, 'STRUCTURAL FAILURE');
   f.action('recover');
   assert.equal(f.s.damage, 0);
 }

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
-import { airframeUniforms, weatherproof, bendWithWing, bentDepth, SkinState, LAMPS } from './airframe.js';
+import { airframeUniforms, weatherproof, bendWithWing, bentDepth, lining, recoat, showDamage, SkinState, LAMPS } from './airframe.js';
+import { AIRFRAME, wingOffset, inRegion } from './structure.js';
 import { Cabin, COLUMNS } from './cabin.js';
 import { FLIGHT_DECK } from './flightdeck-glow.js';
 
@@ -613,7 +614,7 @@ function finishAirbus(scene) {
         .replace('#include <lights_physical_fragment>', GLAZING);
     },
   });
-  return { uniforms, glass, life, lightMap, textures: [mask, owner, lightMap], depth: bentDepth(uniforms) };
+  return { uniforms, glass, life, lightMap, textures: [mask, owner, lightMap], depth: bentDepth(uniforms), inner: lining(uniforms, true) };
 }
 
 // The Cessna's paint outside, and again on the copy seen from its own cockpit.
@@ -701,6 +702,8 @@ function prepare(type, rig) {
           floorSpoilerBays(gltf.scene, skin.uniforms);
         } else {
           skin = { uniforms: airframeUniforms(false), textures: [], dials: [] };
+          skin.depth = bentDepth(skin.uniforms, false);
+          skin.inner = lining(skin.uniforms, false);
           const seen = new Set();
           gltf.scene.traverse((o) => {
             const m = o.material;
@@ -726,6 +729,17 @@ function prepare(type, rig) {
   return cache.get(type);
 }
 
+// Meshes of the airframe itself: painted skin, undercarriage, fans and bays.
+function painted(model, rig, all = false) {
+  const out = [];
+  model.traverse((o) => {
+    if (!o.isMesh || o.name === 'inner skin' || !o.material.customProgramCacheKey().startsWith('airframe-')) return;
+    if (o.material.isMeshBasicMaterial) return;
+    if (all || rig.paint.name.test(o.material.name)) out.push(o);
+  });
+  return out;
+}
+
 export async function loadModel(type) {
   const rig = RIGS[type];
   if (!rig) throw new Error(`No model for ${type}`);
@@ -744,6 +758,15 @@ export async function loadModel(type) {
     o.castShadow = o.receiveShadow = !transparent;
     if (skin.depth) o.customDepthMaterial = skin.depth;
   });
+  // The inside of the skin, drawn only once there are holes to see it through.
+  const inside = [];
+  for (const o of painted(model, rig)) {
+    const wall = new THREE.Mesh(o.geometry, skin.inner);
+    wall.name = 'inner skin';
+    wall.receiveShadow = true;
+    o.add(wall);
+    inside.push(wall);
+  }
   const parts = [],
     discs = [];
   for (const part of partList) {
@@ -782,7 +805,17 @@ export async function loadModel(type) {
     }
     return { light, at, power: light.throw ?? rig.throws[light.kind] ?? 0, colour: new THREE.Color(light.color), out: uniforms.uLampColour.value[i] };
   });
-  const bend = (x) => uniforms.uFlex.value * (Math.max(Math.abs(x) - 4.2, 0) / 35.8) ** 2;
+  const still = { bend: jet ? [1.4, 1.4] : [0.03, 0.03], wave: [0, 0], twist: [0, 0] };
+  let wing = still;
+  const bend = (x, z = 0) => wingOffset(type, wing, x, z);
+  // Whether the part of the airframe at a point (aircraft frame) is still there.
+  const whole = [];
+  let lost = whole;
+  let torn = whole;
+  // A lamp may sit just below the skin it belongs to.
+  const intact = (x, y, z) => !torn.some((r) => inRegion(r, x, y, z) || inRegion(r, x, y + (jet ? 2 : 0.2), z));
+  const nodesOf = new Map(parts.map((p) => [p.node.name, p]));
+  let warm = 3;
   const state = new SkinState(jet);
   const flash = { strobe: 0, beacon: 0 };
   let flight = null,
@@ -798,7 +831,10 @@ export async function loadModel(type) {
     discs.push(blur);
     return {rotor,blur};
   });
-  for (const l of lights) model.add(l.mesh);
+  for (const l of lights) {
+    model.add(l.mesh);
+    l.place = inFrame(l.light.at);
+  }
   let time = 0;
   const rotation = new THREE.Quaternion();
   // env: weather, daylight, height, nearby city and so on, gathered in view.js.
@@ -821,7 +857,20 @@ export async function loadModel(type) {
     uniforms.uSkin.value.set(state.wet, clamp((s.ice || 0) * 1.6, 0, 1), state.snow, state.rain || 0);
     uniforms.uRush.value.set(state.run, clamp(((s.ias || 0) - 25) / 90, 0, 1));
     uniforms.uClock.value = time;
-    uniforms.uFlex.value = state.flex;
+    wing = s.wing ?? still;
+    uniforms.uFlex.value.set(wing.bend[0], wing.bend[1], wing.wave[0], wing.wave[1]);
+    const set = s.strain ?? [0, 0];
+    uniforms.uTwist.value.set(wing.twist[0], wing.twist[1], set[0], set[1]);
+    if (lost !== (s.lost ?? whole)) {
+      lost = s.lost ?? whole;
+      for (const p of parts) p.gone = false;
+      for (const n of lost) for (const name of AIRFRAME[type].parts[n].nodes ?? []) if (nodesOf.has(name)) nodesOf.get(name).gone = true;
+    }
+    torn = s.torn ?? whole;
+    showDamage(uniforms, type, s, torn);
+    // Drawn for the first few frames too, so the shader is ready when needed.
+    const open = uniforms.uCuts.value > 0 || warm-- > 0;
+    for (const wall of inside) wall.visible = open;
     if (jet) {
       cabinTick += step;
       if (cabinTick >= 0.1) {
@@ -859,6 +908,11 @@ export async function loadModel(type) {
     time = (time + step) % 60;
     for (const p of parts) {
       const { part } = p;
+      if (p.gone) {
+        p.pivot.visible = false;
+        continue;
+      }
+      p.pivot.visible = true;
       if (part.spin) {
         const speed = clamp(Number(s.rpm) || 0, 0, 1.2);
         // Real blade speed aliases at display rates: turn visibly slowly and
@@ -888,14 +942,14 @@ export async function loadModel(type) {
       if (kind === 'landing') on = s.landingLights && s.gear > .85 ? 1 : 0;
       if (kind === 'beacon') on = s.beacon && (running || s.lights) ? Math.max(0, Math.sin(time * Math.PI * 2 * .95)) ** 8 : 0;
       if (kind === 'strobe') on = s.strobes && (!s.grounded || s.groundSpeed > 35) && (t < .065 || (t > .14 && t < .205)) ? 1 : 0;
-      if (!s.electrical) on = 0;
+      if (!s.electrical || (torn.length && !intact(l.place.x, l.place.y, l.place.z))) on = 0;
       // Fog and cloud scatter the light into a wide halo.
       l.glow.material.opacity = on;
       l.glow.scale.setScalar(l.spread * (1 + 2.6 * mist));
       l.mesh.visible = on > 0.01;
       l.material.color.copy(l.colour).multiplyScalar(on * (l.light.power ?? 30));
       l.on = on;
-      if (jet) l.mesh.position.y = l.light.at[1] + bend(l.light.at[0]) / scale[1];
+      l.mesh.position.y = l.light.at[1] + bend(l.place.x, l.place.z) / scale[1];
     }
     flash.strobe = Math.max(0, ...lights.filter((l) => l.light.kind === 'strobe').map((l) => l.on));
     flash.beacon = Math.max(0, ...lights.filter((l) => l.light.kind === 'beacon').map((l) => l.on));
@@ -906,14 +960,106 @@ export async function loadModel(type) {
       if (kind === 'logo') on = power && s.logoLights && night > 0.4 && s.alt < 3100 ? 1 : 0;
       if (kind === 'scan') on = power && s.wingLights && night > 0.4 && (s.ice > 0.03 || (wx?.icing ?? 0) > 0.2 || (s.grounded && (s.groundSpeed || 0) < 30)) ? 1 : 0;
       lamp.out.set(lamp.colour.r, lamp.colour.g, lamp.colour.b).multiplyScalar(on * lamp.power);
-      uniforms.uLampAt.value[i].y = lamp.at.y + (jet ? bend(lamp.at.x) : 0);
+      uniforms.uLampAt.value[i].y = lamp.at.y + bend(lamp.at.x, lamp.at.z);
     });
   }
   // Places the paint's frame in the world; call once the aircraft has moved.
   function place(object) {
     object.updateWorldMatrix(true, false);
     uniforms.uToE.value.copy(object.matrixWorld).invert();
-    uniforms.uUpW.value.set(0, 1, 0).transformDirection(object.matrixWorld);
+  }
+  // Builds the piece of the airframe that has just come off (an event from
+  // structure.js), as a group whose origin is the middle of the piece. `at` is that
+  // point in the aircraft frame.
+  function shed({ name, carried, region, others }, frame) {
+    const own = airframeUniforms(jet),
+      group = new THREE.Group(),
+      inverse = new THREE.Matrix4(),
+      toE = new THREE.Matrix4(),
+      normal = new THREE.Matrix3(),
+      v = new THREE.Vector3(),
+      n = new THREE.Vector3(),
+      nodes = new Set([name, ...carried].flatMap((k) => AIRFRAME[type].parts[k].nodes ?? []));
+    const jag = AIRFRAME[type].jag * 1.5;
+    // Upright in the frame of the break, which may run at a slant.
+    const inside = (q) => inRegion(region, q.x, q.y, q.z);
+    const near = region && { ...region, lo: region.lo.map((x) => x - jag), hi: region.hi.map((x) => x + jag) };
+    const beside = (q) => inRegion(near, q.x, q.y, q.z);
+    root.updateWorldMatrix(true, true);
+    inverse.copy(frame.matrixWorld).invert();
+    const bounds = new THREE.Box3(),
+      meshes = [],
+      materials = new Map();
+    for (const o of painted(model, rig, true)) {
+      let mine = nodes.has(o.name);
+      if (!mine && (!region || (nodesOf.get(o.name)?.gone ?? false))) continue;
+      toE.multiplyMatrices(inverse, o.matrixWorld);
+      normal.getNormalMatrix(toE);
+      const src = o.geometry,
+        p = src.attributes.position,
+        index = src.index,
+        count = index ? index.count : p.count,
+        out = { position: [], normal: [], uv: [] };
+      const at = [0, 0, 0].map(() => new THREE.Vector3());
+      for (let i = 0; i + 2 < count; i += 3) {
+        const ids = [0, 1, 2].map((k) => (index ? index.getX(i + k) : i + k));
+        ids.forEach((id, k) => at[k].fromBufferAttribute(p, id).applyMatrix4(toE));
+        if (!mine && !at.some(beside) && !beside(v.copy(at[0]).add(at[1]).add(at[2]).divideScalar(3))) continue;
+        ids.forEach((id, k) => {
+          out.position.push(at[k].x, at[k].y + bend(at[k].x, at[k].z), at[k].z);
+          n.fromBufferAttribute(src.attributes.normal, id).applyMatrix3(normal).normalize();
+          out.normal.push(n.x, n.y, n.z);
+          if (src.attributes.uv) out.uv.push(src.attributes.uv.getX(id), src.attributes.uv.getY(id));
+        });
+        for (const q of at) if (mine || inside(q)) bounds.expandByPoint(q);
+      }
+      if (!out.position.length) continue;
+      const g = new THREE.BufferGeometry();
+      for (const [k, size] of [['position', 3], ['normal', 3], ['uv', 2]]) if (out[k].length) g.setAttribute(k, new THREE.Float32BufferAttribute(out[k], size));
+      if (!materials.has(o.material)) materials.set(o.material, recoat(o.material, own));
+      meshes.push([g, materials.get(o.material)]);
+    }
+    if (!meshes.length || bounds.isEmpty()) return null;
+    const at = bounds.getCenter(new THREE.Vector3()),
+      size = bounds.getSize(new THREE.Vector3()),
+      inner = lining(own, jet),
+      depth = bentDepth(own, jet);
+    for (const [g, material] of meshes) {
+      g.translate(-at.x, -at.y, -at.z);
+      for (const m of [material, inner]) {
+        const mesh = new THREE.Mesh(g, m);
+        mesh.castShadow = m !== inner;
+        mesh.receiveShadow = true;
+        mesh.customDepthMaterial = depth;
+        mesh.frustumCulled = false;
+        group.add(mesh);
+      }
+    }
+    // What had gone before is missing from this piece too.
+    showDamage(own, type, { dents: region ? (flight?.dents ?? []).filter((d) => beside(v.fromArray(d.at))) : [] }, region ? others : []);
+    if (region) {
+      own.uKeep.value = 1;
+      own.uKeepLo.value.fromArray(region.lo);
+      own.uKeepHi.value.fromArray(region.hi);
+      own.uKeepBy.value.fromArray(region.skew);
+    }
+    own.uSkin.value = uniforms.uSkin.value;
+    const shift = new THREE.Matrix4().makeTranslation(at.x, at.y, at.z);
+    return {
+      name, group, at, size, uniforms: own,
+      // Paint, tears and dents are placed in the frame the piece came from.
+      place() {
+        group.updateMatrixWorld(true);
+        own.uToE.value.copy(group.matrixWorld).invert().premultiply(shift);
+      },
+      dispose() {
+        group.removeFromParent();
+        for (const [g] of meshes) g.dispose();
+        for (const m of materials.values()) m.dispose();
+        inner.dispose();
+        depth.dispose();
+      },
+    };
   }
   function dispose() {
     for (const l of lights) {
@@ -927,7 +1073,7 @@ export async function loadModel(type) {
     }
     root.removeFromParent();
   }
-  return { root, update, place, dispose, bend, rig, flash, state, uniforms, life };
+  return { root, update, place, dispose, shed, intact, bend, rig, flash, state, uniforms, life };
 }
 
 // Releases the shared GPU resources of loaded models (on page teardown).
@@ -938,6 +1084,7 @@ export async function disposeModels() {
     const loaded = await promise.catch(() => null);
     loaded?.skin.textures.forEach((t) => t.dispose());
     loaded?.skin.depth?.dispose();
+    loaded?.skin.inner?.dispose();
     loaded?.gltf.scene.traverse((o) => {
       o.geometry?.dispose();
       for (const m of [o.material].flat()) {

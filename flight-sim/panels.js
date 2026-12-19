@@ -15,6 +15,19 @@ const titles = {
   fms: 'Flight computer',
   map: 'Navigation map',
 };
+// Damage in words. What went down with a larger part is not listed again.
+const lostParts = (g) => [...new Set((g.s.shed ?? []).filter((e, i, all) => !all.slice(i + 1).some((l) => l.name === e.name)).map((e) => e.label))];
+const report = (g) => {
+  const parts = lostParts(g),
+    hit = g.s.impact?.speed;
+  return (
+    '<div class="notice">' +
+    (hit ? 'Impact at ' + rnd(hit * 1.94384) + ' kt. ' : '') +
+    (g.s.soft ? 'The aircraft came to rest in one piece and the cabin survived. ' : '') +
+    (parts.length ? 'Torn off: ' + parts.join(', ') + '.' : (g.s.soft ? 'Nothing was torn off.' : 'The airframe held together.')) +
+    '</div>'
+  );
+};
 const cmd = (id, title, enabled = false) =>
   '<button data-do="' + id + '" class="' + (enabled ? 'on' : '') + '">' + title + '</button>';
 const open = (id, title) => '<button class="minor" data-open="' + id + '">' + title + '</button>';
@@ -221,8 +234,8 @@ export class Panels {
         ) +
         num('optics','Atmospheric optics (0-1)',c.optics,0,1,.1) +
         (c.weather === 'live' ?
-          '<p>Open-Meteo samples nine locations around the aircraft. Updates every 10 minutes or 25 km. The Python launcher adds nearby airport observations. Scattered weather is used offline when no recent report is available.</p>' :
-        (c.weather === 'dynamic' ? '<p>Moving fronts vary the conditions below as you fly.</p>' : '') +
+          '<p>Open-Meteo fills a weather map reaching about 190 km around the aircraft, so you can see weather coming and steer around it. Points refresh every 15 minutes and fade in slowly. The Python launcher adds nearby airport observations. Scattered weather is used offline when no recent report is available.</p>' :
+        (c.weather === 'dynamic' ? '<p>Fronts cross the area about 160 km apart, varying the conditions below. Look for them on the horizon and the radar.</p>' : '') +
         '<h3>Cloud and precipitation</h3>' +
         num('cover','Main cloud cover (0–1)',c.cover,0,1,.01) +
         num('midCover','Middle cloud cover (0-1)',c.midCover ?? middleCover(c.weather),0,1,.01) +
@@ -285,7 +298,7 @@ export class Panels {
         min = Math.floor(g.flight.time / 60);
       html =
         (name === 'crash'
-          ? '<div class="alert">' + s.warning + '</div>'
+          ? '<div class="alert">' + s.warning + '</div>' + report(g)
           : '<button id="done" class="primary">Resume flight</button>') +
         '<div class="switches"><button id="restart">Restart</button><button id="menuBtn">Main menu</button>' +
         (name === 'pause' ? open('settings', 'Settings') + open('controls', 'Controls') : '') +
@@ -368,6 +381,11 @@ export class Panels {
         '<h3>Flight controls</h3>' +
         buttons(ctrl) +
         open('fms', 'Autopilot & navigation') +
+        '<h3>Engine fire</h3><small>' +
+        (g.jet ? 'A fire handle cuts the fuel, hydraulics and air to one engine and empties its extinguisher.' : 'Close the fuel valve to starve a fire.') +
+        '</small><div class="switches">' +
+        (g.jet ? s.engines.map((_, i) => '<button data-fire="' + (i + 1) + '">Fire handle ' + (i + 1) + '</button>').join('') : cmd('fuel', 'Fuel valve')) +
+        '</div>' +
         '<h3>Simulate failures</h3><small>Toggle a fault to inject or clear it.</small><div class="switches">' +
         Object.entries(faultLabels)
           .filter(
@@ -386,7 +404,7 @@ export class Panels {
           )
           .map(([k, n]) => '<button data-fail="' + k + '">' + n + '</button>')
           .join('') +
-        '</div><p id="faultHelp"></p><button class="minor" id="repair">Clear failures</button>';
+        '</div><p id="faultHelp"></p><button class="minor" id="repair">Repair and clear failures</button>';
     }
     if (name === 'fms') {
       html =
@@ -565,6 +583,7 @@ export class Panels {
       add({ id: via, lat: a.lat, lon: a.lon });
     }
     if (el.dataset.fail) g.flight.fail(el.dataset.fail);
+    if (el.dataset.fire) g.flight.extinguish(+el.dataset.fire);
     switch (el.id) {
       case 'done':
         this.close();
@@ -618,6 +637,7 @@ export class Panels {
       case 'repair':
         g.s.failures = {};
         g.s.ice = 0;
+        g.flight.mend();
         break;
     }
     this.refresh();
@@ -641,7 +661,7 @@ export class Panels {
       let source = live ? g.weather.status + (report ? ' · Open-Meteo · '+asUTC(report.observed) : '') : 'Simulated';
       if(live && report) {
         const age=sec=>Math.max(0,Math.floor((Date.now()/1000-sec)/60))+' min ago';
-        source+=' ('+age(report.observed)+') / '+(report.grid?.filter(Boolean).length??1)+' points';
+        source+=' ('+age(report.observed)+') / '+((report.grid?.filter(Boolean).length??1)+(wx.sky?.points??0))+' points';
         if(g.weather.stationDistance<32) {
           const st=g.weather.station;
           source+='<br>METAR '+st.code+' / '+rnd(g.weather.stationDistance)+' km / '+asUTC(st.observed)+' ('+age(st.observed)+')';
@@ -730,9 +750,12 @@ export class Panels {
           ['MASS', num1(s.mass) + ' kg'],
           ['LOAD', s.gLoad.toFixed(2) + ' g', Math.abs(s.gLoad - 1) > 1 ? 'warn' : ''],
           ...(s.damage ? [['DAMAGE', rnd(100 * s.damage) + '%', 'bad', s.damage]] : []),
+          ...(s.lost.length ? [['TORN OFF', lostParts(g).join(', '), 'bad']] : []),
         ]);
       for (const b of this.content.querySelectorAll('[data-fail]'))
         b.classList.toggle('fault', !!s.failures[b.dataset.fail]);
+      for (const b of this.content.querySelectorAll('[data-fire]'))
+        b.classList.toggle('fault', s.fire[b.dataset.fire - 1] > 0.004);
       const fault = Object.keys(s.failures).find((k) => s.failures[k]);
       $('faultHelp').textContent = !fault
         ? ''

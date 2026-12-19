@@ -1,6 +1,7 @@
 ﻿import { RegionalWeather } from './regional.js';
 import { fetchMetar } from './metar.js';
-import { fetchWeather, localReport, blendStation } from './live-weather.js';
+import { fetchWeather, fetchNodes, localReport, blendStation } from './live-weather.js';
+import { SkyMap } from './sky-map.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const mix = (a, b, k) => a + (b - a) * k;
@@ -41,12 +42,40 @@ const levelWind = (a, b, k) => {
   return { wind: (Math.atan2(east,north)/rad+360)%360, windSpeed: Math.hypot(east,north) };
 };
 
-// A travelling front plus local cells. Sampling depends on position and elapsed
-// flight time, so crossing the same front at different frame rates is consistent.
+// New live data fades in over the old, in seconds of flight. The first report
+// replaces only the stand-in sky, so it arrives sooner.
+const FADE = 180, ARRIVAL = 20, MORPH = 20;
+const blended = [...fields,'actualTemp','surfacePhase','snow','surfaceSnow','icing','surfaceSpeed','steerSpeed','highCover','midCover','midBase','midDepth'];
+const ease = t => { t = clamp(t,0,1); return t*t*(3-2*t); };
+function blendSamples(a, b, k) {
+  const w = {...b};
+  for (const key of [...blended,'freezing']) w[key] = mix(a[key],b[key],k);
+  // Haze follows the inverse of visibility. A ratio spreads the change evenly.
+  w.visibility = a.visibility ** (1-k) * b.visibility ** k;
+  // A deck with no cloud in it has no say in the height of the visible one.
+  const height = (cover, keys) => {
+    const from = (1-k)*(a[cover]+.02), to = k*(b[cover]+.02);
+    for (const key of keys) w[key] = mix(a[key],b[key],to/(from+to));
+  };
+  height('cover',['base','thickness']);
+  height('midCover',['midBase','midDepth']);
+  Object.assign(w,levelWind(a,b,k));
+  const surface = levelWind({wind:a.surfaceWind,windSpeed:a.surfaceSpeed},{wind:b.surfaceWind,windSpeed:b.surfaceSpeed},k);
+  w.surfaceWind = surface.wind;
+  w.surfaceSpeed = surface.windSpeed;
+  const steer = levelWind({wind:a.steerWind,windSpeed:a.steerSpeed},{wind:b.steerWind,windSpeed:b.steerSpeed},k);
+  w.steerWind = steer.wind;
+  w.steerSpeed = steer.windSpeed;
+  return w;
+}
+
+// Fronts 160 km apart that travel at about 40 m/s, with lines of showers along
+// them. Sampling depends on position and elapsed flight time, so crossing the
+// same front at different frame rates is consistent, and it can be seen coming.
 function front(w, s, time) {
   const x = (s.lon + .45)*rad, y = s.lat*rad;
-  const band = Math.sin(95*Math.sin(x)*Math.cos(y) + 64*(y-.898) - time/113);
-  const cell = Math.sin(360*Math.sin(x)*Math.cos(y) - 231*(y-.898) - time/56);
+  const band = Math.sin(250*Math.sin(x)*Math.cos(y) + 168*(y-.898) - time/637);
+  const cell = Math.sin(700*Math.sin(x)*Math.cos(y) - 450*(y-.898) - time/364);
   const wet = clamp(.42 + .46*band + .19*cell,0,1);
   w.cover = clamp(w.cover + wet*.88-.41,0,1);
   w.pressure -= wet*9;
@@ -61,6 +90,17 @@ function front(w, s, time) {
   w.storm = clamp((wet-.84)/.16,0,1);
   w.precip += 14*clamp((wet-.55)/.45,0,1)**2;
   w.visibility *= 1.6-1.52*wet;
+}
+
+function windAt(w,levels,report,cfg,ground,alt) {
+  let low = {alt:ground,wind:w.wind,windSpeed:w.windSpeed};
+  for (const high of levels) {
+    if (high.alt <= low.alt) continue;
+    if (alt < high.alt) return levelWind(low,high,clamp((alt-low.alt)/(high.alt-low.alt),0,1));
+    low = high;
+  }
+  if (report) return low;
+  return levelWind(w,{wind:cfg.upperWind ?? w.wind,windSpeed:cfg.upperSpeed ?? w.windSpeed},1-Math.exp(-Math.max(0,alt-ground)/2200));
 }
 
 export function sampleWeather(cfg, report, s, ground, time) {
@@ -82,6 +122,10 @@ export function sampleWeather(cfg, report, s, ground, time) {
   w.surfaceWind = w.wind;
   w.surfaceSpeed = w.windSpeed;
   const levels = report?.levels || [];
+  // Clouds drift with the wind in the middle of their own layer.
+  const steer = windAt(w,levels,report,cfg,ground,w.base+w.thickness/2);
+  w.steerWind = steer.wind;
+  w.steerSpeed = steer.windSpeed;
   let actualTemp = w.temp - .0065*clamp(s.alt,-500,11000);
   if (levels.length) {
     let low = { ...w, alt:ground, temp:w.temp-ground*.0065 };
@@ -114,13 +158,17 @@ export function sampleWeather(cfg, report, s, ground, time) {
 }
 
 export class Weather {
-  constructor(request = fetchWeather) {
+  constructor(request = fetchWeather, nodes = request===fetchWeather ? fetchNodes : null) {
     this.request = request;
+    this.sky = new SkyMap(nodes);
     this.reset();
   }
   reset() {
     this.cancel();
+    this.sky.settle();
     this.station=this.local=null;
+    this.layers=[];
+    this.seen=false;
     this.stationNext=0;
     this.region = new RegionalWeather();
     this.background = this.current = this.report = this.location = null;
@@ -130,7 +178,62 @@ export class Weather {
     this.status = '';
     this.failed = false;
   }
+  // Finish any fade at once, for a cut such as the start of a flight.
+  settle() {
+    this.layers = this.layers.slice(-1);
+    this.sky.settle();
+  }
+  // Each report and station observation is a layer over the one before it. Both
+  // are sampled where the aircraft is now, so climbing or turning is never delayed.
+  sampleLive(cfg,s,ground) {
+    const top = this.layers.at(-1);
+    if (!top || top.report!==this.report || top.station!==this.station) {
+      this.layers.push({report:this.report,station:this.station,at:this.time,
+        fade:!top ? 0 : this.seen ? FADE : ARRIVAL});
+      this.seen ||= !!this.report;
+    }
+    const weight = l => l.fade ? ease((this.time-l.at)/l.fade) : 1;
+    while (this.layers.length>1 && weight(this.layers[1])===1) this.layers.shift();
+    const calm = {...cfg,...presets.scattered,wind:90,midCover:.14,highCover:.12};
+    const parts = this.layers.map((l,i) => {
+      const away = l.station ? distance(s,l.station) : Infinity;
+      const local = blendStation(localReport(l.report,s),l.station,away);
+      const sample = sampleWeather(calm,local,s,ground,this.time);
+      sample.freezing = local?.freezing ?? clamp(sample.temp/.0065,0,16000);
+      return {local,sample,k:i ? weight(l) : 1};
+    });
+    this.local = parts.at(-1).local;
+    const target = parts.reduce((w,p) => w ? blendSamples(w,p.sample,p.k) : p.sample,null);
+    target.morph = this.layers.at(-1).fade || MORPH;
+    // Distant showers fade with the rest of the data.
+    const model = parts.length<2 ? this.local : {
+      hasShowers: parts.some(p=>p.local?.hasShowers),
+      showers: (east,south) => parts.reduce((sum,{local,sample,k}) => {
+        const cell = local?.showers?.(east,south) ??
+          {rain:sample.precip,storm:sample.storm,base:sample.base,depth:sample.thickness};
+        if (!sum) return cell;
+        for (const key in cell) cell[key] = mix(sum[key],cell[key],k);
+        return cell;
+      },null),
+    };
+    return {target,model};
+  }
+  // Fronts over the map, from the same law that sampleWeather applies at the aircraft.
+  frontAt(cfg,lat,lon,o) {
+    const w = this.frontal ??= {};
+    for (const key of fields) w[key] = cfg[key];
+    w.wind = cfg.wind;
+    front(w,{lat,lon},this.time);
+    o.cover = w.cover;
+    o.base = w.base+this.floor;
+    o.thickness = w.thickness;
+    o.midCover = cfg.midCover ?? middleCover('dynamic');
+    o.highCover = cfg.highCover ?? .12;
+    o.precip = w.precip;
+    o.storm = .8*clamp(w.precip/8,0,1);
+  }
   cancel() {
+    this.sky.cancel();
     this.stationController?.abort();
     this.stationController=null;
     this.controller?.abort();
@@ -203,26 +306,39 @@ export class Weather {
       this.poll(s,now);
       this.pollStation(s,nav,now);
       if(this.station && now-this.station.observed*1000>5400000) this.station=null;
+      this.sky.poll(s,now);
     } else {
       this.cancel();
       this.status = '';
+      this.layers = [];
+      this.local = null;
     }
-    const model=live ? localReport(this.report,s) : null;
     this.stationDistance=live && this.station ? distance(s,this.station) : Infinity;
-    this.local=blendStation(model,this.station,this.stationDistance);
-    const target = sampleWeather(live ? {...cfg,...presets.scattered,wind:90,midCover:.14,highCover:.12} : cfg,
-      this.local,s,ground,this.time);
-    const bg = this.background ??= {...target};
+    const {target,model} = live ? this.sampleLive(cfg,s,ground) :
+      {target:sampleWeather(cfg,null,s,ground,this.time),model:null};
     const k = 1-Math.exp(-dt/4);
+    this.floor = this.background ? mix(this.floor,ground,k) : ground;
+    // The menu shows one uniform sky. A flight has a map, where each place has its own.
+    const mode = world===null ? null : live || cfg.weather==='dynamic' ? cfg.weather : null;
+    this.sky.observe(live ? this.station : null);
+    const mapped = world!==null && this.sky.update(mode,s,this.time,dt,target,(lat,lon,o)=>this.frontAt(cfg,lat,lon,o));
+    const here = mapped ? this.sky.at(s) : null;
+    if (here && this.sky.mode==='live')
+      for (const key of ['cover','base','thickness','midCover','highCover','precip','storm']) target[key] = mix(target[key],here[key],this.sky.mix);
+    const bg = this.background ??= {...target};
     bg.kind = target.kind;
-    for (const key of [...fields,'actualTemp','surfacePhase','snow','surfaceSnow','icing','surfaceSpeed','highCover','midCover','midBase','midDepth']) {
+    for (const key of blended) {
       bg[key] = Math.abs(bg[key]-target[key]) < .0001 ? target[key] : mix(bg[key],target[key],k);
     }
     bg.wind = bearing(bg.wind,target.wind,k);
     bg.surfaceWind = bearing(bg.surfaceWind,target.surfaceWind,k);
-    const w = this.current = this.region.sample(bg,cfg,s,ground,this.time,world,this.local);
+    bg.steerWind = bearing(bg.steerWind,target.steerWind,k);
+    const sky = mapped ? this.sky.view(s,here) : null;
+    const w = this.current = this.region.sample(bg,cfg,s,ground,this.time,world,sky?.mix===1 ? sky : model);
+    if (sky) w.sky = sky;
+    w.morph=target.morph ?? MORPH;
     w.optics=cfg.optics??1;
-    w.freezing=this.local?.freezing??clamp(w.temp/.0065,0,16000);
+    w.freezing=target.freezing??clamp(w.temp/.0065,0,16000);
     const wet = clamp(w.precip/2,0,1);
     this.wetness ??= wet;
     this.wetness = mix(this.wetness,wet,1-Math.exp(-dt/(wet>this.wetness ? 14 : 210)));

@@ -32,7 +32,7 @@ export function fitCessna(root, controls, skin) {
   for (const l of lamps) l.removeFromParent();
   // The wings and cowling seen from the seat get the same rain and lights as
   // outside, measured from the pilot's eye instead.
-  const own = skin && { ...skin, uToE: { value: new THREE.Matrix4().makeTranslation(...C172_EYE) }, uUpW: { value: new THREE.Vector3(0, 1, 0) } };
+  const own = skin && { ...skin, uToE: { value: new THREE.Matrix4().makeTranslation(...C172_EYE) } };
   const paints = new Map();
   deck.updateMatrixWorld(true);
   const find = (name) => {

@@ -2,11 +2,13 @@ import { despike } from './despike.js';
 import { loadBuildingHeights, buildingHeight as lidarHeight } from './heights.js';
 const lidar = loadBuildingHeights();
 import { buildBuildings, CLASS, inRing } from './buildings.js';
+import { solidBuffers } from './solids.js';
 import { planRoads, buildBridges, lampArray, bridged } from './roads.js';
 import { decodeTile } from './mvt.js';
 import { terrainPhoto } from './imagery.js';
 import { airfieldGround } from './airfield-ground.js';
 import { buildAirfield } from './airfield.js';
+import { waterMask } from './water.js';
 import {
   seededRandom,
   tileSpace,
@@ -27,6 +29,7 @@ const TERRARIUM = 'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/';
 const TILE_JSON = 'https://tiles.openfreemap.org/planet';
 const DEM_CACHE_LIMIT = 32;
 const demCache = new Map();
+const waterCache = new Map();
 let vectorTemplate;
 let vectorTemplatePromise;
 
@@ -81,7 +84,10 @@ async function vectorTile(z, x, y) {
       new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip')),
     ).arrayBuffer();
   }
-  return decodeTile(buffer);
+  const layers = decodeTile(buffer);
+  waterCache.set(key, { water: layers.water, waterway: layers.waterway });
+  if (waterCache.size > 32) waterCache.delete(waterCache.keys().next().value);
+  return layers;
 }
 
 // Runways placed and levelled for the terrain, shared by every job in this worker.
@@ -257,24 +263,6 @@ function paintPolygons(ctx, features, size, color) {
   }
 }
 
-// Broken lines of surf along the sea's edge.
-function surf(ctx, water, size, space, random) {
-  const m = size / space.span;
-  ctx.save();
-  ctx.lineJoin = ctx.lineCap = 'round';
-  for (const [width, alpha, on, off] of [[15, 0.22, 60, 25], [8, 0.4, 34, 22], [4, 0.6, 18, 26]]) {
-    ctx.strokeStyle = `rgba(226,232,228,${alpha})`;
-    ctx.lineWidth = Math.max(0.6, width * m);
-    ctx.setLineDash(Array.from({ length: 14 }, (_, i) => (i % 2 ? off : on) * (0.4 + random() * 1.3) * m));
-    for (const f of water || []) {
-      if (f.type !== 3 || f.properties.class !== 'ocean') continue;
-      path(ctx, f.paths, size, true);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-}
-
 // Width in metres of the runway a mapped line belongs to, or 0 for grass.
 function runwayWidth(line, space, runways) {
   const [u, v] = line[line.length >> 1],
@@ -373,9 +361,9 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
     paintPolygons(ctx, layers.park, size, () => '#789052');
     paintPolygons(ctx, layers.landcover, size, (f) => LANDCOVER[f.properties.class]);
   }
-  // Seen only where the ground is too steep for the water shader: cliff feet.
-  paintPolygons(ctx, layers.water, size, () => '#2b4448');
-  if (z >= 13) surf(ctx, layers.water, size, space, random);
+  // Where the coastline intersects a steep DEM face, keep the photographed
+  // rock instead of painting a dark water stripe up the cliff.
+  if (!photo) paintPolygons(ctx, layers.water, size, () => '#2b4448');
   ctx.lineJoin = ctx.lineCap = 'round';
   for (const river of layers.waterway || []) {
     if (river.type !== 2 || river.properties.brunnel === 'tunnel') continue;
@@ -451,7 +439,8 @@ const URBAN = { residential: 60, industrial: 70, commercial: 70, retail: 70, far
 const GLOW = { motorway: 210, trunk: 190, primary: 170, secondary: 135, tertiary: 115, minor: 80, residential: 80, service: 45 };
 // Per-tile surface data for the terrain shader, in linear channels:
 // R water (polygons, rivers and DEM sea), G night lighting (roads and buildings),
-// B vegetation (255 wood, 170 grass, 110 fields, 60 built-up).
+// B vegetation on land (255 wood, 170 grass, 110 fields, 60 built-up),
+// over water B is shore distance (0-.35 inland, .60-1 ocean).
 function paintData(z, x, y, space, size, layers, sea, lamps) {
   const canvas = new OffscreenCanvas(size, size),
     ctx = canvas.getContext('2d');
@@ -461,33 +450,12 @@ function paintData(z, x, y, space, size, layers, sea, lamps) {
   paintPolygons(ctx, layers.landuse, size, (f) => blue(URBAN[f.properties.class]));
   paintPolygons(ctx, layers.park, size, () => blue(170));
   paintPolygons(ctx, layers.landcover, size, (f) => blue(VEGETATION[f.properties.class]));
+  const world = 2 ** z;
+  const water = waterMask(size, space.span, layers, sea, (dx, dy) =>
+    waterCache.get(tileKey(z, (x + dx + world) % world, y + dy)));
+  if (water) ctx.drawImage(water, 0, 0);
   ctx.globalCompositeOperation = 'lighter';
-  if (sea) {
-    const grid = new OffscreenCanvas(sea.width, sea.height);
-    grid.getContext('2d').putImageData(sea, 0, 0);
-    ctx.drawImage(grid, 0, 0, size, size);
-  }
-  paintPolygons(ctx, layers.water, size, () => '#f00');
-  if (z >= 13) {
-    // Let the painted surf show through the water shader.
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.strokeStyle = 'rgb(105,255,255)';
-    ctx.lineWidth = (11 / space.span) * size;
-    for (const f of layers.water || []) {
-      if (f.type !== 3 || f.properties.class !== 'ocean') continue;
-      path(ctx, f.paths, size, true);
-      ctx.stroke();
-    }
-    ctx.globalCompositeOperation = 'lighter';
-  }
   ctx.lineJoin = ctx.lineCap = 'round';
-  for (const river of layers.waterway || []) {
-    if (river.type !== 2 || river.properties.brunnel === 'tunnel' || !/river|canal/.test(river.properties.class)) continue;
-    path(ctx, river.paths, size, false);
-    ctx.strokeStyle = '#f00';
-    ctx.lineWidth = Math.max(0.75, ((river.properties.class === 'river' ? 8 : 2.5) / space.span) * size);
-    ctx.stroke();
-  }
   for (const road of layers.transportation || []) {
     const glow = GLOW[road.properties.class];
     if (road.type !== 2 || !glow || road.properties.brunnel === 'tunnel' || (lamps && bridged(road))) continue;
@@ -705,7 +673,7 @@ function airside(layers, space) {
   };
 }
 
-function buildDetails(z, x, y, space, height, layers, exclusions, photo, land, plan) {
+function buildDetails(z, x, y, space, height, layers, exclusions, photo, land, plan, solid) {
   if (z < 13) return null;
   const random = seededRandom(x * 24131 + y * 113 + z * 326);
   const blocked = (u, v) => {
@@ -719,7 +687,7 @@ function buildDetails(z, x, y, space, height, layers, exclusions, photo, land, p
     return false;
   };
   const classAt = (u, v) => Math.min(4, land.use(u, v));
-  const b = buildBuildings({ z, space, layers, height, blocked, classAt, airside: airside(layers, space), lidar: lidarHeight, random, extra: plan && ((out) => buildBridges(out, plan, space)) });
+  const b = buildBuildings({ z, space, layers, height, blocked, classAt, airside: airside(layers, space), lidar: lidarHeight, random, extra: plan && ((out) => buildBridges(out, plan, space)), solid });
   const t = plantTrees(z, space, height, layers, land, blocked, random, photo);
   return { ...b, lamps: plan ? lampArray(plan.lamps, space) : new Float32Array(0), route: plan?.route, cars: plan?.cars, buildings: b.count, trees: t.count, place: t.place, look: t.look, leaf: t.leaf };
 }
@@ -741,7 +709,7 @@ const spanDeck = (z) => ({ lat, lon, heading, half, width, mid, end, base }) => 
   };
 };
 
-async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], imagery = 'enhanced' }) {
+async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], imagery = 'enhanced', solid = false }) {
   const dZoom = Math.min(12, z),
     dShift = 2 ** (z - dZoom);
   const dx = Math.floor(x / dShift),
@@ -816,9 +784,11 @@ async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], ima
     graded,
     land,
     plan,
+    solid
   );
   const transfers = [heights.buffer, texture, data];
   if (details) transfers.push(...new Set([details.positions, details.normals, details.tint, details.facade, details.index, details.place, details.look, details.leaf, details.lamps, ...(details.route ? [details.route, details.cars] : [])].map((a) => a.buffer)));
+  if (details?.solids) transfers.push(...solidBuffers(details.solids));
   self.postMessage(
     {
       z,

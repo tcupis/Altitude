@@ -4,6 +4,7 @@
 // coordinate (window bays across, floors up) and a style for the shader.
 import earcut from './earcut.js';
 import { RADIUS, clamp } from './geodesy.js';
+import { SolidList } from './solids.js';
 
 // Facade styles, read by the building shader (streaming.js).
 export const STYLE = { roof: 0, house: 1, office: 2, glass: 3, works: 4, blank: 5, slope: 6, flood: 7, deck: 8 };
@@ -169,6 +170,7 @@ export class Builder {
     this.fine = []; // triangles only drawn close up
     this.groups = [];
     this.detail = false;
+    this.solids = null; // collision shapes, when they are wanted
     this.grow(1 << 14);
   }
   grow(cap) {
@@ -327,8 +329,10 @@ function guessHeight(cls, area, thin, random) {
 // Builds every footprint polygon in the building layer.
 // height(u, v): terrain surface; blocked(u, v): excluded areas;
 // classAt(u, v): CLASS code; lidar(lat, lon): measured height or null.
-export function buildBuildings({ z, space, layers, height, blocked, classAt, airside, lidar, random, extra }) {
+// solid: also return the shapes that aircraft collide with.
+export function buildBuildings({ z, space, layers, height, blocked, classAt, airside, lidar, random, extra, solid }) {
   const out = new Builder();
+  if (solid) out.solids = new SolidList();
   extra?.(out);
   const span = space.span,
     near = z >= 14;
@@ -434,6 +438,17 @@ export function buildBuildings({ z, space, layers, height, blocked, classAt, air
       let bay = Math.floor(random() * 997);
       const dirs = rings.map((ring) => ring.map((p) => dirOf(p[0], p[1]))),
         [u0, v0] = shell[0];
+      if (solid) {
+        // The earth falls away towards the tile's edge.
+        const low = at(dirOf(u, v), 0)[1];
+        let roof = null;
+        if (pitched && !boxed) {
+          const ridge = at(dirOf(box.cx / span, box.cy / span), 0);
+          roof = { x: ridge[0], z: ridge[2], ax: -box.ay, az: box.ax, half: box.w + 0.3, rise };
+        }
+        const plan = dirs.map((ring) => ring.map((d) => [d[0] * (RADIUS + eave), d[2] * (RADIUS + eave)]));
+        out.solids.prism(plan, floorBase + low, eave + low, { roof, standing: base === 0 });
+      }
       for (let r = 0; r < rings.length; r++) {
         const ring = rings[r],
           dir = dirs[r];
@@ -550,7 +565,7 @@ export function buildBuildings({ z, space, layers, height, blocked, classAt, air
     }
     if (count >= limit || out.n > vertexLimit) break;
   }
-  return { ...out.arrays(), count };
+  return { ...out.arrays(), count, solids: out.solids?.pack() };
 }
 
 // Gabled or hipped roof over the oriented box of a near-rectangular house.

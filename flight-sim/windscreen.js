@@ -79,13 +79,14 @@ vec3 runners(vec2 p,float width,float amount,float seed,float since){
  float way=uRun>=0.?1.:-1.;
  float y=(fract(along/tall)-.5)*tall*way; // forwards is positive
  float x=p.x-(lane+.5+(b.y-.5)*.5)*width;
- float r=width*(.075+.14*b.z*b.z+.03*b.y);
+ // The slipstream tears drops into fine ones that run as hair-thin rivulets.
+ float r=width*(.075+.14*b.z*b.z+.03*b.y)*mix(1.,.36,uFall.z);
  float front=.35*tall;
  float nose=y-front;
- float head=length(vec2(x,nose*mix(nose>0.?.95:.55,.28,uFall.z)))/r;
+ float head=length(vec2(x,nose*mix(nose>0.?.95:.55,.42,uFall.z)))/r;
  float behind=step(nose,0.)*smoothstep(-.5*tall,front,y);
- float tail=abs(x)/(r*mix(.35,.75,behind));
- float broken=smoothstep(.34,.66,vn(vec2(lane*7.+p.x*40.,p.y*170.))+uFall.z*.45);
+ float tail=abs(x)/(r*mix(.35,.75,behind)*mix(1.,1.35,uFall.z));
+ float broken=smoothstep(.34,.66,vn(vec2(lane*7.+p.x*40.,p.y*170.))+uFall.z*.22);
  float m1=ebb(1.,.7,head),m2=ebb(1.,.45,tail)*behind*broken*.75;
  float keep=smoothstep(.15,.9,since);
  swept=max(swept,ebb(1.5,.9,abs(x)/r)*step(nose,0.)*step(-.5*tall,y)*keep);
@@ -102,7 +103,7 @@ float hits(vec2 p,float amount){
   float age=fract(beat);
   vec2 at=p-(cell-float(k)*.5+.5+(b.xy-.5)*.7)*.085;
   float d=length(at),ray=.6+.4*sin(atan(at.y,at.x)*(5.+floor(b.x*5.))+b.y*9.);
-  all=max(all,max(ebb(.0075,.004,d)*step(age,.25),ebb(.019*ray*(.4+age*2.),.0,d)*ebb(.5,.1,age)*.6));
+  all=max(all,max(ebb(.0036,.0012,d)*step(age,.16)*.5,ebb(.011*ray*(.4+age*2.),.0,d)*ebb(.4,.1,age)*.35));
  }
  return all;
 }
@@ -182,12 +183,13 @@ void main(){
  if(rain>.003){
   float refill=clamp(since*(.35+rain*1.5),0.,1.);
   // The Cessna's smaller pane is nearer, so it carries fewer, larger drops.
-  float few=uCurved?.50:1.,scale=uCurved?1.25:1.;
-  vec3 c=runners(p,.038*scale,rain*.85*refill,5.,since);
-  vec3 d=runners(p+.011,.023*scale,(rain-.25)*.8*refill,31.,since);
+  float few=uCurved?.50:1.,scale=(uCurved?1.25:1.)*mix(1.,.5,ahead);
+  float lanes=uCurved?1.25:1.;
+  vec3 c=runners(p,.038*lanes,rain*.85*refill,5.,since);
+  vec3 d=runners(p+.011,.023*lanes,(rain-.25)*.8*refill,31.,since);
   vec3 a=beads(p,.0085*scale,(.16+rain*.5)*few,1.,since,ahead)*(1.-.45*ahead);
   vec3 b=beads(p+.31,.019*scale,(rain*.8-.02)*few,17.,since,ahead);
-  vec3 e=beads(p+.77,.036*scale,(rain-.15)*.5*few,23.,since,ahead);
+  vec3 e=beads(p+.77,.036*scale,(rain-.15)*.5*few*(1.-.75*ahead),23.,since,ahead);
   w=a;
   if(b.z>w.z){w=b;body=.75;}
   if(e.z>w.z){w=e;body=1.;}
@@ -213,7 +215,7 @@ void main(){
  seen=mix(seen,max(seen,past*1.04),uHeat.z);
  vec3 drop=seen*(1.-.34*rim*(1.-.85*uHeat.z))+uAmbient*(.01+glint*.55)+uSpark*w.z*(.012+.05*glint);
  // Clear in the middle, with the bending strongest at the edge. Specks hardly show.
- float cover=max(w.z*mix(.40,.50+.45*rim+glint,body)*(1.-.4*uHeat.z),sheet*.55);
+ float cover=max(w.z*mix(.40,.50+.45*rim+glint,body)*(1.-.4*uHeat.z)*(1.-.35*ahead),sheet*.55);
  vec3 colour=drop;
  // Streaks behind the wiper, and a greasy smear when there is little to wipe.
  float fresh=ebb(1.7,.0,since)*step(since,60.);

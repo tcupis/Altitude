@@ -57,4 +57,14 @@ for(const type of ['a380','c172']) {
 }
 const rain=new Weather().update({...cfg,weather:'rain',...presets.rain},point,25,1);
 assert.ok(rain.backgroundRain>0 && rain.precip>rain.backgroundRain);
+// A ridge upwind makes the air behind it rough and sinking, but not well above it,
+// nor on its windward side.
+{
+  const metre=111195, ridge={ground:(lat)=>300*Math.exp(-((lat*metre/350)**2))},
+    bg={wind:0,windSpeed:30,surfaceWind:0,surfaceSpeed:30,cover:0,thickness:500,base:2000,midCover:0,midBase:4000,midDepth:500,precip:0,storm:0,turbulence:0,temp:10,actualTemp:10,visibility:30},
+    at=(y,alt)=>new RegionalWeather().sample({...bg},{weather:'clear',hour:0,precip:0,storm:0},{lat:y/metre,lon:0,alt,heading:0},ridge.ground(y/metre),0,ridge,null);
+  const behind=at(-800,150), above=at(-800,1500), front=at(800,150);
+  assert.ok(behind.turbulence>.12 && behind.updraft<-1,JSON.stringify([behind.turbulence,behind.updraft]));
+  assert.ok(above.turbulence<.05 && front.turbulence<behind.turbulence/2);
+}
 console.log('Regional drift, dateline, storm cores, shear, vertical air and radar geometry passed.');

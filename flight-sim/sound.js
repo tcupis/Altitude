@@ -305,10 +305,28 @@ export class Sound {
     this.set(motor, moving ? (inside ? 0.11 : 0.02) : 0, 720, jet ? 0.42 : 0.6, 0.05);
     this.set(hydraulic, transit ? (inside ? 0.16 : 0.07) : 0, 380, 0.24, 0.1);
     this.warnings(s, jet, height, dt, spec);
-    this.last = { grounded: s.grounded, flaps: s.flaps || 0, gear: s.gear ?? 1, gearTarget: s.gearTarget, height, ap: s.ap, crashed: s.crashed, seatBelts: s.seatBelts };
+    this.last = { grounded: s.grounded, flaps: s.flaps || 0, gear: s.gear ?? 1, gearTarget: s.gearTarget, height, ap: s.ap, crashed: s.crashed, wreck: s.wreck, shed: s.shed?.at(-1)?.id ?? 0, flight: s, seatBelts: s.seatBelts };
   }
   events(s, before, jet, height, inside) {
-    if (s.grounded && !before.grounded) {
+    if (s.wreck && !before.wreck) {
+      // Metal and a deep thud, then debris.
+      const hard = clamp((s.impact?.speed || 5) / 30, 0.35, 1);
+      this.tone(0.8 * hard, jet ? 46 : 70, 22, 0.9, 'sine');
+      this.burst(0.7 * hard, 2400, 180, jet ? 1.3 : 0.8, 'lowpass', 0.7);
+      for (const [delay, pitch] of [[0.05, 2100], [0.22, 1400], [0.43, 2600], [0.8, 1700]]) this.burst(0.22 * hard, pitch, pitch * 0.5, 0.25, 'bandpass', 2.6, delay);
+    }
+    // Each part that tears off goes with a crack, a groan of metal and a rattle.
+    const torn = s.shed?.at(-1);
+    if (torn && before.flight === s && torn.id > before.shed) {
+      const heavy = /^(wing|engine|tail|fin|aft|nose)/.test(torn.name) ? 1 : 0.45,
+        level = heavy * (inside ? 0.8 : 1);
+      this.burst(0.75 * level, 3200, 420, 0.16, 'highpass', 0.8);
+      this.tone(0.7 * level, jet ? 52 : 84, 24, 0.8, 'sine', 0.02);
+      this.tone(0.12 * level, 310, 140, 0.55, 'sawtooth', 0.05);
+      this.burst(0.5 * level, 900, 160, 0.9, 'lowpass', 0.8, 0.04);
+      for (const [delay, pitch] of [[0.18, 1900], [0.31, 2500], [0.55, 1500]]) this.burst(0.18 * level, pitch, pitch * 0.5, 0.2, 'bandpass', 3, delay);
+    }
+    if (s.grounded && !before.grounded && !s.wreck) {
       const hard = clamp((s.lastLandingVs || 1) / (jet ? 3.2 : 2.2), 0.25, 1.2);
       // Tyres spin up with a chirp, then the weight arrives.
       for (const delay of jet ? [0, 0.07, 0.16] : [0, 0.06])

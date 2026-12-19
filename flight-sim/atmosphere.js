@@ -1,4 +1,6 @@
+import { cloudForm } from './sky-map.js';
 import * as T from 'three';
+import { Precipitation } from './precipitation.js';
 import { surfaceFx } from './surface-fx.js';
 import { meterShader, lensShader } from './exposure.js';
 import { Temporal } from './temporal.js';
@@ -376,12 +378,50 @@ void main(){
 }`;
 // Shared by volumetric rendering, surface shadows and the reflection probe.
 const morphology = `
+const float NOISE_MEAN=.5;
 uniform vec4 cloudForm; // horizontal cell size, vertical scale, sheet bias, anvil
+uniform vec4 cloudFormNext; // the form that is taking over while formBlend is above zero
+uniform float formBlend;
+uniform vec4 profile,profileNext;
 uniform float highCover;
 uniform int cellCount;
 uniform vec4 cellFoot[12]; // centre in advected texture coordinates, radius, base
 uniform vec4 cellWeather[12]; // top, rain mm/h, storm strength, seed
 float rainWeight(vec2 q){float k=max(0.,1.-dot(q,q));return k*k;}
+// The weather map: cover, base and depth in km and the share of the next cloud
+// form, then middle and high cover. Positions carry the wind offset, as the
+// clouds do. With skyMix at zero the sky is uniform and neither map is read.
+uniform sampler2D skyDeck,skyMore;
+uniform vec2 skyOrigin,deckReach; // map centre; lowest base and highest top in view
+uniform float skyMix,skySpan,deckMost,midMost,highMost,fogLevel,coverVar,sigma;
+vec2 skyUv(vec2 q){return (q-skyOrigin)/skySpan+.5;}
+vec4 skyAt(vec2 q){
+ vec4 here=vec4(cover,base,thickness,formBlend);
+ if(skyMix<=0.)return here;
+ return mix(here,textureLod(skyDeck,skyUv(q),0.)*vec4(1.,1000.,1000.,1.),skyMix);
+}
+vec2 skyMoreAt(vec2 q){
+ vec2 here=vec2(midCover,highCover);
+ return skyMix<=0.?here:mix(here,textureLod(skyMore,skyUv(q),0.).rg,skyMix);
+}
+// These follow continuousClouds(), which supplies the uniform sky.
+float overcastAt(vec4 m){return smoothstep(.4,.9,m.x);}
+float fogAt(vec4 m){return (1.-smoothstep(100.,550.,m.y))*fogLevel;}
+float spreadAt(vec4 m){return skyMix<=0.?coverVar:mix(mix(.55,.35,overcastAt(m)),.3,fogAt(m))*smoothstep(0.,.3,m.x);}
+float sigmaAt(vec4 m){return skyMix<=0.?sigma:mix(mix(.05,.04,overcastAt(m)),.0025,fogAt(m));}
+float shadeAt(vec4 m){return skyMix<=0.?shade:1.-m.x*mix(mix(.24,.86,overcastAt(m)),.74,fogAt(m));}
+// Distance along a ray to a deck, zero inside it.
+float deckGap(float y,float dy,float low,float high){
+ if(y<low)return dy>.00001?(low-y)/dy:1e6;
+ if(y>high)return dy<-.00001?(high-y)/dy:1e6;
+ return 0.;
+}
+// How far a ray can go before either deck can hold cloud, as judged from here.
+float clearAhead(vec3 p,vec3 d,vec4 m){
+ float gap=m.x>.002?deckGap(p.y,d.y,m.y,m.y+m.z):1e6;
+ if(midMost>.001)gap=min(gap,deckGap(p.y,d.y,midBase,midBase+midDepth));
+ return gap;
+}
 // Bounds for each independent deck and the finite storm volumes. This also
 // supplies the full-resolution compositor with the nearest possible cloud.
 vec2 slabInterval(float low,float high,vec3 o,vec3 d){
@@ -392,10 +432,10 @@ vec2 slabInterval(float low,float high,vec3 o,vec3 d){
 void includeInterval(inout vec2 bounds,vec2 span){
  if(span.y>span.x)bounds=vec2(min(bounds.x,span.x),max(bounds.y,span.y));
 }
-vec2 weatherInterval(vec3 o,vec3 d){
+// Marches that know where their ray crosses the storm cells clear this elsewhere.
+bool towersHere=true;
+vec2 towerInterval(vec3 o,vec3 d){
  vec2 bounds=vec2(1e6,-1.);
- if(cover>.001)includeInterval(bounds,slabInterval(base,base+thickness,o,d));
- if(midCover>.001)includeInterval(bounds,slabInterval(midBase,midBase+midDepth,o,d));
  for(int i=0;i<12;i++){
   if(i>=cellCount)break;
   vec4 foot=cellFoot[i],wx=cellWeather[i];
@@ -412,14 +452,38 @@ vec2 weatherInterval(vec3 o,vec3 d){
  }
  return bounds;
 }
+vec2 weatherInterval(vec3 o,vec3 d,vec2 towers){
+ vec2 bounds=towers;
+ if(deckMost>.001)includeInterval(bounds,slabInterval(deckReach.x,deckReach.y,o,d));
+ if(midMost>.001)includeInterval(bounds,slabInterval(midBase,midBase+midDepth,o,d));
+ return bounds;
+}
+vec2 weatherInterval(vec3 o,vec3 d){return weatherInterval(o,d,towerInterval(o,d));}
+// The map's bounds are loose: follow the ray to the cloud that is really there.
+// What lies beyond the limit does not matter, so a ray to the ground ends early.
+float firstCloud(vec3 o,vec3 d,float limit){
+ vec2 towers=towerInterval(o,d);
+ float t=weatherInterval(o,d,towers).x;
+ if(skyMix<=0.)return t;
+ for(int i=0;i<6&&t<limit;i++){
+  vec3 p=o+d*t;
+  float gap=clearAhead(p,d,skyAt(p.xz));
+  if(gap<=0.)break;
+  t+=clamp(gap,200.,9000.);
+  if(towers.y>towers.x&&t>=towers.x)return towers.x;
+ }
+ return t;
+}
 // The low deck retains its existing morphology. The middle deck has its own
 // noise coordinates and rounded sheet-like vertical profile.
 float middleShape(vec3 p,float lod){
  float h=(p.y-midBase)/max(midDepth,1.);
- if(midCover<.001||h<0.||h>1.)return 0.;
+ if(midMost<.001||h<0.||h>1.)return 0.;
+ float amount=skyMoreAt(p.xz).x;
+ if(amount<.001)return 0.;
  vec4 n=textureLod(field,p/vec3(19500.,6500.,19500.)+vec3(.47,.78,.21),lod);
  float s=(.44+.56*n.r)*smoothstep(0.,.12,h)*(1.-smoothstep(.65,.98,h));
- return clamp((s-1.+midCover)/max(midCover,.001)*2.4,0.,.8);
+ return clamp((s-1.+amount)/max(amount,.001)*2.4,0.,.8);
 }
 // Relative to the geographic cell centre so wind texture advection cannot
 // move the cloud or rain footprint away from its weather-system anchor.
@@ -458,33 +522,54 @@ vec3 regionalShape(vec3 p,float lod,bool includeRain){
  }
  return result;
 }
-vec3 cloudCoord(vec3 p,float h){
- float cap=cloudForm.w*smoothstep(.63,.9,h);
+// The last term moves each form to its own part of the noise, so that two forms
+// never share a pattern near the origin, where their coordinates would agree.
+vec3 cloudCoord(vec3 p,float h,vec4 form){
+ float cap=form.w*smoothstep(.63,.9,h);
  p.xz+=vec2(2600.,-900.)*cap;
- return p/vec3(cloudForm.x,cloudForm.y,cloudForm.x);
+ return p/vec3(form.x,form.y,form.x)+fract(form.x*vec3(.000731,0.,.000417));
 }
-float structure(vec4 n,float h){
+float structure(vec4 n,float h,vec4 form){
  float core=n.r*.72+dot(n.gba,vec3(.175,.07,.035));
- float cap=cloudForm.w*smoothstep(.63,.91,h);
- return mix(core,.66+.24*core,cloudForm.z)+cap*.18;
+ float cap=form.w*smoothstep(.63,.91,h);
+ return mix(core,.66+.24*core,form.z)+cap*.18;
+}
+// Clouds change form in place. Changing the noise scale itself would sweep the
+// whole sky sideways, faster the further it is from the origin. Averaging two
+// unrelated patterns flattens both, so restore the contrast about the mean:
+// the same share of the sky stays covered all the way through.
+float cloudStructure(vec3 p,float h,float lod,float k){
+ float a=structure(textureLod(field,cloudCoord(p,h,cloudForm),lod),h,cloudForm);
+ if(k<=.002)return a;
+ float b=structure(textureLod(field,cloudCoord(p,h,cloudFormNext),lod),h,cloudFormNext);
+ float ma=structure(vec4(NOISE_MEAN),h,cloudForm),mb=structure(vec4(NOISE_MEAN),h,cloudFormNext);
+ return mix(ma,mb,k)+((a-ma)*(1.-k)+(b-mb)*k)/sqrt(k*k+(1.-k)*(1.-k));
 }
 // A second, optically thin ice layer. Sample three heights through sheared
 // filaments rather than moving a cloud texture with the camera.
 vec4 cirrus(vec3 d,float limit){
- if(highCover<.005 || abs(d.y)<.012)return vec4(0.);
+ if(highMost<.005 || abs(d.y)<.012)return vec4(0.);
  float sum=0.;
  for(int i=0;i<3;i++){
    float t=(9100.+float(i)*310.-eye.y)/d.y;
    if(t<=0.||t>min(limit,140000.))continue;
    vec2 p=(eye+d*t+windOffset*1.7).xz;
+   float high=skyMoreAt(p-windOffset.xz*.7).y;
    vec2 q=mat2(.8,-.6,.6,.8)*p;
    vec4 ribbon=textureLod(field,vec3(p/63000.,.41),1.);
    float warp=ribbon.r;
    q.y+=warp*2300.+float(i)*90.+ribbon.g*450.;
-   vec4 n=textureLod(field,vec3(q/vec2(58000.,6900.),.32+float(i)*.016),.7);
-   sum+=smoothstep(.77-.53*highCover,1.,n.r*.68+n.g*.32)*(.18+.82*warp)*(1.-smoothstep(60000.,140000.,t));
+   // Two bands whose sizes and directions never line up, gathered in broad patches.
+   // One band alone repeats every few kilometres and fans out like a starburst.
+   float lod=.7+max(0.,log2(t/26000.));
+   vec4 n=textureLod(field,vec3(q/vec2(58000.,11900.),.32+float(i)*.016),lod);
+   vec2 q2=mat2(.944,-.330,.330,.944)*q;
+   vec4 m=textureLod(field,vec3(q2/vec2(91000.,29300.)+.37,.67),lod);
+   float patches=smoothstep(.30,.62,textureLod(field,vec3(p.yx/187000.+.13,.83),0.).r);
+   float body=(n.r*.68+n.g*.32)*.52+(m.r*.7+m.b*.3)*.48;
+   sum+=high*smoothstep(.70-.48*high,.92,body)*(.18+.82*warp)*mix(.25,1.25,patches)*(1.-smoothstep(45000.,110000.,t));
  }
- float opacity=1.-exp(-sum*highCover*.57/max(.38,abs(d.y)));
+ float opacity=1.-exp(-sum*.57/max(.38,abs(d.y)));
  vec3 light=vec3(.86,.91,1.)*(.025+lightLevel*(.85+pow(max(dot(d,sun),0.),6.)));
  return vec4(light*opacity,opacity);
 }
@@ -495,9 +580,8 @@ const cloudField =
 uniform highp sampler3D field;
 uniform sampler2D weatherMap,lut;
 uniform int steps;
-uniform vec4 profile;
 uniform vec2 texel;
-uniform float sigma,coverVar,flash,frameIndex,clearing;
+uniform float flash,frameIndex,clearing;
 uniform vec3 flashPos;
 ${morphology}
 const float BASE_TILE=15000.,DETAIL_TILE=1400.,WEATHER_TILE=72000.;
@@ -505,28 +589,28 @@ float cRemap(float v,float a,float b,float c,float d){return c+(v-a)*(d-c)/(b-a)
 float hg(float c,float g){float k=1.+g*g-2.*g*c;return .0795775*(1.-g*g)/(k*sqrt(k));}
 // Height gradient: a ramp at the base and a rounded top whose height varies
 // from cloud to cloud with the weather map.
-float heightShape(float h,float tall){
+float heightShape(float h,float tall,vec4 profile){
  float top=mix(profile.y,1.,tall);
  return smoothstep(0.,profile.x,h)*(1.-smoothstep(top*profile.z,top,h));
 }
 // Coverage-remapped Perlin-Worley shape (Schneider 2015), no detail.
-float cloudShape(vec3 p,float h,vec2 w,float lod){
- if(cover<.001||h<0.||h>1.)return 0.;
- vec4 n=textureLod(field,cloudCoord(p,h),lod);
- float s=structure(n,h)*heightShape(h,w.y);
- float c=clamp(cover+(w.x-.5)*coverVar+profile.w*smoothstep(.72,.95,h),0.,1.);
+float cloudShape(vec3 p,float h,vec2 w,float lod,vec4 m){
+ if(m.x<.001||h<0.||h>1.)return 0.;
+ vec4 form=mix(profile,profileNext,m.w);
+ float s=cloudStructure(p,h,lod,m.w)*heightShape(h,w.y,form);
+ float c=clamp(m.x+(w.x-.5)*spreadAt(m)+form.w*smoothstep(.72,.95,h),0.,1.);
  return clamp((s-1.+c)/max(c,.0001)*3.,0.,1.);
 }
-vec4 volumeShape(vec3 p,float lod,bool rainField){
- float h=(p.y-base)/thickness;
- vec4 density=vec4(0.,h,0.,sigma);
- if(cover>.001&&h>=0.&&h<=1.){
+vec4 volumeShape(vec3 p,float lod,bool rainField,vec4 m){
+ float h=(p.y-m.y)/m.z;
+ vec4 density=vec4(0.,h,0.,sigmaAt(m));
+ if(m.x>.001&&h>=0.&&h<=1.){
   vec2 w=textureLod(weatherMap,p.xz/WEATHER_TILE+.37,0.).rg;
-  density.x=cloudShape(p,h,w,lod);
+  density.x=cloudShape(p,h,w,lod,m);
  }
  float mid=middleShape(p,lod);
  if(mid*.024>density.x*density.w)density=vec4(mid,(p.y-midBase)/max(midDepth,1.),0.,.024);
- if(cellCount>0){
+ if(cellCount>0&&towersHere){
   vec3 local=regionalShape(p,lod,rainField);
   if(local.x*.056>density.x*density.w){density.xy=local.xy;density.w=.056;}
   density.z=local.z;
@@ -544,15 +628,21 @@ float cloudDetail(vec3 p,float h,float b,float lod){
 const clouds = cloudField + `
 void main(){
  vec3 dir=direction();
- vec2 bounds=weatherInterval(eye+windOffset,dir);
- float maxD=mix(cellCount>0?100000.:60000.,120000.,smoothstep(3000.,9000.,eye.y));
+ vec2 towers=towerInterval(eye+windOffset,dir);
+ vec2 bounds=weatherInterval(eye+windOffset,dir,towers);
+ // Room for the taps towards the sun, which leave the ray.
+ if(towers.y>towers.x)towers+=vec2(-1500.,1500.);
+ float maxD=mix(cellCount>0||skyMix>0.?100000.:60000.,120000.,smoothstep(3000.,9000.,eye.y));
  float r=rangeToLand();
  float start=bounds.x,finish=min(preview&&r<SHOWCASE_RANGE?maxD:min(maxD,r),bounds.y);
  // The aircraft is cut out at full resolution later; marching behind it keeps
  // low-resolution cloud samples from leaving a halo along its edges.
  if(finish<=start&&r<400.)finish=min(maxD,bounds.y);
  if(start>=finish){gl_FragColor=vec4(0.);return;}
- float stride=clamp((finish-start)/float(steps),20.,360.);
+ // The map spans many bases and depths. Size the steps for the cloud at hand.
+ float span=finish-start;
+ if(skyMix>0.&&abs(dir.y)>.001)span=min(span,2.*skyAt((eye+dir*start+windOffset).xz).z/abs(dir.y));
+ float stride=clamp(span/float(steps),20.,360.);
  // Low-discrepancy jitter, rotated every frame for the temporal filter.
  float jitter=fract(dot(gl_FragCoord.xy,vec2(.7548777,.5698403))+frameIndex*.618034);
  // Jitter over a whole empty-space step so thin clouds are found over time.
@@ -575,12 +665,20 @@ void main(){
   float st=max(stride,t*.012);
   vec3 pw=eye+t*dir,p=pw+windOffset;
   float lod=max(0.,log2(t*px/(BASE_TILE/128.)));
-  vec4 v=volumeShape(p,lod,true);
+  vec4 m=skyAt(p.xz);
+  towersHere=t>=towers.x&&t<=towers.y;
+  vec4 v=volumeShape(p,lod,true,m);
   float b=v.x,h=v.y;
   if(coarse){
    // Empty space: big steps until the shape is hit, then step back.
    if(b>0.||v.z>.002){coarse=false;t=max(start,t-st*2.);continue;}
-   t+=st*3.;
+   st*=3.;
+   if(skyMix>0.&&!towersHere){
+    float ahead=min(clearAhead(p,dir,m)*.9,2500.);
+    if(t<towers.x)ahead=min(ahead,towers.x-t+1.);
+    st=max(st,ahead);
+   }
+   t+=st;
    continue;
   }
   if(b>0.||v.z>.002){
@@ -599,7 +697,7 @@ void main(){
     if(dd>.001)for(int k=0;k<5;k++){
      float l=35.*exp2(float(k)*1.25);
      vec3 q=p+sun*l;
-     vec4 shadow=volumeShape(q,lod+float(k)*.5,false);
+     vec4 shadow=volumeShape(q,lod+float(k)*.5,false,m);
      od+=shadow.x*shadow.w*(l-prev);
      prev=l;
     }
@@ -610,7 +708,7 @@ void main(){
     vec3 S=sunC*(ph0*exp(-od)+ph1*.55*exp(-od*.3)+ph2*.3*exp(-od*.1))*powder*3.2;
     S+=mix(ambB,ambT,sqrt(clamp(h,0.,1.)))*(.55+.45*exp(-ext*60.));
     // Thick cover evens the light out to grey, brighter towards the top.
-    float murk=smoothstep(.55,.1,shade);
+    float murk=smoothstep(.55,.1,shadeAt(m));
     S=mix(S,dot(S,vec3(.3,.55,.15))*vec3(.95,.99,1.06)*(1.25+.75*dir.y),murk*.85);
     // Rain below a storm base is dim and semi-transparent, unlike the dense
     // cloud itself. Airlight in apLookup supplies the distant grey veil.
@@ -644,16 +742,18 @@ const opticsPass = cloudField + `
 uniform float optics,backgroundRain,liquidTop;
 float sunVisibility(vec3 p){
  float od=0.;
- if(cover>.001)for(int k=0;k<3;k++){
-  float h=.16+.26*float(k),y=base+thickness*h;
+ vec4 m=skyAt(p.xz);
+ if(skyMix>0.)m=skyAt(p.xz+sun.xz*max(0.,m.y+m.z*.4-p.y)/max(sun.y,.035));
+ if(m.x>.001)for(int k=0;k<3;k++){
+  float h=.16+.26*float(k),y=m.y+m.z*h;
   float distance=(y-p.y)/max(sun.y,.035);
   if(distance>0.){
    vec3 q=p+sun*distance;
    vec2 w=textureLod(weatherMap,q.xz/WEATHER_TILE+.37,0.).rg;
-   od+=cloudShape(q,h,w,1.5)*min(6.,sigma*thickness*.10);
+   od+=cloudShape(q,h,w,1.5,m)*min(6.,sigmaAt(m)*m.z*.10);
   }
  }
- if(midCover>.001)for(int k=0;k<2;k++){
+ if(midMost>.001)for(int k=0;k<2;k++){
   float y=midBase+midDepth*(.26+.32*float(k));
   float distance=(y-p.y)/max(sun.y,.035);
   if(distance>0.)od+=middleShape(p+sun*distance,1.5)*4.;
@@ -678,6 +778,11 @@ void main(){
  bool bow=(angle>37.&&angle<56.)&&(backgroundRain>.01||cellCount>0);
  bool glory=angle<8.&&d.y<-.02;
  float broken=max(sin(3.14159*cover),sin(3.14159*midCover));
+ if(skyMix>0.){
+  // Look where the light shafts would be, some way along the ray.
+  vec2 ahead=(eye+windOffset+d*min(r,9000.)).xz;
+  broken=max(broken,skyMix*max(sin(3.14159*skyAt(ahead).x),sin(3.14159*skyMoreAt(ahead).x)));
+ }
  if(cellCount>0)broken=max(broken,.65);
  bool shafts=broken>.015;
  if(!shafts&&!bow&&!glory){gl_FragColor=vec4(0.);return;}
@@ -691,9 +796,9 @@ void main(){
   last=end;
   vec3 p=eye+windOffset+d*t;
   float h=max(p.y*.001,0.);
-  vec4 cloud=volumeShape(p,1.6,bow);
+  vec4 m=skyAt(p.xz),cloud=volumeShape(p,1.6,bow,m);
   float cloudExt=cloud.x*cloud.w*1000.;
-  float wet=bow?(cloud.z+(p.y<base?backgroundRain:0.))*(1.-smoothstep(liquidTop-150.,liquidTop+150.,p.y)):0.;
+  float wet=bow?(cloud.z+(p.y<m.y?backgroundRain:0.))*(1.-smoothstep(liquidTop-150.,liquidTop+150.,p.y)):0.;
   float wetExt=wet*.42;
   vec3 ray=ATM_RAY*exp(-h*.125);
   float mie=aer*exp(-h/ha);
@@ -717,7 +822,7 @@ void main(){
   if(distance>0.)for(int k=0;k<8;k++){
    float f=(float(k)+.5)/8.;
    vec3 p=eye+windOffset+d*(span.x+distance*f*f);
-   vec4 cloud=volumeShape(p,1.2,false);
+   vec4 cloud=volumeShape(p,1.2,false,skyAt(p.xz));
    if(cloud.x>.025){
     // Small liquid droplets may remain supercooled well below freezing.
     rainLight=sunVisibility(p+sun*120.)*(1.-smoothstep(liquidTop+1000.,liquidTop+2200.,p.y))*smoothstep(.025,.15,cloud.x);
@@ -732,11 +837,9 @@ const compose =
   `
 uniform sampler2D terrain,cloudTex,weatherMap,lut,opticsTex;
 uniform highp sampler3D field;
-uniform float rain,snow,precipFade;
-uniform vec3 flow;uniform float flowRun,beam,hail;uniform vec4 scatter;
+uniform vec4 scatter;
 uniform vec2 texel;
-uniform vec4 profile;
-uniform float coverVar,flash;
+uniform float flash,clearing;
 uniform float optics,liquidTop;
 uniform vec3 moon,flashPos;
 ${morphology}
@@ -747,12 +850,12 @@ ${surfaceFx}
 float hash(vec2 a){return fract(sin(dot(a,vec2(12.9898,78.233)))*43758.5453);}
 float cRemap(float v,float a,float b,float c,float d){return c+(v-a)*(d-c)/(b-a);}
 // The cloud shape without detail, for shadows on the ground.
-float shadowShape(vec3 p,float h){
+float shadowShape(vec3 p,float h,vec4 m){
+ vec4 profile=mix(profile,profileNext,m.w);
  vec2 w=textureLod(weatherMap,p.xz/72000.+.37,0.).rg;
- vec4 n=textureLod(field,cloudCoord(p,h),1.5);
  float top=mix(profile.y,1.,w.y);
- float s=structure(n,h)*smoothstep(0.,profile.x,h)*(1.-smoothstep(top*profile.z,top,h));
- float c=clamp(cover+(w.x-.5)*coverVar+profile.w*smoothstep(.72,.95,h),0.,1.);
+ float s=cloudStructure(p,h,1.5,m.w)*smoothstep(0.,profile.x,h)*(1.-smoothstep(top*profile.z,top,h));
+ float c=clamp(m.x+(w.x-.5)*spreadAt(m)+profile.w*smoothstep(.72,.95,h),0.,1.);
  return clamp((s-1.+c)/max(c,.0001)*3.,0.,1.);
 }
 // Stars fixed on the celestial sphere: one candidate per cell of a cube map.
@@ -824,7 +927,7 @@ vec3 opticalColour(vec3 d,float r,float layer,vec4 ice,vec4 clouds,vec4 surface)
  // a washed-out blue outer edge. Horizontally aligned plates concentrate
  // refraction into the two sundogs at approximately the solar elevation.
  float cloudOpen=(1.-clouds.a)*(1.-clouds.a)*(1.-surface.a);
- if(highCover>.005&&ice.a>.0001){
+ if(highMost>.005&&ice.a>.0001){
   vec3 halo=spectralBand(angle,vec3(21.9,22.5,23.1),.74);
   float elevation=asin(clamp(sun.y,-1.,1.)),horizontal=length(sun.xz);
   float az=acos(clamp(dot(d.xz,sun.xz)/max(.00001,length(d.xz)*horizontal),-1.,1.))*57.29578;
@@ -847,6 +950,10 @@ vec3 opticalColour(vec3 d,float r,float layer,vec4 ice,vec4 clouds,vec4 surface)
 void main(){
  vec3 d=direction();
  vec4 ground=texture2D(terrain,uv0);
+ // Terrain marks nearby water in the floating-point target above alpha 1.
+ // Restore coverage before resolving MSAA edges, haze and cloud occlusion.
+ float waterTrace=clamp((ground.a-1.)*8.,0.,1.);
+ ground.a=min(ground.a,1.);
  float r=rangeToLand();
  // Multisampled edges resolve to one depth sample: use the nearest neighbour so
  // aircraft silhouettes against the sky are not fogged to the horizon colour.
@@ -868,16 +975,27 @@ void main(){
  col=sky;
  float shadeK=1.;
  if(ground.a>.001){
-   if(!preview&&surfaceQuality>0&&ground.a>.995&&r<420.)ground.rgb=shadeSurface(ground.rgb,d,r);
-   if(!preview&&(cover>0.||midCover>0.||cellCount>0)&&sun.y>.02&&r<60000.){
+   if(!preview&&surfaceQuality>0&&ground.a>.995){
+    if(waterTrace>.02&&surfaceQuality==2&&d.y<-.025){
+     vec3 p=d*r;
+     vec2 q=(p+eye).xz;
+     vec2 ripple=vec2(sin(q.x*2.3+q.y+clock),sin(q.y*3.1-q.x*.8+clock*1.4));
+     vec3 n=normalize(vec3(ripple.x*.009,1.,ripple.y*.009));
+     ground.rgb=surfaceReflection(ground.rgb,p,d,n,r,waterTrace,true);
+    }else if(r<420.)ground.rgb=shadeSurface(ground.rgb,d,r);
+   }
+   if(!preview&&(deckMost>0.||midMost>0.||cellCount>0)&&sun.y>.02&&r<60000.){
     vec3 hit=eye+d*r+windOffset;
     float od=0.;
-    if(cover>.001)for(int k=0;k<3;k++){
-     float y=base+thickness*(.15+.25*float(k));
+    // Read the map where the sunlight comes through the deck, not at the ground.
+    vec4 m=skyAt(hit.xz);
+    if(skyMix>0.)m=skyAt(hit.xz+sun.xz*max(0.,m.y+m.z*.4-hit.y)/sun.y);
+    if(m.x>.001)for(int k=0;k<3;k++){
+     float y=m.y+m.z*(.15+.25*float(k));
      float ray=(y-hit.y)/sun.y;
-     if(ray>0.)od+=shadowShape(hit+sun*ray,(y-base)/thickness);
+     if(ray>0.)od+=shadowShape(hit+sun*ray,(y-m.y)/m.z,m);
     }
-    if(midCover>.001)for(int k=0;k<2;k++){
+    if(midMost>.001)for(int k=0;k<2;k++){
      float y=midBase+midDepth*(.26+.32*float(k));
      float ray=(y-hit.y)/sun.y;
      if(ray>0.)od+=middleShape(hit+sun*ray,1.5);
@@ -915,9 +1033,24 @@ void main(){
  if(showcase)col+=(ice.rgb-sky*ice.a)*(1.-ground.a);
  else col=col*(1.-ice.a)+ice.rgb;
  vec4 v=texture2D(cloudTex,uv0);
+ // The coarse cloud image has none in front of the aircraft, which thins it out
+ // along the outline as well. Take the sky's share from just beyond the edge.
+ vec4 vF=v;
+ if(clearing>0.){
+  float close=r;
+  for(int k=0;k<4;k++)close=min(close,depthRange(uv0+(k<2?vec2(1.,0.):vec2(0.,1.))*(k%2==0?5.:-5.)*texel));
+  if(close<400.)for(int k=0;k<8;k++){
+   float a=float(k)*.7854;
+   vec2 o=uv0+vec2(cos(a),sin(a))*9.*texel;
+   vec4 q=textureLod(cloudTex,o,0.);
+   float far=depthRange(o);
+   if(q.a>vF.a&&far>400.)vF=q;
+  }
+  if(r>=400.)v=vF;
+ }
  // Low-resolution clouds must not bleed over anything nearer than the layer.
  // Where an edge covers part of the pixel, only the sky behind it gets cloud.
- float layer=v.a>.001&&(!preview||(!showcase&&ground.a>.001))?weatherInterval(eye+windOffset,d).x:0.;
+ float layer=v.a>.001&&(!preview||(!showcase&&ground.a>.001))?firstCloud(eye+windOffset,d,ground.a>.001?min(r,30000.):0.):0.;
  // An aircraft edge over the ground mixes two surfaces but keeps one depth.
  // Work out how much of the pixel is ground, and give that part its own haze
  // and cloud. Without this, dark unhazed dots line the aircraft's outline.
@@ -936,9 +1069,18 @@ void main(){
    if(away==vec2(0.))away=-side;
    vec3 A=min(texture2D(terrain,uv0+side*2.).rgb,vec3(4.)),B=min(texture2D(terrain,uv0+away*2.).rgb,vec3(4.)),D=A-B;
    open=1.-clamp(dot(min(ground.rgb/max(shadeK,.05),vec3(4.))-B,D)/max(dot(D,D),1e-5),0.,1.);
+   // Colour says nothing where the two are alike, as a dark tail over dark
+   // ground. There the share follows from the depths around the pixel.
+   float split=sqrt(rn*rf),deep=step(split,r)*4.;
+   for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
+    if(i==0&&j==0)continue;
+    deep+=step(split,depthRange(uv0+vec2(i,j)*texel))*(i==0||j==0?2.:1.);
+   }
+   float apart=length(D)/max(.02,length(A)+length(B));
+   open=mix(deep/16.,open,smoothstep(.25,.6,apart));
    vec3 trF,insF=apLookup(uv0,rf,trF);
    B=B*shadeK*trF+insF;
-   if(rf>layer)B=B*(1.-v.a)+v.rgb;
+   if(rf>layer)B=B*(1.-vF.a)+vF.rgb;
    col=A*shadeK*(1.-open)+B*open;
   }
  }
@@ -949,70 +1091,11 @@ void main(){
   col+=(v.rgb-background*v.a)*(1.-ground.a);
  }
  else if(open>=0.){}
- else if(ground.a>.001&&r<layer)col+=(1.-ground.a)*(v.rgb-sky*v.a);
+ else if(ground.a>.001&&(r<layer||(clearing>0.&&r<400.&&ground.a<.999)))col+=(1.-ground.a)*(vF.rgb-sky*vF.a);
  else col=col*(1.-v.a)+v.rgb;
  col=max(vec3(0.),col+opticalColour(d,r,layer,ice,v,ground)*(open>=0.?open:1.));
  // The aircraft's flashing lamps light the cloud or fog it is flying through.
  col+=scatter.rgb*scatter.a*(1.-.45*length(uv0-.5));
- float falling=max(rain,snow)*precipFade;
- if(falling>0.){
-  // Drops rush out of the point the aircraft is moving towards. Standing still
-  // that point is overhead, at speed it is ahead.
-  vec2 at=(uv0*2.-1.)*vec2(fov.x/fov.y,1.);
-  vec3 from=-flow/max(length(flow),.01);
-  float ahead=-from.z;
-  ahead=abs(ahead)<.05?(ahead<0.?-.05:.05):ahead;
-  vec2 source=from.xy/(ahead*fov.y),rel=at-source;
-  float way=ahead>0.?1.:-1.;
-  float reach=max(length(rel),.001),K=exp2(floor(log2(max(length(source),.7))+.5));
-  float bearing=atan(rel.y,rel.x)/6.28318+.5,halfH=.5/texel.y;
-  float speed=length(flow),y=log(reach/K)*K*way;
-  float open=smoothstep(.0,.35,reach/K);
-  float amt=0.,flakes=0.;
-  if(rain>0.)for(int k=0;k<3;k++){
-   float fk=float(k),cw=9.+fk*7.;
-   float lanes=floor(6.28318*K*halfH/cw);
-   float x=bearing*lanes,c=floor(x);
-   float yy=y-flowRun*(.85+fk*.35+hash(vec2(c,fk))*.4)+hash(vec2(fk,c))*9.;
-   float len=.44+fk*.2+min(speed,90.)*.004;
-   float j=floor(yy/len),fy=fract(yy/len);
-   if(hash(vec2(c,j+fk*17.))>1.-rain*(.18+fk*.06)){
-    float xc=.2+.6*hash(vec2(j,c+fk));
-    float dx=(x-c-xc)*6.28318*reach/lanes*halfH;
-    // A streak is as long as the drop travels in one exposure, and the faster it
-    // goes the thinner its light is spread. Hail is short, thick and white.
-    bool stone=hash(vec2(j*1.7,c+fk*5.))<hail*.55;
-    float wpx=(stone?1.15+fk*.35:.50+fk*.24)*max(halfH/450.,.8);
-    float l=stone?.10:min(.22+.30*hash(vec2(c+j,fk))+speed*.0022,.62);
-    float thin=stone?1.9:1./(1.+speed*.017);
-    float tip=1.-fy;
-    amt+=exp(-dx*dx/(wpx*wpx))*smoothstep(0.,l,l-tip+.0001)*step(tip,l)*(.5-fk*.12)*thin;
-   }
-  }
-  if(snow>0.)for(int k=0;k<3;k++){
-   float fk=float(k),cw=20.+fk*14.,stretch=1.+speed*.16;
-   float lanes=floor(6.28318*K*halfH/cw);
-   float x=bearing*lanes+sin(y*3.+clock*.65+fk*1.7)*.22/(1.+speed*.2),c=floor(x);
-   float tall=cw*stretch/halfH*1.25;
-   float yy=y-flowRun*(.8+fk*.45)+hash(vec2(fk,c))*9.;
-   float j=floor(yy/tall);
-   if(hash(vec2(c,j)+fk*19.)<snow*(.36-fk*.06)){
-    vec2 mid=vec2(hash(vec2(j,c)+fk+3.),hash(vec2(c,j)+fk+7.))*.6+.2;
-    float radius=mix(1.1,3.2,fk*.5);
-    vec2 d=vec2((x-c-mid.x)*6.28318*reach/lanes*halfH,(yy/tall-j-mid.y)*tall*halfH/stretch)/radius;
-    flakes+=exp(-dot(d,d))*(.55+fk*.12);
-   }
-  }
-  float lum=dot(col,vec3(.2126,.7152,.0722));
-  // Drops refract the bright sky above: lighter than what is behind them. Near
-  // the nose at night they cross the landing lights.
-  float sky0=dot(texelFetch(lut,ivec2(3,0),0).rgb,vec3(.3333))*3.;
-  // The beam fills a cone around the direction of flight and fades towards its edge.
-  vec2 cone=at-source*step(0.,ahead);
-  vec3 lamp=scatter.rgb*3.+vec3(1.,.95,.84)*beam*.30*exp(-dot(cone,cone)*2.6);
-  col=mix(col,vec3(.82,.86,.92)*(max(lum*1.45,sky0)+.010)+lamp,min(amt,1.)*.5*precipFade*open);
-  col=mix(col,vec3(.9,.94,1.)*max(.22,sky0+.18)+lamp*1.4,min(flakes,1.)*precipFade*open);
- }
  gl_FragColor=vec4(col,1.);
 }`;
 // Temporal accumulation of the jittered cloud march: the history is
@@ -1066,7 +1149,7 @@ void main(){
   for(int i=0;i<12;i++){
    float t=start+(float(i)+.5)*stepSize;
    vec3 p=eye+d*t+windOffset;
-   vec4 v=volumeShape(p,1.,true);
+   vec4 v=volumeShape(p,1.,true,skyAt(p.xz));
    float opacity=1.-exp(-(v.x*v.w*.45+v.z*.00055)*stepSize);
    vec3 lighting=mix(vec3(.14,.18,.25),vec3(.69,.71,.74),clamp(v.y,0.,1.))*lightLevel;
    reflected+=trans*opacity*lighting;
@@ -1255,6 +1338,13 @@ void main(){
  float n=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
  gl_FragColor.rgb+=(n-.5)/255.;
 }`;
+// One of the two layers of the weather map, filled from sky-map.js.
+function skyTexture(size = 1, data = new Float32Array(size * size * 4)) {
+  const t = new T.DataTexture(data, size, size, T.RGBAFormat, T.FloatType);
+  t.minFilter = t.magFilter = T.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
 const LEVELS = 6;
 const NOISE = 128;
 const hdrTarget = (options = {}) =>
@@ -1289,8 +1379,7 @@ const profiles = [
   [.08,.85,.75,0], [.08,.38,.42,0]
 ];
 function ambientKind(wx) {
-  if (!wx.cells || wx.kind !== 4 && wx.kind !== 5) return wx.kind;
-  return wx.cover > .68 ? 2 : 0;
+  return wx.cells ? cloudForm(wx.kind, wx.cover) : wx.kind === 7 ? 0 : wx.kind;
 }
 function continuousClouds(wx) {
   const cover = clamp(wx.cover, 0, 1);
@@ -1304,6 +1393,7 @@ function continuousClouds(wx) {
     lerp(lerp(lerp(scattered, overcastValue, overcast), stormValue, storm), fogValue, fog);
   return {
     cover, base, thickness,
+    fog: (1 - smoothstep(wx.visibility, .8, 6)) * (1 - storm),
     shade: lerp(shade, 1 - cover * .74, fog),
     sigma: blend(.05, .04, .06, .0025),
     vary: blend(.55, .35, .4, .3) * smoothstep(cover, 0, .3),
@@ -1337,6 +1427,7 @@ export class Atmosphere {
     this.chain = Array.from({ length: LEVELS }, () => hdrTarget());
     this.lut = new T.WebGLRenderTarget(4, 1, { type: T.HalfFloatType, depthBuffer: false });
     this.lut.texture.minFilter = this.lut.texture.magFilter = T.NearestFilter;
+    this.precipitation = new Precipitation(this.vapour, this.land.depthTexture, this.lut.texture);
     this.skyView = hdrTarget();
     this.skyView.setSize(256, 128);
     this.skyView.texture.wrapS = T.RepeatWrapping;
@@ -1379,6 +1470,18 @@ export class Atmosphere {
       moon: new T.Vector3(0, -1, 0),
       flashPos: new T.Vector3(),
       cloudForm: new T.Vector4(15000,15000,0,0),
+      cloudFormNext: new T.Vector4(15000,15000,0,0),
+      formBlend: 0,
+      skyDeck: skyTexture(),
+      skyMore: skyTexture(),
+      skyOrigin: new T.Vector2(),
+      deckReach: new T.Vector2(),
+      skyMix: 0,
+      skySpan: 384000,
+      deckMost: 0,
+      midMost: 0,
+      highMost: 0,
+      fogLevel: 0,
       highCover: 0,
       midCover: 0,
       midBase: 4000,
@@ -1387,14 +1490,11 @@ export class Atmosphere {
       cellFoot: Array.from({length:12},()=>new T.Vector4()),
       cellWeather: Array.from({length:12},()=>new T.Vector4()),
       windOffset: new T.Vector3(),
-      flow: new T.Vector3(0, -8.5, 0),
-      flowRun: 0,
-      beam: 0,
-      hail: 0,
       scatter: new T.Vector4(),
       fov: new T.Vector2(),
       texel: new T.Vector2(),
       profile: new T.Vector4(),
+      profileNext: new T.Vector4(),
       cover: 0.5,
       coverVar: 0.5,
       clearing: 0,
@@ -1449,7 +1549,7 @@ export class Atmosphere {
     this.anchor = new T.Vector3();
     this.nextStrike = 0;
     this.eventId = 0;
-    this.formTarget = new T.Vector4();
+    this.form = { from: 0, to: 0, t: 1 };
     this.final = quad(compose);
     this.bu = { src: { value: null }, texel: { value: new T.Vector2() }, first: { value: false } };
     this.down = quad(down, this.bu);
@@ -1672,6 +1772,47 @@ export class Atmosphere {
     this.bolt.update(flash);
     this.u.flash.value = flash;
   }
+  // Fade from one cloud form to another. A change of mind runs the fade back; a
+  // third form waits for the fade to finish. An infinite step is a cut.
+  morph(kind, step) {
+    const f = this.form, u = this.u;
+    if (step === Infinity) Object.assign(f, { from: kind, to: kind, t: 1 });
+    else if (kind !== f.to) {
+      if (f.t >= 1) Object.assign(f, { from: f.to, to: kind, t: 0 });
+      else if (kind === f.from) Object.assign(f, { from: f.to, to: kind, t: 1 - f.t });
+    }
+    f.t = Math.min(1, f.t + step);
+    if (f.t >= 1) f.from = f.to;
+    const k = f.from === f.to ? 0 : smoothstep(f.t, 0, 1);
+    u.cloudForm.value.fromArray(forms[f.from]);
+    u.cloudFormNext.value.fromArray(forms[f.to]);
+    u.formBlend.value = k;
+    u.profile.value.fromArray(profiles[f.from]);
+    u.profileNext.value.fromArray(profiles[f.to]);
+  }
+  // The map carries its own share of two forms. Keep morph() in step with it, so
+  // that it can take over where the map leaves off.
+  followMap(sky) {
+    const f = this.form, u = this.u, share = clamp(sky.share * sky.mix, 0, 1);
+    Object.assign(f, share > .002 ? { from: sky.a, to: sky.b, t: .5 - Math.sin(Math.asin(1 - 2 * share) / 3) } :
+      { from: sky.a, to: sky.a, t: 1 });
+    u.cloudForm.value.fromArray(forms[sky.a]);
+    u.cloudFormNext.value.fromArray(forms[sky.b]);
+    u.formBlend.value = share;
+    u.profile.value.fromArray(profiles[sky.a]);
+    u.profileNext.value.fromArray(profiles[sky.b]);
+    if (this.skyVersion === sky.version) return;
+    this.skyVersion = sky.version;
+    for (const [slot, data] of [['skyDeck', sky.deck], ['skyMore', sky.more]]) {
+      if (u[slot].value.image.width !== sky.size) {
+        u[slot].value.dispose();
+        u[slot].value = skyTexture(sky.size);
+      }
+      u[slot].value.image.data.set(data);
+      u[slot].value.needsUpdate = true;
+    }
+    u.skySpan.value = sky.span;
+  }
   // scenes are drawn in order into the land target with the world camera;
   // overlay is a [scene, camera] pair drawn over the composed image (the cockpit).
   draw(camera, scenes, frame, preview, overlay) {
@@ -1731,20 +1872,33 @@ export class Atmosphere {
     u.shade.value = c.shade;
     u.coverVar.value = c.vary;
     const dt = clamp(frame.time - this.weatherTime, 0, 1);
-    const blend = preview || !this.hadWeather || frame.time<this.weatherTime ? 1 : 1-Math.exp(-dt/3);
+    const cut = preview || !wx || !this.hadWeather || frame.time<this.weatherTime;
     this.hadWeather = !!wx;
-    u.profile.value.lerp(this.formTarget.fromArray(c.profile),blend);
-    u.cloudForm.value.lerp(this.formTarget.fromArray(forms[wx ? ambientKind(wx) : 0] || forms[0]),blend);
+    const sky = preview ? null : wx?.sky;
+    if (sky) this.followMap(sky);
+    else this.morph(wx && forms[ambientKind(wx)] ? ambientKind(wx) : 0, cut ? Infinity : dt/(wx.morph || 20));
+    if (!wx) u.profile.value.fromArray(c.profile);
+    u.skyMix.value = sky ? sky.mix : 0;
+    u.fogLevel.value = c.fog ?? 0;
     u.highCover.value = wx?.highCover ?? 0;
     u.midCover.value = clamp(wx?.midCover ?? 0,0,1);
     u.midBase.value = wx?.midBase ?? 4000;
     u.midDepth.value = Math.max(100,wx?.midDepth ?? 1000);
+    u.deckMost.value = Math.max(c.cover, sky?.most ?? 0);
+    u.midMost.value = Math.max(u.midCover.value, sky?.midMost ?? 0);
+    u.highMost.value = Math.max(u.highCover.value, sky?.highMost ?? 0);
+    // Between the uniform sky and the map a deck can lie anywhere between the two.
+    u.deckReach.value.set(c.base, c.base + c.thickness);
+    if (sky?.most > 0) {
+      if (sky.mix === 1) u.deckReach.value.set(sky.low, sky.high);
+      else u.deckReach.value.set(Math.min(c.base, sky.low), Math.max(c.base + c.thickness, sky.high));
+    }
     u.haze.value = wx ? weatherHaze(wx) : HAZE[weather];
     this.weatherTime = frame.time;
     if (wx) {
       // A wind direction describes where it comes from. Advect the texture
       // coordinates upwind so the visible clouds move downwind.
-      const angle = wx.wind * RAD, speed = wx.windSpeed * .514444;
+      const angle = (wx.steerWind ?? wx.wind) * RAD, speed = (wx.steerSpeed ?? wx.windSpeed) * .514444;
       const x = Math.sin(angle) * speed, z = -Math.cos(angle) * speed;
       this.weatherDrift.x += x * dt;
       this.weatherDrift.z += z * dt;
@@ -1755,6 +1909,7 @@ export class Atmosphere {
     const cells = wx?.cells ?? [];
     u.cellCount.value = Math.min(cells.length,12);
     const dx = frame.drift.x+u.windOffset.value.x, dz = frame.drift.z+u.windOffset.value.z;
+    if (sky) u.skyOrigin.value.set(sky.x + dx, sky.z + dz);
     let precipBase = c.base, precipDepth = c.thickness, localRain = 0;
     for (let i=0;i<u.cellCount.value;i++) {
       const cell=cells[i];
@@ -1771,12 +1926,6 @@ export class Atmosphere {
     }
     u.precipFade.value = 1-smoothstep(u.eye.value.y,precipBase+precipDepth*.25,precipBase+precipDepth*.8);
     if (frame.flow) {
-      const speed = frame.flow.length();
-      u.flow.value.copy(frame.flow).applyMatrix4(this.toView.extractRotation(camera.matrixWorldInverse));
-      // Distance fallen past the camera; wrapped where the hashes still resolve it.
-      u.flowRun.value = (u.flowRun.value + dt * Math.min(speed, 75) * 0.3) % 2000;
-      u.beam.value = preview ? 0 : frame.beam || 0;
-      u.hail.value = frame.hail || 0;
       if (preview) u.scatter.value.set(0, 0, 0, 0);
       else u.scatter.value.set(frame.scatter.x, frame.scatter.y, frame.scatter.z, frame.mist || 0);
     } else u.scatter.value.set(0, 0, 0, 0);
@@ -1812,7 +1961,8 @@ export class Atmosphere {
     for (const scene of scenes) if (scene) r.render(scene, camera);
     if (u.flash.value > .003) r.render(this.bolt.scene,camera);
     // Restart the cloud history after a cut: new size, weather or a jump.
-    const key = `${cw}x${ch}${preview}${frame.weather}${frame.quality}`;
+    // In flight the conditions change continuously, whatever they are called.
+    const key = `${cw}x${ch}${preview}${preview || !wx ? frame.weather : ''}${frame.quality}`;
     const old = this.historyWeather;
     const weatherCut = wx && old && (Math.abs(c.cover-old.cover) > .12 || Math.abs(c.base-old.base) > 250 ||
       Math.abs(c.thickness-old.thickness) > 450 || Math.abs(c.sigma-old.sigma) > .012);
@@ -1855,7 +2005,11 @@ export class Atmosphere {
       r.render(this.resolvedCopy,this.flat);
     }
     // Blend translucent trails over the resolved sky without replacing terrain depth.
-    if (!preview) r.render(this.vapour, camera);
+    if (!preview) {
+      const fall = u.precipFade.value;
+      this.precipitation.update(camera, frame, u.rain.value * fall, u.snow.value * fall, frame.dt ?? .016, h);
+      r.render(this.vapour, camera);
+    }
     if (overlay) {
       const glass = overlay[2];
       if (glass?.active) {

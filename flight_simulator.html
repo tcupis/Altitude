@@ -73,6 +73,14 @@
           <button type="button" data-mode="ground" aria-pressed="true"><i data-icon="takeoff"></i>Runway</button
           ><button type="button" data-mode="air" aria-pressed="false"><i data-icon="cloud"></i>Airborne</button>
         </div>
+        <div id="airMode" role="group" aria-label="Airborne start" hidden>
+          <button type="button" data-air="approach" aria-pressed="true">Approaches</button>
+          <button type="button" data-air="sight" aria-pressed="false">Sightseeing</button>
+        </div>
+        <div id="flyover" hidden aria-live="polite">
+          <b id="sightNote"></b>
+          <span id="sightInfo"></span>
+        </div>
         <div class="field" id="spotField">
           <label for="spot">Runway</label>
           <div class="select"><i data-icon="takeoff"></i><select id="spot"></select><i data-icon="down"></i></div>

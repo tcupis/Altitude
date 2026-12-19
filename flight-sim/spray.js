@@ -94,6 +94,11 @@ export class Spray {
     if (film > 0 && s.grounded && dt > 0) {
       const fling = clamp((speed - spec.reach * 0.08) / (spec.reach * 0.42), 0, 1.2);
       for (const [x, y, z, share] of spec.wheels) {
+        // No wheel, no spray.
+        if (s.lost?.includes(!x ? 'gearNose' : x < 0 ? 'gearLeft' : 'gearRight')) {
+          slot++;
+          continue;
+        }
         this.debt[slot] += dt * fling * film * share * 26;
         while (this.debt[slot] >= 1) {
           this.debt[slot]--;

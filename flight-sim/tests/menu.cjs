@@ -39,8 +39,18 @@ const channel = process.argv[3] || 'chrome';
     assert.equal(await page.locator('#startMode button[data-mode="air"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.evaluate(() => sim.menu.code), 'KJFK');
     assert.ok(await page.locator('#spot').isVisible(), 'runway selector stays available for approach selection');
+    await page.click('[data-air=sight]');
+    assert.equal(await page.evaluate(() => sim.menu.code), 'KJFK', 'sight mode preserves selected airport');
+    await page.fill('#placeSearch', 'niagara');
+    await page.locator('[data-place=niagara]').waitFor();
+    await page.click('[data-place=niagara]');
+    assert.equal(await page.evaluate(() => sim.menu.choice().kind), 'sight');
+    assert.ok(await page.locator('#spot').isHidden());
+    await page.click('[data-air=approach]');
+    assert.equal(await page.evaluate(() => sim.menu.code), 'KJFK', 'approach restores airport selection');
     await page.click('#startMode button[data-mode="ground"]');
     assert.ok(await page.locator('#spot').isVisible());
+    assert.ok(await page.locator('#airMode').isHidden(), 'ground mode hides airborne selector');
 
     for (const w of ['clear', 'rain', 'snow', 'fog', 'storm']) {
       await page.selectOption('#weather', w);

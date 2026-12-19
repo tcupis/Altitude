@@ -310,6 +310,39 @@ h2 {
 #startMode button.on i {
   color: var(--accent);
 }
+#airMode:not([hidden]) {
+  display: flex;
+  grid-column: 1 / -1;
+  border-bottom: 1px solid #cfdae6;
+}
+#airMode button {
+  flex: 1;
+  height: 36px;
+  font-size: 14px;
+  color: var(--muted);
+  border-bottom: 3px solid transparent;
+}
+#airMode button:hover,
+#airMode button[aria-pressed=true] {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+#flyover {
+  grid-column: 1 / -1;
+  padding: 4px 0 4px 13px;
+  border-left: 3px solid #a7bcd0;
+  font-size: 14px;
+}
+#flyover span {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+#setup:has(#airMode:not([hidden])) {
+  gap: clamp(7px, 1.1vh, 14px);
+}
 #placeBox {
   position: relative;
   z-index: 1;

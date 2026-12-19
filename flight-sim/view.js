@@ -15,6 +15,7 @@ import { C172_EYE, fitCessna } from './cockpit-c172.js';
 const A380_EYE = [-0.55, -2.3, -33.2];
 import { Windscreen } from './windscreen.js';
 import { Spray } from './spray.js';
+import { Wreckage } from './wreckage.js';
 import { solarHour } from './cabin.js';
 
 // Nozzle centres in aircraft metres after the imported model's scale and offset.
@@ -133,6 +134,7 @@ export class View {
     this.starboard = new T.Vector3();
     this.outside = { rain: 0, thunder: null, heavy: 0, hail: 0, slush: 0 };
     this.spray = new Spray(this.atmos.vapour, this.atmos.land.depthTexture);
+    this.wreckage = new Wreckage(this.model, this.atmos.vapour, this.atmos.land.depthTexture);
     this.sunDeck = new T.Vector3();
     this.moving = new T.Vector3();
     this.air = new T.Vector3();
@@ -325,6 +327,9 @@ export class View {
     this.model.environmentIntensity = 1.29 + .14*diffuse;
     if (this.active.fitted) this.active.fitted.deck.userData.daylight = clamp((f.sun - 0.05) * 1.6, 0, 1);
     const env = this.atmos.environment;
+    // Reuse the last completed, filtered probe. The live cube being drawn
+    // during scenery capture is a separate render target.
+    f.waterEnvironment = !preview && f.reflections && f.quality > 0 ? env : null;
     this.model.environment = this.deck.environment = this.scene.environment = env;
     this.r.toneMappingExposure = .94 + (1 - f.sun) * .5;
     this.active.update(s, dt);
@@ -335,6 +340,7 @@ export class View {
     const beam = this.landingBeam;
     beam.intensity = !preview && s.electrical && s.landingLights && s.gear > .85 ? (jet ? 28000 : 8000) * (1 - .93 * clamp(f.sun,0,1)) : 0;
     beam.position.set(0,jet ? -5 : -.3,jet ? -23 : -3).applyQuaternion(plane.quaternion).add(plane.position);
+    f.lamp = beam;
     beam.target.position.set(0,-.105,-1).applyQuaternion(plane.quaternion).add(beam.position);
     let show = true;
     if (preview) {
@@ -407,7 +413,8 @@ export class View {
           .fromArray(jet ? A380_EYE : this.active.fitted ? C172_EYE : [-0.26, 0.45, -0.25])
           .applyQuaternion(plane.quaternion)
           .add(plane.position);
-        this.deckCam.rotation.set(this.tilt, -this.yaw, 0, 'YXZ');
+        const sway = this.shake(s, f.time);
+        this.deckCam.rotation.set(this.tilt + sway.x, -this.yaw + sway.y, sway.z, 'YXZ');
         this.deckCam.updateProjectionMatrix();
         c.quaternion.copy(plane.quaternion).multiply(this.deckCam.quaternion);
       } else if (this.index === 2) {
@@ -418,7 +425,7 @@ export class View {
         c.quaternion
           .copy(plane.quaternion)
           .multiply(
-            new T.Quaternion().setFromEuler(new T.Euler(-0.16 + this.tilt, -1.15 - this.yaw, 0, 'YXZ')),
+            new T.Quaternion().setFromEuler(new T.Euler(-0.16 + this.tilt + this.shake(s, f.time).x * 0.6, -1.15 - this.yaw, 0, 'YXZ')),
           );
         c.fov = 68 * this.zoom;
       } else if (this.index === 3) {
@@ -452,9 +459,9 @@ export class View {
       for (let i=0; i<5; i++) {
         const p = this.source.fromArray(outlets[i]);
         // The nacelles ride up and down with the wing.
-        if (i < 4) p.y += this.active.imported?.bend(p.x) ?? 0;
+        if (i < 4) p.y += this.active.imported?.bend(p.x, p.z) ?? 0;
         p.applyQuaternion(plane.quaternion).add(plane.position);
-        const power = i === 4 ? s.apuRpm : s.engineRunning[i] ? s.engines[i] : 0;
+        const power = i === 4 ? (s.lost?.includes('aft') ? 0 : s.apuRpm) : s.engineRunning[i] ? s.engines[i] : 0;
         this.nozzles[i].set(p.x,p.y,p.z,power || 0);
       }
     } else {
@@ -489,6 +496,13 @@ export class View {
     f.reflectScene = !preview && f.reflections && show && f.quality > 0 && s.alt-f.groundMSL < 4200 ? this.scene : null;
     updateLamps(f, c, this.r.domElement.height, this.atmos.land.depthTexture);
     this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen]);
+  }
+  // Heads are thrown about by buffet, flutter, rough air and sudden blows.
+  shake(s, t) {
+    const a = 0.0028 * (s.buffet || 0) + 0.016 * (s.jolt || 0) ** 2 + (s.wreck && !s.crashed ? 0.004 : 0),
+      w = s.wing && !s.grounded ? (s.wing.bend[1] - s.wing.bend[0]) * (this.jet ? 0.0006 : 0.02) : 0;
+    const e = (this.sway ??= new T.Vector3());
+    return e.set(a * (Math.sin(t * 61) + 0.7 * Math.sin(t * 97 + 1)), a * 0.7 * (Math.sin(t * 53 + 2) + 0.6 * Math.sin(t * 83)), w + a * Math.sin(t * 47 + 4));
   }
   // Everything around the aircraft that its skin, cabin, glass and sound react to.
   surroundings(s, dt, f, preview, nav, settings) {
@@ -586,6 +600,12 @@ export class View {
     this.air.set(-Math.sin(wind) * gust, 0, Math.cos(wind) * gust);
     this.moving.set(Math.sin(track) * ground, 0, -Math.cos(track) * ground);
     this.spray.update(s, jet, this.active.exterior, this.moving, this.air, wx, s.alt - agl, daylight, this.r.domElement.height, preview ? 0 : dt);
+    this.moving.y = s.vs || 0;
+    if (preview) this.wreckage.flight && this.wreckage.clear();
+    else {
+      this.wreckage.wet = wx ? Math.max(wx.wetness || 0, wx.surfaceSnow || 0) : 0;
+      this.wreckage.update(s, jet, this.active.exterior, model, this.moving, this.air, f, (lat, lon) => this.world.ground(lat, lon), s.alt - agl, daylight, this.r.domElement.height, dt, this.near);
+    }
   }
   // Fits the sun's shadow camera around the aircraft, draws the map, and lends it
   // to the ground below.
