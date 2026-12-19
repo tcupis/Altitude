@@ -8,6 +8,14 @@ python flight-sim/launch.py
 
 The launcher serves only the simulator on the loopback interface, opens your browser and prints its URL. Keep the console open while flying. Press Ctrl+C to stop it. If you already serve this directory over HTTP, open `flight_simulator.html` on that server instead. Browser module and worker restrictions prevent direct file access.
 
+## Hosting
+
+Altitude is a set of static files with no build step and no server code. Serve the committed files over HTTPS from any file host, at the root of a site or in a subfolder. `index.html` opens the simulator. Players' browsers fetch weather, maps, terrain and imagery directly from the public services listed in `geo/README.md` and above, so the host carries only the game files.
+
+- Publish from a clean clone. `flight-sim/models/src/` holds raw downloads, is not committed and is not needed.
+- Keep it free and without ads or subscriptions: the 2025 satellite imagery and the free Open-Meteo service are for non-commercial use only.
+- Keep the credits line and `flight-sim/models/CREDITS.md`, which the licences require.
+
 ## Weather
 
 Select **Stratus**, **Stratocumulus**, **Altocumulus**, **Towering cumulus** or **Cirrus** at setup or during flight. Scattered conditions use fair-weather cumulus, rain and snow use nimbostratus, and thunderstorms use deep cumulonimbus with a spreading top. High cirrus cover is adjustable separately. The main cloud volume and upper ice layer approximate the forms on the [National Weather Service cloud chart](https://www.weather.gov/media/sgf/Education/cloud_chart.pdf).
@@ -24,7 +32,7 @@ Choose a preset at setup or open **Weather** while flying. Manual presets work o
 
 **Live weather** requests a three-by-three grid centred on the simulated aircraft from [Open-Meteo](https://open-meteo.com/en/docs). Samples are 48 km apart. The simulator blends conditions between grid points, interpolates wind, humidity and temperature across pressure levels, and samples the surrounding precipitation field when generating storms. Dew point helps estimate the cloud base. The Weather panel shows the freezing level, report time, age and available sample count. No device geolocation or account is required. The report updates after ten minutes or 25 km, at most once per minute. A failed request keeps the last nearby report for up to 30 minutes or 120 km, then falls back to scattered conditions. The panel identifies the source and report time in UTC. Each update fades in over three minutes of flight, and the first report over 20 seconds. Clouds change height, amount and type where they are, and distant showers grow or fade instead of switching. The Weather panel names the new cloud type straight away, and its other figures follow the fade. Climbing into different winds still takes effect at once.
 
-When started with `python flight-sim/launch.py`, the simulator also requests the nearest eligible airport's [NOAA METAR](https://tgftp.nws.noaa.gov/data/observations/metar/stations/) by station code. Airport observations adjust surface conditions and reported cloud layers within 32 km. The launcher caches reports for five minutes. Reports older than 90 minutes are discarded. Static web servers use the Open-Meteo grid alone.
+Live weather also requests the nearest eligible airport's METAR by station code from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/) at Iowa State University, straight from the browser. Airport observations adjust surface conditions and reported cloud layers within 32 km. A station is asked again after five minutes at the earliest. Reports older than 90 minutes are discarded. If no report is available, the Open-Meteo grid is used alone.
 
 **Atmospheric optics** in Weather ranges from 0 (disabled) to 1 (full). Look towards the sun through broken clouds for light shafts, thin cloud for diffraction rings, or high cirrus for a halo and sundogs. Look away from a low sun into illuminated rain for a double rainbow. From above a cloud deck, look down opposite the sun for a glory. The effects depend on viewing angle, intervening cloud and sunlight.
 

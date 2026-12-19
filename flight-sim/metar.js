@@ -1,14 +1,20 @@
+// Iowa State's archive is the only worldwide METAR source found that lets a web page
+// read it directly. Types 3 and 4 are routine and special reports. It allows one
+// request a second per address and answers 429 or 503 when busy.
+const API = 'https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py';
+
 export async function fetchMetar(code, signal) {
   if (typeof code !== 'string' || !/^[A-Z]{4}$/.test(code)) throw new Error('invalid station');
-  const response = await fetch(`/flight-sim/metar/${code}.TXT`, {signal, cache:'no-store'});
+  const response = await fetch(`${API}?station=${code}&data=metar&hours=2&report_type=3&report_type=4&format=onlycomma`, {signal, cache:'no-store'});
   if (!response.ok) throw new Error(`METAR HTTP ${response.status}`);
-  const lines = (await response.text()).trim().split(/\r?\n/);
-  const report = lines.at(-1) || '';
-  const parts = report.split(/\s+/);
+  // Rows are "station,YYYY-MM-DD HH:MM,report" under a heading. Take the newest.
+  const rows = (await response.text()).trim().split(/\r?\n/).slice(1).map((row) => row.split(','));
+  if (!rows.length) throw new Error('no METAR');
+  const [, date='', ...text] = rows.reduce((a,b) => b[1]>a[1] ? b : a);
+  const parts = text.join(',').replace(/"/g,'').trim().split(/\s+/);
   const stationAt = parts.indexOf(code);
   if (stationAt < 0) throw new Error('invalid METAR');
-  const date = lines.length > 1 ? lines[0].trim() : '';
-  const d = date.match(/^(\d{4})[/-](\d\d)[/-](\d\d)\s+(\d\d):(\d\d)$/);
+  const d = date.match(/^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/);
   if (!d) throw new Error('invalid METAR date');
   const observed = Date.UTC(+d[1], +d[2]-1, +d[3], +d[4], +d[5]) / 1000;
   if (Math.abs(Date.now()/1000-observed) > 90*60) throw new Error('stale METAR');

@@ -240,16 +240,11 @@ export class Weather {
     this.controller = null;
   }
   async pollStation(pos,nav,now) {
-    if(!nav || this.stationController || now<this.stationNext || this.metarSupport===false) return;
+    if(!nav || this.stationController || now<this.stationNext) return;
     this.stationNext=now+30000;
     const controller=this.stationController=new AbortController();
     const timer=setTimeout(()=>controller.abort(),18000);
     try {
-      if(this.metarSupport==null) {
-        const response=await fetch(import.meta.url,{method:'HEAD',signal:controller.signal});
-        this.metarSupport=response.headers.get('X-Altitude-Metar')==='1';
-        if(!this.metarSupport) return;
-      }
       const nearby=nav.nearest(pos,'c172',16).find(({airport,distance})=>
         distance<32000 && airport.size>0 && /^[A-Z]{4}$/.test(airport.code));
       if(!nearby) return;
