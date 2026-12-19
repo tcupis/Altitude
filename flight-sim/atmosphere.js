@@ -1,5 +1,6 @@
 import { cloudForm } from './sky-map.js';
 import * as T from 'three';
+import { depthGLSL } from './depth.js';
 import { Precipitation } from './precipitation.js';
 import { surfaceFx } from './surface-fx.js';
 import { meterShader, lensShader } from './exposure.js';
@@ -267,14 +268,15 @@ uniform float lightLevel, haze, clock, cover, base, thickness, farZ, shade;
 uniform float midCover,midBase,midDepth;
 uniform sampler2D depths;
 uniform bool preview;
+${depthGLSL}
 const float SHOWCASE_RANGE=1000.;
 vec3 direction(){return normalize(orientation*vec3(((uv0+jitterUV)*2.-1.)*fov,-1.));}
 float depthRange(vec2 p){
  float z=texture2D(depths,p).r;
- return (exp2(z*log2(farZ+1.))-1.)*length(vec3(((p+jitterUV)*2.-1.)*fov,1.));
+ return viewDepth(z)*length(vec3(((p+jitterUV)*2.-1.)*fov,1.));
 }
 float rangeToLand(){
- if(preview&&texture2D(depths,uv0).r>=.99999)return 600000.;
+ if(preview&&logDepth(texture2D(depths,uv0).r)>=.99999)return 600000.;
  return depthRange(uv0);
 }
 ${airGLSL()}
@@ -1247,6 +1249,7 @@ uniform int heatCount;
 uniform float clock,farZ;
 uniform vec2 fov;
 uniform sampler2D depths;
+${depthGLSL}
 uniform highp sampler3D field;
 uniform mat3 orientation;
 uniform vec4 plumes[5];
@@ -1278,7 +1281,7 @@ vec2 refraction(){
    vec3 miss=mid*ray-origin-axis*t;
    float bound=scale*1.35+t*.12+length(drift)*reach*.26;
    if(dot(miss,miss)>bound*bound) continue;
-   float sceneRange=(exp2(textureLod(depths,uv0,0.).r*log2(farZ+1.))-1.)/(-viewRay.z);
+   float sceneRange=viewDepth(textureLod(depths,uv0,0.).r)/(-viewRay.z);
    float halfSpan=bound*inversesqrt(side2);
    float lo=max(.1,max(mid-halfSpan,min(front,front+along*reach)-bound));
    float hi=min(sceneRange,min(mid+halfSpan,max(front,front+along*reach)+bound));
@@ -1312,7 +1315,7 @@ vec2 refraction(){
  vec2 offset=(transpose(orientation)*shift).xy/fov;
  return offset/(1.+length(offset)*85.);
 }
-float sceneAt(vec2 p){return exp2(textureLod(depths,p,0.).r*log2(farZ+1.));}
+float sceneAt(vec2 p){return 1.+viewDepth(textureLod(depths,p,0.).r);}
 void main(){
  vec2 shift=refraction();
  // Never pull a nearer surface, such as the tail, into the air behind it.
@@ -1418,10 +1421,13 @@ export class Atmosphere {
     this.land = hdrTarget({
       depthBuffer: true,
       samples: 4,
-      depthTexture: new T.DepthTexture(1, 1, T.UnsignedIntType),
+      depthTexture: new T.DepthTexture(1, 1, renderer.capabilities.reverseDepthBuffer ? T.FloatType : T.UnsignedIntType),
     });
     this.cloud = hdrTarget();
     this.optics = hdrTarget();
+    // The world is composed without multisampling: its edges are already resolved.
+    // Only the cockpit, drawn over it, needs a multisampled target and depth.
+    this.composed = hdrTarget();
     this.hdr = hdrTarget({ depthBuffer: true, samples: 4 });
     this.vapour = new T.Scene();
     this.chain = Array.from({ length: LEVELS }, () => hdrTarget());
@@ -1542,8 +1548,10 @@ export class Atmosphere {
     this.toView = new T.Matrix4();
     // The composed world, for drops on the windscreen to bend.
     this.behind = hdrTarget({ generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter });
-    this.copy = quad('varying vec2 uv0;uniform sampler2D src;void main(){gl_FragColor=vec4(min(texture2D(src,uv0).rgb,vec3(40.)),1.);}', { src: { value: this.hdr.texture } });
+    this.copy = quad('varying vec2 uv0;uniform sampler2D src;void main(){gl_FragColor=vec4(min(texture2D(src,uv0).rgb,vec3(40.)),1.);}', { src: { value: null } });
     this.resolvedCopy = quad('varying vec2 uv0;uniform sampler2D src;void main(){gl_FragColor=vec4(texture2D(src,uv0).rgb,1.);}', {src:{value:null}});
+    this.resolvedCopy.renderOrder = -1e9;
+    this.resolvedCopy.frustumCulled = false;
     this.historyWeather = null;
     this.bolt = new Lightning();
     this.anchor = new T.Vector3();
@@ -1826,7 +1834,8 @@ export class Atmosphere {
       land.samples = hdr.samples = samples;
     }
     land.setSize(w, h);
-    hdr.setSize(w, h);
+    this.composed.setSize(w, h);
+    if (overlay) hdr.setSize(w, h);
     const factor = [0.28, 0.42, 0.54][frame.quality];
     const cw = Math.ceil(w * factor),
       ch = Math.ceil(h * factor);
@@ -1995,15 +2004,11 @@ export class Atmosphere {
     u.prevOrientation.value.copy(u.orientation.value);
     u.prevFov.value.copy(u.fov.value);
     u.prevJitter.value.copy(u.jitterUV.value);
-    r.setRenderTarget(hdr);
-    r.clear();
+    r.setRenderTarget(this.composed);
     r.render(this.final, this.flat);
-    const stable=this.temporal.resolve(camera,frame,hdr,land.depthTexture,u.flash.value);
-    if(stable!==hdr.texture){
-      this.resolvedCopy.material.uniforms.src.value=stable;
-      r.setRenderTarget(hdr);
-      r.render(this.resolvedCopy,this.flat);
-    }
+    const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value);
+    let picture = stable === this.composed.texture ? this.composed : this.temporal.sharp;
+    r.setRenderTarget(picture);
     // Blend translucent trails over the resolved sky without replacing terrain depth.
     if (!preview) {
       const fall = u.precipFade.value;
@@ -2014,14 +2019,20 @@ export class Atmosphere {
       const glass = overlay[2];
       if (glass?.active) {
         this.behind.setSize(Math.ceil(w / 2), Math.ceil(h / 2));
+        this.copy.material.uniforms.src.value = picture.texture;
         r.setRenderTarget(this.behind);
         r.render(this.copy, this.flat);
-        r.setRenderTarget(hdr);
         glass.uniforms.world.value = this.behind.texture;
         glass.uniforms.uPixels.value.set(w, h);
       }
-      r.clearDepth();
+      // The world goes down as the first thing in the cockpit's own pass, so the
+      // multisampled target is filled and resolved once.
+      this.resolvedCopy.material.uniforms.src.value = picture.texture;
+      if (this.resolvedCopy.parent !== overlay[0]) overlay[0].add(this.resolvedCopy);
+      r.setRenderTarget(hdr);
+      r.clear();
       r.render(overlay[0], overlay[1]);
+      picture = hdr;
     }
     // Adapt to the composed image. A lightning flash shouldn't cause the
     // entire scene to go dark on the following frame.
@@ -2029,6 +2040,7 @@ export class Atmosphere {
     mu.solarUV.value.set(.5-.5*light.x/(light.z*f*camera.aspect),.5-.5*light.y/(light.z*f));
     mu.solarPower.value=light.z<-.01 && !preview && frame.quality>0 ? (1-frame.sunDim)*clamp(frame.sunDir.y*18,0,1) : 0;
     mu.daylight.value=frame.sun;
+    mu.source.value=this.ou.hdr.value=picture.texture;
     mu.previous.value=this.meters[0].texture;
     mu.automatic.value=frame.adaptiveExposure && !preview;
     mu.resetMeter.value=this.meterPreview!==preview;
@@ -2039,16 +2051,15 @@ export class Atmosphere {
     this.meters.reverse();
     this.ou.meter.value=this.meters[0].texture;
     const bloom = frame.quality > 0;
-    if (bloom) this.bloom(w, h);
+    if (bloom) this.bloom(picture.texture, w, h);
     this.ou.strength.value = bloom ? 0.045 : 0;
     r.setRenderTarget(null);
     r.clear();
     r.render(this.out, this.flat);
   }
-  bloom(w, h) {
+  bloom(src, w, h) {
     const { r, bu, chain } = this;
-    let src = this.hdr.texture,
-      sw = w,
+    let sw = w,
       sh = h;
     for (let i = 0; i < LEVELS; i++) {
       bu.src.value = src;

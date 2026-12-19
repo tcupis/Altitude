@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { depthGLSL } from './depth.js';
 import { DEG, R, clamp } from './guidance.js';
 
 const LIFE = 72;
@@ -43,6 +44,7 @@ void main() {
 const fragmentShader = `
 uniform vec3 daylight;
 uniform sampler2D landDepth;
+${depthGLSL}
 varying vec4 vVapour;
 #include <logdepthbuf_pars_fragment>
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -62,7 +64,7 @@ void main() {
   float alpha = density * vVapour.z;
   if (alpha < .012) discard;
   #include <logdepthbuf_fragment>
-  if (gl_FragDepth > texelFetch(landDepth, ivec2(gl_FragCoord.xy), 0).r) discard;
+  if (1. / gl_FragCoord.w > viewDepth(texelFetch(landDepth, ivec2(gl_FragCoord.xy), 0).r)) discard;
   gl_FragColor = vec4(daylight * (.83 + .19 * turbulence), alpha);
 }`;
 

@@ -1,5 +1,6 @@
 import { readyCoverage, sceneryDetails } from './geo/streaming.js';
 import * as THREE from 'three';
+import { LAYER } from './depth.js';
 import {
   AIRPORT,
   RADIUS,
@@ -264,6 +265,7 @@ export class World {
     tile.group.name = `Scenery ${tile.key}`;
     tile.mesh = new THREE.Mesh(makeTerrainGeometry(tile, tile.heights, tile.size), this.fallbackMaterial);
     tile.mesh.receiveShadow = tile.mesh.castShadow = true;
+    tile.mesh.userData.layer = LAYER.terrain;
     tile.group.add(tile.mesh);
     this.tiles.set(tile.key, tile);
     return tile;

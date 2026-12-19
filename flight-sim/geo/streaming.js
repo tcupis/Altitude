@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { tileKey } from './geodesy.js';
+import { LAYER, VERTEX_DEPTH } from '../depth.js';
 import { terrainUniforms } from '../terrain-material.js';
 import { FAR_SHADOW } from '../shadows.js';
 import { streetDetails } from '../traffic.js';
@@ -53,7 +54,7 @@ const COVERAGE = `
 const vertexDepth = (shader) => {
   shader.vertexShader = shader.vertexShader
     .replace('#include <logdepthbuf_pars_vertex>', 'uniform float logDepthBufFC;')
-    .replace('#include <logdepthbuf_vertex>', 'gl_Position.z = (log2(max(1e-6,1.+gl_Position.w))*logDepthBufFC-1.)*gl_Position.w;');
+    .replace('#include <logdepthbuf_vertex>', VERTEX_DEPTH);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <logdepthbuf_pars_fragment>', '')
     .replace('#include <logdepthbuf_fragment>', '');
@@ -288,6 +289,7 @@ export function sceneryDetails(data) {
     mesh.position.set(cx, cy, cz);
     mesh.scale.setScalar(extent);
     buildings = geometry;
+    mesh.userData.layer = LAYER.buildings;
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
     owned.push(geometry, material);
@@ -311,6 +313,7 @@ export function sceneryDetails(data) {
     const { material, depth } = treeMaterials(transition),
       mesh = new THREE.Mesh(geometry, material);
     mesh.customDepthMaterial = depth;
+    mesh.userData.layer = LAYER.trees;
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
     owned.push(geometry, material, depth);

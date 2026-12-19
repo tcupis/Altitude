@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { Atmosphere, sunDirection, sunlight } from './atmosphere.js';
+import { NEAR, FAR, createRenderer } from './depth.js';
 import { createAircraft } from './aircraft.js';
 import { Heathrow } from './airport.js';
 import { updateLamps } from './airfield-lights.js';
@@ -91,12 +92,7 @@ const SHADOW = [0, 2048, 4096];
 export class View {
   constructor(canvas) {
     this.canvas = canvas;
-    const r = (this.r = new T.WebGLRenderer({
-      canvas,
-      antialias: true,
-      logarithmicDepthBuffer: true,
-      powerPreference: 'high-performance',
-    }));
+    const r = (this.r = createRenderer(canvas));
     r.autoClear = false;
     r.info.autoReset = false;
     r.toneMapping = T.ACESFilmicToneMapping;
@@ -104,7 +100,7 @@ export class View {
     r.shadowMap.enabled = true;
     r.shadowMap.type = T.PCFSoftShadowMap;
     this.atmos = new Atmosphere(r);
-    this.camera = new T.PerspectiveCamera(52, 1, 0.35, 700000);
+    this.camera = new T.PerspectiveCamera(52, 1, NEAR, FAR);
     this.deckCam = new T.PerspectiveCamera(65, 1, 0.012, 20);
     this.scene = lit();
     this.contrails = new Contrails(this.atmos.vapour, this.atmos.land.depthTexture);
@@ -188,8 +184,6 @@ export class View {
         transparent: true,
         opacity: 0.26,
         depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
       }),
     );
     this.shadow.material.map = this.shadows[this.type];

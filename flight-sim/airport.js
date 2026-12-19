@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LAYER } from './depth.js';
 import { estate, aprons, taxiways, gates as osmGates, buildings } from './airport-layout.js';
 import { RADIUS, RAD, seededRandom } from './geo/geodesy.js';
 import { ParkedJets, livery } from './parked-jets.js';
@@ -325,6 +326,7 @@ export class Heathrow {
       aerodromeMaterial(aerodromeTexture()),
     );
     ground.name = 'Airport pavements and turf';
+    ground.userData.layer = LAYER.grounds;
     root.add(ground);
 
     const marking = new SurfaceBatch(material(0xffffff, 0.97, { vertexColors: true, side: THREE.DoubleSide }));
@@ -359,6 +361,7 @@ export class Heathrow {
         runwayMaterial(r.ids, r.length),
       );
       surface.name = r.ids.join('/');
+      surface.userData.layer = LAYER.paving;
       root.add(surface);
       for (let x = 20; x < r.length; x += 60)
         for (const y of [-26, 26]) {

@@ -2,10 +2,10 @@
 // shines in one direction if it should, and is hidden by hills, cloud and buildings.
 // They are drawn over the finished sky, against the depth of the landscape.
 import * as T from 'three';
+import { depthGLSL } from './depth.js';
 import { clamp } from './guidance.js';
 import { LIFT } from './airfield-surfaces.js';
 
-const FAR = 700000; // camera far plane, for the logarithmic depth
 const uniforms = {
   landDepth: { value: null },
   uPixels: { value: 1000 }, // screen pixels for a metre at one metre
@@ -42,6 +42,7 @@ function lampMaterial() {
     vertexShader: `
       attribute vec3 color, aim; attribute vec4 lamp; // power, beam, behaviour, parameter
       uniform sampler2D landDepth;
+      ${depthGLSL}
       uniform float uPixels,uTime,uNight,uFog,uVeil;
       varying vec3 vColour; varying float vHalo;
       void main(){
@@ -75,7 +76,7 @@ function lampMaterial() {
         // Depth of the landscape where this lamp stands.
         vec2 uv=gl_Position.xy/gl_Position.w*.5+.5;
         float seen=textureLod(landDepth,uv,0.).r;
-        float behind=exp2(seen*log2(${FAR}.+1.))-1.;
+        float behind=viewDepth(seen);
         float shown=smoothstep(gl_Position.w*.992-3.,gl_Position.w*.996-1.2,behind);
         float clear=exp(-uFog*d*.62)*uVeil;
         // Lamps are dim against daylight. Strong ones still show.

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { depthGLSL } from './depth.js';
 
 const vertexShader = `
 varying vec2 uv0;
@@ -25,6 +26,7 @@ uniform vec2 texel,jitterUV,projection;
 uniform mat4 previousProjection,currentToPrevious,aircraftToPrevious;
 uniform vec3 aircraftCentre;
 uniform float logFar,previousLogFar,aircraftRadius,reset;
+${depthGLSL}
 ${colourSpace}
 
 // Store log depth in the unused alpha channel. Reserve the top of its range
@@ -91,7 +93,7 @@ vec4 reproject(vec4 p,bool sky,out vec2 historyUV){
 
 void main(){
   vec3 current=max(texture2D(source,uv0).rgb,vec3(0.));
-  float d=texture2D(depths,uv0).r;
+  float d=logDepth(texture2D(depths,uv0).r);
   float alpha=storedDepth(d);
   if(reset>.5){gl_FragColor=vec4(current,alpha);return;}
 
@@ -126,7 +128,7 @@ void main(){
     lo=min(lo,c);hi=max(hi,c);sum+=c;sum2+=c*c;
     // Only the cardinal depth neighbours are needed to detect a silhouette.
     if(x==0||y==0){
-      float depth=texture2D(depths,t).r;
+      float depth=logDepth(texture2D(depths,t).r);
       minDepth=min(minDepth,depth);maxDepth=max(maxDepth,depth);
     }
   }

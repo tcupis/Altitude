@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { depthGLSL } from './depth.js';
 import { AIRFRAME } from './structure.js';
 import { hitPrism } from './geo/solids.js';
 
@@ -37,6 +38,7 @@ void main(){
 const fragmentShader = `
 uniform vec3 light;
 uniform sampler2D landDepth;
+${depthGLSL}
 varying vec4 vState; varying vec3 vTint;
 #include <logdepthbuf_pars_fragment>
 float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -51,8 +53,8 @@ void main(){
  float alpha=body*vState.y;
  if(alpha<.004)discard;
  #include <logdepthbuf_fragment>
- float land=exp2(texelFetch(landDepth,ivec2(gl_FragCoord.xy),0).r*2./logDepthBufFC)-1.;
- float own=exp2(gl_FragDepth*2./logDepthBufFC)-1.;
+ float land=viewDepth(texelFetch(landDepth,ivec2(gl_FragCoord.xy),0).r);
+ float own=1./gl_FragCoord.w;
  alpha*=clamp((land-own)/(vState.x*.4)+.5,0.,1.);
  if(alpha<.003)discard;
  float shade=.62+.55*n(p*3.1+vState.z*9.)-.22*gl_PointCoord.y;

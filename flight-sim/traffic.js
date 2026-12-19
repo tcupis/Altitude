@@ -3,6 +3,7 @@
 // many there are. After dark each car and lamp is also a point of light, and
 // nearby cars throw a beam ahead and a red spill behind onto the road.
 import * as THREE from 'three';
+import { VERTEX_DEPTH } from './depth.js';
 import { terrainUniforms } from './terrain-material.js';
 import { FAR_SHADOW } from './shadows.js';
 
@@ -15,7 +16,6 @@ const measure = (renderer, scene, camera) => {
   pixels.value = (h * camera.projectionMatrix.elements[5]) / 2;
 };
 
-const LOGDEPTH = 'gl_Position.z = (log2(max(1e-6,1.+gl_Position.w))*logDepthBufFC-1.)*gl_Position.w;';
 const FOLLOW = `
   uniform highp sampler2D routeMap; uniform float uTime;
   attribute vec4 drive; attribute vec3 trim;
@@ -95,7 +95,7 @@ function carMaterial(routeMap, transition) {
     Object.assign(shader.uniforms, { routeMap, transition, uPixels: pixels, uTime: terrainUniforms.uTime, uNight: terrainUniforms.uNight });
     shader.vertexShader = `${FOLLOW}\nuniform vec3 transition; uniform float uPixels, uNight; attribute float part; varying vec3 vPaint, vLens;\n` + shader.vertexShader
       .replace('#include <logdepthbuf_pars_vertex>', 'uniform float logDepthBufFC;')
-      .replace('#include <logdepthbuf_vertex>', LOGDEPTH)
+      .replace('#include <logdepthbuf_vertex>', VERTEX_DEPTH)
       .replace('#include <beginnormal_vertex>', `
         vec3 place, ahead; float shown; follow(place,ahead,shown);
         vec3 across = normalize(vec3(-ahead.z,0.,ahead.x)), above = cross(across,ahead);
@@ -166,7 +166,7 @@ function carLights(routeMap, transition) {
       vGlow *= 1.+smoothstep(.15,.6,length(gap)/glare);
       vGlow *= uNight*shown*transition.x*min(1.,pow(1900./away,2.))*(1.-smoothstep(4500.,7000.,away));
       gl_Position = projectionMatrix*mv;
-      ${LOGDEPTH}
+      ${VERTEX_DEPTH}
     }`);
 }
 
@@ -209,7 +209,7 @@ function beamMaterial(routeMap, transition) {
       // Nearer the eye along the same line of sight, clear of the ground mesh.
       mv.xyz *= 1.-min(.5,(.6+away*.004)/away);
       gl_Position = away>${BEAM.toFixed(1)} ? vec4(2.,2.,2.,1.) : projectionMatrix*mv;
-      ${LOGDEPTH}
+      ${VERTEX_DEPTH}
     }`,
     fragmentShader: `
     varying vec2 vRoad; varying vec3 vBeam;
@@ -241,7 +241,7 @@ function lampLights(transition) {
       vPair = vec3(0.,0.,1.);
       vGlow = tint*2.6*uNight*transition.x*min(1.,pow(1500./away,2.))*(1.-smoothstep(transition.y*.75,transition.y,away));
       gl_Position = projectionMatrix*mv;
-      ${LOGDEPTH}
+      ${VERTEX_DEPTH}
     }`);
 }
 

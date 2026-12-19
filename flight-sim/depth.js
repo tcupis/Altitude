@@ -1,0 +1,75 @@
+import * as T from 'three';
+
+// Scene depth. Where the browser allows it, depth is stored reversed in floating
+// point: near the eye is 1, the far plane 0. That is precise at every range and,
+// unlike logarithmic depth, is worked out by the GPU itself, which can then skip
+// hidden surfaces before shading them. Other browsers keep logarithmic depth.
+export const NEAR = 0.35;
+export const FAR = 700000;
+
+// Reading a stored depth, in either format. viewDepth gives metres along the view
+// axis; logDepth a value from 0 at the eye to 1 at the far plane.
+export const depthGLSL = `
+#ifdef USE_REVERSEDEPTHBUF
+float viewDepth(float raw){return ${(NEAR * FAR).toFixed(1)}/(raw*${(FAR - NEAR).toFixed(2)}+${NEAR});}
+float logDepth(float raw){return raw<=0.?1.:min(1.,log2(1.+viewDepth(raw))/log2(${FAR}.+1.));}
+#else
+float viewDepth(float raw){return exp2(raw*log2(${FAR}.+1.))-1.;}
+float logDepth(float raw){return raw;}
+#endif
+`;
+
+// Drawing order of scenery, for userData.layer. Anything unmarked comes first.
+export const LAYER = { buildings: 1, trees: 2, paving: 3, grounds: 4, terrain: 5 };
+
+// Logarithmic depth set per vertex, for meshes of small faces.
+export const VERTEX_DEPTH = `
+#ifdef USE_LOGDEPTHBUF
+ gl_Position.z=(log2(max(1e-6,1.+gl_Position.w))*logDepthBufFC-1.)*gl_Position.w;
+#endif
+`;
+
+// Shadow maps keep ordinary depth, which is what their readers compare with.
+T.ShaderChunk.depth_frag = T.ShaderChunk.depth_frag.replace(
+  'float fragCoordZ = 0.5 * vHighPrecisionZW[0] / vHighPrecisionZW[1] + 0.5;',
+  `#ifdef USE_REVERSEDEPTHBUF
+    float fragCoordZ = 1. - vHighPrecisionZW[0] / vHighPrecisionZW[1];
+  #else
+    float fragCoordZ = 0.5 * vHighPrecisionZW[0] / vHighPrecisionZW[1] + 0.5;
+  #endif`,
+);
+
+// ?logdepth forces the older format, for testing.
+export function createRenderer(canvas) {
+  // Only one full-screen picture is ever drawn to the canvas itself, so it needs
+  // neither antialiasing nor depth of its own.
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+  if (!gl) throw new Error('WebGL 2 is not available');
+  const forced = new URLSearchParams(location.search).has('logdepth'),
+    reversed = !forced && Boolean(gl.getExtension('EXT_clip_control'));
+  const r = new T.WebGLRenderer({ canvas, context: gl, logarithmicDepthBuffer: !reversed, reverseDepthBuffer: reversed });
+  // three r170 asks for the wrong clip range and leaves the clear value at the near plane.
+  const reverse = () => {
+    const clip = gl.getExtension('EXT_clip_control'),
+      depth = r.state.buffers.depth;
+    clip.clipControlEXT(clip.LOWER_LEFT_EXT, clip.ZERO_TO_ONE_EXT);
+    depth.setClear(0.5);
+    depth.setClear(1);
+  };
+  // Solid things are drawn nearest first and the ground last, so that what is
+  // hidden costs no shading. userData.layer sets the order between kinds.
+  r.setOpaqueSort((a, b) => {
+    if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+    if (a.renderOrder !== b.renderOrder) return a.renderOrder - b.renderOrder;
+    const i = a.object.userData.layer || 0,
+      j = b.object.userData.layer || 0;
+    if (i !== j) return i - j;
+    if (!i && a.material.id !== b.material.id) return a.material.id - b.material.id;
+    return a.z - b.z || a.id - b.id;
+  });
+  if (reversed) {
+    reverse();
+    canvas.addEventListener('webglcontextrestored', reverse);
+  }
+  return r;
+}
