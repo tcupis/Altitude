@@ -1,0 +1,2 @@
+# Store the games byte for byte: each build.py checks the checksum of the version it builds on
+*.html -text

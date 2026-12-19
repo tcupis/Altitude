@@ -1,0 +1,17 @@
+# Raw third-party model downloads; only the processed GLBs are committed.
+/flight-sim/models/src/
+
+# Python
+__pycache__/
+*.pyc
+
+# Logs
+*.log
+*.err
+
+# Editor and system files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store

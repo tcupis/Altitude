@@ -1,12 +1,12 @@
 # Altitude
 
-A desktop WebGL 2 flight simulator. Launch it from the GTJ directory with Python 3.10 or newer.
+A desktop WebGL 2 flight simulator. Launch it from this repository's root directory with Python 3.10 or newer.
 
 ```powershell
 python flight-sim/launch.py
 ```
 
-The launcher serves only the simulator on the loopback interface, opens your browser and prints its URL. Keep the console open while flying. Press Ctrl+C to stop it. If you already serve GTJ over HTTP, open `flight_simulator.html` on that server instead. Browser module and worker restrictions prevent direct file access.
+The launcher serves only the simulator on the loopback interface, opens your browser and prints its URL. Keep the console open while flying. Press Ctrl+C to stop it. If you already serve this directory over HTTP, open `flight_simulator.html` on that server instead. Browser module and worker restrictions prevent direct file access.
 
 ## Weather
 
@@ -81,7 +81,7 @@ Live weather selects **Real time** for the sun position. You can override the cl
 
 ## Checks
 
-Run the aircraft tests from the GTJ directory using Node 20 or newer.
+Run the aircraft tests from the repository root using Node 20 or newer.
 
 ```powershell
 node --experimental-default-type=module flight-sim/tests/physics.mjs
