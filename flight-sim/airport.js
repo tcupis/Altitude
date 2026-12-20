@@ -79,7 +79,7 @@ function canvas(w, h) {
 function texture(c) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 16;
   return t;
 }
 function drawPaths(ctx, paths, closed = false) {

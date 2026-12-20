@@ -14,6 +14,7 @@ export function airframeUniforms(jet) {
   const list = (make) => Array.from({ length: LAMPS }, make);
   return {
     uToE: { value: new THREE.Matrix4() },
+    uMarkSkin: { value: false },
     uLampAt: { value: list(() => new THREE.Vector4()) }, // position, softening radius²
     uLampAim: { value: list(() => new THREE.Vector4(0, 0, 0, -2)) }, // direction, cos of the cone
     uLampColour: { value: list(() => new THREE.Vector3()) },
@@ -124,6 +125,7 @@ function ragged(shader, jet) {
 const HEAD = (jet) => `
 varying vec3 vE;
 uniform mat4 uToE; uniform vec4 uTwist;
+uniform bool uMarkSkin;
 uniform int uDents; uniform vec4 uDentAt[${DENTS}],uDentBy[${DENTS}];
 ${TEAR(jet)}
 ${CUT}
@@ -306,6 +308,14 @@ export function weatherproof(material, uniforms, options = {}) {
     extra?.(shader);
     shader.fragmentShader = HEAD(jet) + "\n" + shader.fragmentShader
       .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);')
+      // Encode opaque airframe coverage in the floating-point scene alpha.
+      // Four samples resolve the extra eight to 0, 2, 4, 6 or 8. The
+      // regular coverage and water signal occupy only the first 1.125.
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+#ifdef OPAQUE
+ if(uMarkSkin)gl_FragColor.a+=8.;
+#endif
+`)
       .replace('#include <emissivemap_fragment>', WEATHER)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
  #ifdef USE_CLEARCOAT

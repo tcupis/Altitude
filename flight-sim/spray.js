@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { uploadActive } from './dynamic-buffer.js';
 import { depthGLSL } from './depth.js';
 
 // Water and snow thrown up from a wet or snowy surface by the wheels, by the jet
@@ -150,7 +151,8 @@ export class Spray {
     this.alive = count;
     this.points.visible = count > 0;
     this.geometry.setDrawRange(0, count);
-    this.position.needsUpdate = this.state.needsUpdate = true;
+    uploadActive(this.position, count);
+    uploadActive(this.state, count);
     this.material.uniforms.height.value = height;
     this.material.uniforms.light.value.setScalar(0.03 + daylight * 0.8);
   }

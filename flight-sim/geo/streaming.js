@@ -1,52 +1,16 @@
 import * as THREE from 'three';
-import { tileKey } from './geodesy.js';
 import { LAYER, VERTEX_DEPTH } from '../depth.js';
 import { terrainUniforms } from '../terrain-material.js';
 import { FAR_SHADOW } from '../shadows.js';
 import { streetDetails } from '../traffic.js';
 
-// A quadtree split or merge must cover the same patch of ground before the
-// outgoing terrain is detached. Requests are independent of display membership.
-export function readyCoverage(wanted, visible, tiles) {
-  const display = new Set(wanted);
-  const descendants = (keys) => {
-    const groups = new Map();
-    for (const key of keys) {
-      const tile = tiles.get(key);
-      for (let z = tile.z - 1; z >= 11; z--) {
-        const shift = tile.z - z;
-        const parent = tileKey(z, tile.x >> shift, tile.y >> shift);
-        if (!groups.has(parent)) groups.set(parent, []);
-        groups.get(parent).push(key);
-      }
-    }
-    return groups;
-  };
-  const incoming = descendants(wanted), outgoing = descendants(visible);
-  for (const key of visible) {
-    const finer = incoming.get(key);
-    if (!finer || !tiles.get(key).vector) continue;
-    if (finer.some(k => !tiles.get(k).vector)) {
-      for (const k of finer) display.delete(k);
-      display.add(key);
-    }
-  }
-  for (const key of wanted) {
-    const finer = outgoing.get(key);
-    if (!finer || tiles.get(key).vector || !finer.some(k => tiles.get(k).vector)) continue;
-    display.delete(key);
-    for (const k of finer) display.add(k);
-  }
-  return display;
-}
-
 // Opaque screen-door coverage retains depth writes and doesn't require sorting
 // thousands of transparent faces. Each object carries one stable timing offset.
 const DITHER = 'fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))';
 const COVERAGE = `
-  float reachFar = transition.y * (1. - .21 * arrival);
+  float reachFar = transition.y * (1. - .16 * arrival);
   // Towers (the first to arrive) stay solid almost to the limit.
-  coverage = (1. - smoothstep(reachFar * mix(.93,.74,smoothstep(0.,.08,arrival)), reachFar, sceneRange)) * smoothstep(.52*arrival, .52*arrival+.48, transition.x);`;
+  coverage = (1. - smoothstep(reachFar * mix(.89,.70,smoothstep(0.,.08,arrival)), reachFar, sceneRange)) * smoothstep(.42*arrival, .42*arrival+.58, transition.x);`;
 
 // Buildings and trees are made of small faces, so logarithmic depth can be set
 // per vertex. The fragment shader then leaves depth alone and the GPU can skip
@@ -85,7 +49,10 @@ export function buildingMaterial(transition) {
         vec3 scenePoint = (modelMatrix * vec4(transformed,1.)).xyz;
         float sceneRange = length(vec3(scenePoint.xz,1.15*(scenePoint.y-transition.z)));
         vFacade = facade*.0625; vTint = pow(tint.rgb,vec3(2.2)); vTint = mix(vec3(dot(vTint,vec3(.3,.59,.11))),vTint,.74); vStyle = floor(tint.a*255.+.5); vUp = normal.y;
-        ${COVERAGE}`);
+        ${COVERAGE}
+        // High rises (zero arrival delay) retain solid silhouettes longer.
+        float tower=1.-smoothstep(0.,.08,arrival);
+        coverage+=tower*coverage*(1.-coverage)*.75;`);
     shader.fragmentShader =
       `uniform float uNight,uLight,uSnow,uWetness; varying float coverage; varying vec2 vFacade; varying vec3 vTint; varying float vUp;
        flat varying float vStyle;\n${HASH}\n` +
@@ -129,13 +96,19 @@ export function buildingMaterial(transition) {
             // Lit rooms at night. Offices light whole floors, homes single rooms.
             float whole = cellHash(vec2(cell.y,floor(cell.x/9.))+3.);
             // Some blocks are busy, most are nearly dark.
-            float busy = cellHash(vec2(floor(cell.x/37.),vStyle+11.)+floor(vTint.rg*90.));
+            // At distance keep occupancy tied to the building tint, not
+            // the window cell passing through the pixel.
+            vec2 block=floor(vTint.rg*90.);
+            float busy = cellHash(vec2(floor(cell.x/37.),vStyle+11.)+block);
+            busy=mix(busy,cellHash(block+vec2(0.,vStyle+11.)),blur);
             busy = .25+1.5*busy*busy;
             float share0 = (vStyle<1.5 ? .22 : vStyle<3.5 ? .24 : .10)*busy;
             float chance = vStyle>1.5&&vStyle<3.5 ? id*.45+whole*.55 : id;
             float lit = mix(step(1.-share0,chance),share0*.75,blur);
             vec3 warm = mix(vec3(1.,.62,.30),vec3(1.,.86,.66),vStyle<1.5 ? id*.6 : .55+.45*whole);
-            glow = warm*pane*lit*(.45+.9*fract(id*17.3))*(shop>0.?1.6:1.);
+            // Average the remaining room variation beyond pixel resolution.
+            warm=mix(warm,vec3(1.,.74,.48),blur);
+            glow = warm*pane*lit*mix(.45+.9*fract(id*17.3),.9,blur)*(shop>0.?1.6:1.);
           } else if(vStyle < .5){
             // Flat roofs: felt seams and weathering.
             vec2 q = vFacade;
@@ -333,6 +306,15 @@ export function sceneryDetails(data) {
     buildings.setDrawRange(0, trim ? Infinity : data.levels[level - 1]);
   };
   group.userData.streets = streetDetails(data, group, transition, owned);
+  // The tile moves with the local origin. Within it, traffic and trees
+  // animate in shaders and all local transforms stay fixed.
+  const bounds = new THREE.Sphere(), part = new THREE.Sphere();
+  group.traverse((object) => {
+    object.updateMatrix();
+    object.matrixAutoUpdate = false;
+    if (object.geometry) bounds.union(part.copy(object.geometry.boundingSphere).applyMatrix4(object.matrix));
+  });
+  group.userData.bounds = bounds;
   group.userData.transition = transition.value;
   group.userData.dispose = () => owned.forEach((o) => o.dispose());
   return group;

@@ -212,6 +212,7 @@ vec3 waterSky(vec3 direction,float roughness){
 
 // Close-range breakup of the photo texture, stronger on vegetation.
 const groundDetail = `#include <map_fragment>
+vec4 surface0=texture2D(dataMap,vMapUv);
 {
  if(handoff.w < 1.){
   vec2 uv = vMapUv*handoff.z+handoff.xy;
@@ -225,9 +226,14 @@ const groundDetail = `#include <map_fragment>
   float variation=texture2D(detailMap,vSurfacePos.xz/420.+uDrift/420.).r;
   diffuseColor.rgb=mix(before,diffuseColor.rgb,smoothstep(.3*variation,.7+.3*variation,handoff.w));
  }
- vec4 surface0=texture2D(dataMap,vMapUv);
+
  float away=length(vViewPosition);
- float near0=1.-smoothstep(300.,9000.,away);
+ // Recover broad land contrast at cruise before atmospheric attenuation.
+ // Preserve the luminance of water and keep deep shadows above black.
+ float distantLand=smoothstep(2500.,16000.,away)*(1.-surface0.r);
+ float brightness=dot(diffuseColor.rgb,vec3(.2126,.7152,.0722));
+ diffuseColor.rgb*=1.+distantLand*clamp((brightness-.16)*.42,-.055,.10);
+ float near0=1.-smoothstep(300.,11200.,away);
  if(near0>0.){
   vec2 q=vSurfacePos.xz+uDrift;
   vec4 a=texture2D(detailMap,q/32.),b=texture2D(detailMap,q/128.),w=texture2D(detailMap,q/1024.);
@@ -243,8 +249,9 @@ const groundDetail = `#include <map_fragment>
   if(close0>0.){
    vec4 f=texture2D(detailMap,q/4.),g=texture2D(detailMap,q*1.6180/2.);
    diffuseColor.rgb*=1.+((f.a-.5)*.75+(g.a-.5)*.5)*close0*(1.-surface0.r);
-   float row=sin(dot(q,normalize(vec2(w.r-.5,w.g-.5)+.001))*2.4);
-   diffuseColor.rgb*=1.+row*.07*field*close0;
+   float phase=dot(q,normalize(vec2(w.r-.5,w.g-.5)+.001))*2.4;
+   float resolvedRows=1.-smoothstep(1.,3.14,fwidth(phase));
+   diffuseColor.rgb*=1.+sin(phase)*.07*field*close0*resolvedRows;
   }
  }
  float land=1.-smoothstep(.08,.6,surface0.r);
@@ -260,7 +267,14 @@ const groundDetail = `#include <map_fragment>
 const waterShading = `
 float waterTrace=0.;
 {
- vec4 lights=texture2D(dataMap,vMapUv);
+ vec4 lights=surface0;
+ if(uNight>0.){
+  // The coarser light mip stores neighbourhood density, including unlit
+  // gaps between roads. It supplies a diffuse halo across the whole map.
+  float district=textureLod(dataMap,vMapUv,4.).g;
+  outgoingLight+=vec3(1.,.56,.29)*district*uNight*.085*smoothstep(900.,8500.,length(vViewPosition))
+    *(1.-lights.r);
+ }
  if(uNight>0.&&lights.g>.02){
   // Street and building light: pools under the lamps close by, and beyond the
   // lamps a sparkle that stands in for them.
@@ -269,11 +283,15 @@ float waterTrace=0.;
   float sparkle=beyond>0. ? smoothstep(.42,.8,texture2D(detailMap,q/17.).g)*smoothstep(.3,.7,texture2D(detailMap,q/97.).r) : 0.;
   vec3 tint=mix(vec3(1.,.48,.16),vec3(1.,.8,.55),smoothstep(.45,.75,texture2D(detailMap,q/400.).b));
   float pool=pow(lights.g,1.5);
-  outgoingLight+=tint*mix(pool*(diffuseColor.rgb*2.6+.05),vec3(pow(lights.g,2.2)*(.05+1.2*sparkle)),beyond)*uNight*(1.-lights.r);
+  // Unresolved lamps merge into a warm glow in humid air. Retain individual
+  // points nearby and let the aerial perspective pass attenuate the result.
+  float scatter=beyond*smoothstep(.000018,.00014,uHaze);
+  float distant=pow(lights.g,2.2)*mix(.05+1.2*sparkle,.22,scatter*.65);
+  outgoingLight+=tint*mix(pool*(diffuseColor.rgb*2.6+.05),vec3(distant),beyond)*uNight*(1.-lights.r);
  }
 }
 {
- vec4 surface=texture2D(dataMap,vMapUv);
+ vec4 surface=surface0;
  // Streams on hillsides and cliff edges are not mirrors.
  float level=inverseTransformDirection(normalize(vNormal),viewMatrix).y;
  // Smoothed terrain normals lean towards a cliff even on flat sea triangles.
@@ -305,6 +323,8 @@ float waterTrace=0.;
   vec4 swellX=texture2D(waveMap,advected/512.);
   vec4 swellZ=texture2D(waveMap,advected.yx/256.+vec2(.17,.43));
   vec2 slope=mix(waveSlope(swellZ).yx,waveSlope(swellX),windX)*swellFade;
+  // Retain the kilometre-scale variation when individual waves fall below a pixel.
+  slope+=(broad.rg-.5)*.24*ocean*(1.-smoothstep(120.,900.,footprint));
   vec2 q=warped+travel*.5;
   vec4 diagonal=texture2D(waveMap,vec2(q.x+q.y,q.y-q.x)/128.+.19);
   vec2 diagSlope=waveSlope(diagonal);
@@ -328,6 +348,7 @@ float waterTrace=0.;
   vec3 shallows=mix(vec3(.026,.111,.104),vec3(.065,.143,.112),broad.b);
   vec3 deep=mix(vec3(.009,.040,.073),vec3(.014,.059,.096),broad.g);
   vec3 seaBody=mix(shallows,deep,smoothstep(.03,.88,depth));
+  seaBody+=vec3(.018,.068,.048)*(1.-smoothstep(.02,.36,depth))*smoothstep(.27,.72,eddy.g);
   vec3 riverBody=mix(vec3(.029,.065,.047),vec3(.049,.087,.065),broad.b);
   riverBody*=1.-bank*.32;
   vec3 body=mix(riverBody,seaBody,ocean);
@@ -337,7 +358,9 @@ float waterTrace=0.;
   // continuous highlight intensity as the solar elevation approaches zero.
   vec3 H=normalize(L+V);
   float NH=max(dot(N,H),0.),NL=max(dot(N,L),0.);
-  float a2=r*r*r*r;
+  // Broaden unresolved glints using the variation of the surface normal.
+  float variance=dot(slope,slope)*(1.-fineFade);
+  float a2=min(.16,r*r*r*r+.015*variance);
   float d=NH*NH*(a2-1.)+1.;
   float ggx=a2/(3.14159*d*d);
   float fh=.02+.98*pow(1.-max(dot(H,V),0.),5.);
@@ -365,6 +388,7 @@ float waterTrace=0.;
   float flecks=smoothstep(.49,.75,ripple.a+diagSlope.y*.14);
   float whitecap=smoothstep(.37,.69,crest)*smoothstep(.30,.66,windTexture)
    *smoothstep(.13,.29,uRough)*ocean*midFade*(.2+.60*uStorm)*mix(.19,flecks,fineFade);
+  whitecap+=ocean*(1.-midFade)*smoothstep(.15,.33,uRough)*(.005+.025*uStorm)*windTexture;
   float foam=min(.83,surf+whitecap);
   water=mix(water,vec3(.64,.76,.77)*(.075+uLight*.85),foam);
   outgoingLight=mix(outgoingLight,water,wet);

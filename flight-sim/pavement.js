@@ -21,7 +21,9 @@ vec3 asphalt(vec2 p,vec3 base){
  float lane=abs(fract(p.y/3.75)-.5)*3.75;
  k*=1.-.16*line(lane-1.875,.035)*seen(.5);
  float repair=step(.79,texture2D(detailMap,floor(p/vec2(47.,7.5))*vec2(.137,.311)).r);
- k*=1.-.12*repair;
+ k*=1.-.12*repair*seen(15.);
+ // Small chips beside worn seams, filtered away before the seam disappears.
+ k*=1.-.18*smoothstep(.64,.82,mid.a)*smoothstep(1.68,1.86,lane)*seen(.9);
  return base*k;
 }
 vec3 concrete(vec2 p,vec3 base){
@@ -30,6 +32,7 @@ vec3 concrete(vec2 p,vec3 base){
  float k=.88+.16*(texture2D(detailMap,slab*.173).g-.5)+.18*wide.b+.12*(mid.r-.5)+(fine.a-.5)*.2*seen(.15);
  vec2 d=abs(fract(p/7.5)-.5)*7.5-3.75;
  k*=1.-.45*max(line(d.x,.03),line(d.y,.03))*seen(.6);
+ k*=1.-.11*smoothstep(-.25,-.02,max(d.x,d.y))*(.4+mid.a)*seen(1.5);
  // Oil and tyre stains.
  k*=1.-.22*smoothstep(.60,.76,texture2D(detailMap,p/23.).g);
  return base*k;
@@ -38,7 +41,8 @@ vec3 turf(vec2 p,vec3 base){
  vec4 blade=texture2D(detailMap,p*.71),tuft=texture2D(detailMap,p/3.1),mid=texture2D(detailMap,p/19.),wide=texture2D(detailMap,p/211.);
  float k=.74+.30*mid.r+.22*wide.g+((blade.a-.5)*.75+(tuft.a-.5)*.6)*seen(.25);
  // Mown strips.
- k*=1.+.045*sign(sin(p.y*.2094))*seen(8.);
+ k*=1.+.045*clamp(8.*sin(p.y*.2094+.08*(mid.g-.5)),-1.,1.)*seen(8.);
+ k*=1.-.16*smoothstep(.58,.82,tuft.r)*seen(.8);
  vec3 c=mix(base*vec3(1.12,1.0,.74),base*vec3(.88,1.0,.92),smoothstep(.34,.64,wide.b));
  return c*k;
 }`;
@@ -52,7 +56,14 @@ float paint(vec2 e,float len){
  a=max(a,bar(e,vec2(1.,1.2),vec2(2.8,48.8),w));
  // Threshold piano keys, each side of the centreline.
  if(m>1.6&&m<22.4)a=max(a,bar(vec2(e.x,mod(m-1.8,3.4)),vec2(7.,0.),vec2(37.,1.8),w));
- if(e.x>165.){float s=mod(e.x-175.,60.);a=max(a,bar(vec2(s,m),vec2(0.,-1.),vec2(30.,.45),w));}
+ // Integrate the stripe over a pixel instead of letting distant dashes alias.
+ if(e.x>165.){
+  float s=mod(e.x-160.,60.)-30.;
+  float dash=clamp((min(s+w.x*.5,15.)-max(s-w.x*.5,-15.))/w.x,0.,1.);
+  dash=mix(dash,.5,smoothstep(15.,60.,w.x));
+  float stripe=clamp((min(m+w.y*.5,.45)-max(m-w.y*.5,-.45))/w.y,0.,1.);
+  a=max(a,dash*stripe);
+ }
  a=max(a,bar(vec2(e.x,m),vec2(400.,9.),vec2(460.,17.),w));
  for(int k=0;k<5;k++){
   float x=k==0?150.:float(k)*150.+150.,n=k==0?3.:k<3?2.:1.;
@@ -145,9 +156,14 @@ export function runwayMaterial(ids, length) {
     float rubber=clamp(zone*tracks*(.35+1.1*streak),0.,.88);
     tar=mix(tar,vec3(.020,.020,.022),rubber);
     float mark=paint(e,size.x);
+    vec2 numberDx=dFdx(e)/vec2(80.,80.),numberDy=dFdy(e)/vec2(80.,80.);
+    vec2 numberFootprint=abs(numberDx)+abs(numberDy);
     if(e.x>50.&&e.x<130.){
       vec2 uv=vec2((e.x-50.)/80.,(e.y-5.)/40.);
-      if(uv.y>0.&&uv.y<1.)mark=max(mark,smoothstep(.35,.65,texture2D(numerals,vec2(uv.x,1.-(1.-uv.y+far0)*.5)).r));
+      if(uv.y>0.&&uv.y<1.){
+        float ink=textureGrad(numerals,vec2(uv.x,1.-(1.-uv.y+far0)*.5),numberDx,numberDy).r;
+        mark=max(mark,mix(smoothstep(.35,.65,ink),ink,smoothstep(.015,.08,max(numberFootprint.x,numberFootprint.y))));
+      }
     }
     float worn=texture2D(detailMap,vMetre/2.7).a*.6+texture2D(detailMap,vMetre*1.9).b*.4;
     mark*=mix(1.,smoothstep(.22,.46,worn),.55)*(1.-rubber*.55);

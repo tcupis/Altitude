@@ -1611,8 +1611,30 @@ function drawSnd(t, s) {
 function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase = 0, action = null, bezel = 0.024 }) {
   box(f.s, w + bezel, h + bezel * 1.25, 0.022, x, y, 0.011, M.bezel);
   const t = canvas(cw, ch);
-  t.texture.anisotropy = 8;
+  t.texture.anisotropy = 16;
   const mat = new THREE.MeshBasicMaterial({ map: t.texture, toneMapped: false });
+  // The upper bezel shades the glass. Keep the reflection in the existing
+  // display draw so the glass never interferes with pointer picking.
+  const displayLight = { value: 0 };
+  mat.customProgramCacheKey = () => 'flight-display-glass';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.displayLight = displayLight;
+    shader.vertexShader = 'varying vec3 panelEye;\n' + shader.vertexShader.replace(
+      '#include <project_vertex>',
+      '#include <project_vertex>\n panelEye = transpose(mat3(modelViewMatrix)) * (-mvPosition.xyz);',
+    );
+    shader.fragmentShader = 'varying vec3 panelEye; uniform float displayLight;\n' + shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#include <map_fragment>
+       vec2 border = min(vMapUv,1.-vMapUv);
+       float inset = smoothstep(0.,.032,min(border.x,border.y));
+       vec3 look = normalize(panelEye);
+       float grazing = pow(1.-clamp(look.z,0.,1.),3.);
+       float skyBand = smoothstep(.62,1.08,vMapUv.y-look.y*.45);
+       diffuseColor.rgb *= mix(.84,1.,inset);
+       diffuseColor.rgb += vec3(.66,.81,1.)*displayLight*inset*skyBand*(.008+.035*grazing);`,
+    );
+  };
   const mesh = flatPlane(f.d, w, h, x, y, 0.0235, mat);
   mesh.name = name;
   if (action) mesh.userData.action = action;
@@ -1620,6 +1642,7 @@ function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase 
   return {
     t,
     mesh,
+    displayLight,
     every,
     phase,
     draw: (s) => {
@@ -1655,6 +1678,9 @@ function buildCockpit(jet) {
   // sun in deck axes and `beam` says how much of it comes through the cloud.
   c.brightness = (v, sun, beam = 0) => {
     c.cockpit.userData.daylight = v;
+    for (const instrument of c.instruments) {
+      if (instrument.displayLight) instrument.displayLight.value = v * (.45 + .55 * beam);
+    }
     if (!sun) {
       sky.intensity = 2.3 * v;
       illumination.intensity = 1.5 * v;

@@ -139,7 +139,7 @@ vec3 surfaceReflection(vec3 rgb,vec3 p,vec3 d,vec3 n,float r,float mask,bool wat
    float thickness=clamp(.19+sceneR*.005,.19,1.5);
    if(error>=0.&&error<thickness&&elevation>.12&&hi>.3) {
     vec4 reflected=texture2D(terrain,q);
-    if(reflected.a>.995&&(!water||reflected.a<1.002)) {
+    if(reflected.a>.995&&(!water||reflected.a<1.002||reflected.a>=2.)) {
      float edge=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
      float weight=smoothstep(.006,.065,edge)*(1.-smoothstep(reach*.5,reach,hi))
        *smoothstep(.12,.5,elevation)*(1.-smoothstep(thickness*.35,thickness,error));

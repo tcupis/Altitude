@@ -1,4 +1,5 @@
-import { readyCoverage, sceneryDetails } from './geo/streaming.js';
+import { readyCoverage } from './geo/coverage.js';
+import { sceneryDetails } from './geo/streaming.js';
 import * as THREE from 'three';
 import { LAYER } from './depth.js';
 import {
@@ -102,30 +103,29 @@ function makeFallbackMaterial() {
 }
 
 // Compute the tile centre's east/up/south basis in the moving aircraft ENU frame.
-function placeTile(tile, frame) {
-  const flat = frame.lat * RAD,
-    tlat = tile.space.lat * RAD;
+function placeTile(tile, frame, cf, sf) {
+  if (tile.originLat === frame.lat && tile.originLon === frame.lon) return;
+  tile.originLat = frame.lat;
+  tile.originLon = frame.lon;
   const dlon = (tile.space.lon - frame.lon) * RAD;
-  const cf = Math.cos(flat),
-    sf = Math.sin(flat),
-    ct = Math.cos(tlat),
-    st = Math.sin(tlat);
+  const ct = tile.cosLat, st = tile.sinLat;
   const cd = Math.cos(dlon),
     sd = Math.sin(dlon);
-  const centre = frame.project(tile.space.lat, tile.space.lon, 0);
+  // Same sea-level projection as navigation.projector, using the basis above.
+  const x = ct * cd;
   tile.group.matrix.set(
     cd,
     ct * sd,
     st * sd,
-    centre.x,
+    RADIUS * ct * sd,
     -cf * sd,
     sf * st + cf * ct * cd,
     -sf * ct + cf * st * cd,
-    centre.y,
+    RADIUS * (sf * st + cf * x) - RADIUS,
     -sf * sd,
     sf * ct * cd - cf * st,
     sf * st * cd + cf * ct,
-    centre.z,
+    RADIUS * (sf * x - cf * st),
     0,
     0,
     0,
@@ -158,6 +158,10 @@ export class World {
     this.fallbackMaterial = makeFallbackMaterial();
     this.wanted = new Set();
     this.retiring = new Set();
+    this.hiddenDetails = [];
+    this.detailBounds = new THREE.Sphere();
+    this.frustum = new THREE.Frustum();
+    this.clip = new THREE.Matrix4();
     this.blending = new Map();
     this.workers = [];
     const count = clamp(Math.floor((navigator.hardwareConcurrency || 4) / 2), 2, 4);
@@ -242,6 +246,8 @@ export class World {
       x,
       y,
       space,
+      cosLat: Math.cos(space.lat * RAD),
+      sinLat: Math.sin(space.lat * RAD),
       key: tileKey(z, x, y),
       dem: false,
       vector: false,
@@ -264,6 +270,7 @@ export class World {
     tile.group.matrixAutoUpdate = false;
     tile.group.name = `Scenery ${tile.key}`;
     tile.mesh = new THREE.Mesh(makeTerrainGeometry(tile, tile.heights, tile.size), this.fallbackMaterial);
+    tile.mesh.matrixAutoUpdate = false; // The parent tile supplies the transform.
     tile.mesh.receiveShadow = tile.mesh.castShadow = true;
     tile.mesh.userData.layer = LAYER.terrain;
     tile.group.add(tile.mesh);
@@ -282,18 +289,20 @@ export class World {
     const lod = quality === 2 ? 1.5 : quality === 1 ? 2.15 : 2.7;
     // Bound the extra ring by local Mercator tile width near the poles.
     const unit = Math.min(1, scale / (8192 * 3000));
-    const far = [5400,7400,9900][quality] * unit * weatherScale;
+    const far = [5400,7900,11200][quality] * unit * weatherScale;
     const near = [0,2200,3100][quality] * unit * weatherScale;
     this.targetRange = far;
     this.range ??= far;
     const heading = frame.heading * RAD;
+    const eastward = Math.sin(heading), northward = Math.cos(heading);
+    const origins = [];
     const newVisible = new Set();
     const nextQueue = [];
     const visit = (z, unwrappedX, y) => {
       const n = 2 ** z;
       if (y < 0 || y >= n) return;
       const span = scale / n;
-      const [ox, oy] = tileXY(frame.lat, frame.lon, z);
+      const [ox, oy] = origins[z] ??= tileXY(frame.lat, frame.lon, z);
       const dx = Math.max(0, unwrappedX - ox, ox - unwrappedX - 1) * span;
       const dy = Math.max(0, y - oy, oy - y - 1) * span;
       const distance = Math.hypot(dx, dy);
@@ -314,9 +323,12 @@ export class World {
       tile.lastUsed = this.tick;
       if (this.workers.length && !tile.pending && (!tile.attempted || performance.now() >= tile.retryAt)) {
         const east = (unwrappedX + .5 - ox) * span, south = (y + .5 - oy) * span;
-        const ahead = east * Math.sin(heading) - south * Math.cos(heading);
+        const ahead = east * eastward - south * northward;
         const priority = distance - clamp(ahead * .28, -1800, 1800);
-        nextQueue.push({ tile, priority: priority + (tile.attempted ? 10000 : 0) });
+        // Fill empty ground before retrying imagery on already mapped
+        // tiles. A failed first request should still retain local priority.
+        const retryPenalty = !tile.attempted ? 0 : tile.vector ? radius + 5000 : 2500;
+        nextQueue.push({ tile, priority: priority + retryPenalty });
       }
     };
     const [ox, oy] = tileXY(frame.lat, frame.lon, rootZ);
@@ -348,13 +360,23 @@ export class World {
 
   finishBlend(tile) {
     if (!this.blending.delete(tile)) return;
+    if (tile.previousMap) {
+      tile.previousMap.dispose();
+      tile.previousMap.image?.close();
+      tile.previousMap = null;
+    }
     const blend = tile.material.userData.blend;
     blend.handoff.value.w = 1;
     for (let i=0;i<4;i++) blend['prior'+i].value = tile.material.map;
   }
 
   updateCoverage() {
-    const next = readyCoverage(this.wanted, this.visible, this.tiles);
+    const next = readyCoverage(this.wanted, this.visible, this.tiles, this.imagery);
+    if (next.size === this.visible.size) {
+      let same = true;
+      for (const key of next) if (!this.visible.has(key)) { same = false; break; }
+      if (same) return;
+    }
     for (const key of this.visible) {
       if (next.has(key)) continue;
       const tile = this.tiles.get(key);
@@ -414,8 +436,30 @@ export class World {
   }
 
   castScenery(on) {
+    this.drawingShadows = true;
     for (const tile of this.tiles.values())
       if (tile.details) for (const mesh of tile.details.children) mesh.castShadow = on && !mesh.userData.plain;
+  }
+
+  // Reject whole groups before Three walks individual buildings, trees and
+  // traffic. The main camera cannot decide what casts a shadow or reflects.
+  cullDetails(camera) {
+    if (this.drawingShadows) return;
+    this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const key of this.visible) {
+      const tile = this.tiles.get(key), group = tile.details;
+      if (!group?.visible) continue;
+      this.detailBounds.copy(group.userData.bounds).applyMatrix4(tile.group.matrix);
+      if (!this.frustum.intersectsSphere(this.detailBounds)) {
+        group.visible = false;
+        this.hiddenDetails.push(group);
+      }
+    }
+  }
+
+  restoreDetails() {
+    for (const group of this.hiddenDetails) group.visible = true;
+    this.hiddenDetails.length = 0;
   }
 
   applyResult(result) {
@@ -427,6 +471,12 @@ export class World {
       return;
     }
     tile.pending = false;
+    if (!this.wanted.has(tile.key) && !this.visible.has(tile.key) && !this.retiring.has(tile)) {
+      result.texture?.close();
+      result.data?.close();
+      tile.attempted = false;
+      return;
+    }
     if (tile.jobImagery !== this.imagery) {
       // The settings changed while the worker was loading this tile. Keep its
       // previous visible map and schedule a replacement in the new mode.
@@ -449,8 +499,11 @@ export class World {
     }
     const keepPhoto = tile.photo && tile.vector && !result.photo;
     if ((!tile.vector || result.vector) && !keepPhoto) {
-      const initial = !tile.material && this.visible.has(tile.key);
-      this.disposeTexture(tile);
+      const visible = this.visible.has(tile.key);
+      const initial = !tile.material && visible;
+      // Hold just the old colour texture while an imagery upgrade fades in.
+      const previous = visible && result.data && tile.material?.map;
+      this.disposeTexture(tile, Boolean(previous));
       const texture = new THREE.Texture(result.texture);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.flipY = false;
@@ -466,6 +519,10 @@ export class World {
       tile.photo = result.photo;
       tile.imagery = this.imagery;
       if (initial) this.blendFrom(tile,[{material:this.fallbackMaterial}],5);
+      if (previous) {
+        this.blendFrom(tile, [{ material: { map: previous } }], 1);
+        tile.previousMap = previous;
+      }
     } else {
       result.texture.close();
       result.data?.close();
@@ -478,7 +535,7 @@ export class World {
         tile.details = null;
       }
       const details = result.details;
-      if (details?.positions.length || details?.trees || details?.cars?.length) {
+      if (details?.positions.length || details?.trees || details?.cars?.length || details?.lamps?.length) {
         tile.details = sceneryDetails(details);
         if (previous) tile.details.userData.transition.copy(previous);
         tile.group.add(tile.details);
@@ -496,13 +553,15 @@ export class World {
     } else tile.retryCount = 0;
   }
 
-  disposeTexture(tile) {
+  disposeTexture(tile, keepMap = false) {
     if (!tile.material) return;
     this.finishBlend(tile);
     for (const [other,sources] of this.blending) if (sources.includes(tile)) this.finishBlend(other);
     const texture = tile.material.map;
-    texture.dispose();
-    texture.image?.close();
+    if (!keepMap) {
+      texture.dispose();
+      texture.image?.close();
+    }
     const data = tile.material.userData.dataMap;
     if (data) {
       data.dispose();
@@ -523,6 +582,7 @@ export class World {
   update(frame, dt) {
     if (this.disposed || !Number.isFinite(frame.lat) || !Number.isFinite(frame.lon)) return;
     this.tick++;
+    this.drawingShadows = false;
     const imagery = frame.imagery === 'classic' ? 'classic' : 'enhanced';
     if (imagery !== this.imagery) {
       this.imagery = imagery;
@@ -560,22 +620,24 @@ export class World {
       mapped = 0,
       buildings = 0,
       trees = 0;
+    const cf = Math.cos(frame.lat * RAD), sf = Math.sin(frame.lat * RAD);
+    const reach = [1300, 2000, 2700][quality],
+      trim = [350, 500, 700][quality],
+      least = [0.0034, 0.0024, 0.0017][quality];
     for (const key of this.visible) {
       const tile = this.tiles.get(key);
-      placeTile(tile, frame);
+      placeTile(tile, frame, cf, sf);
       if (tile.details) {
         const transition = tile.details.userData.transition;
         transition.set(Math.min(1, transition.x + dt / 1.65), this.range, frame.alt);
         // A little slack stops a tile on the boundary from switching back and forth.
         const m = tile.group.matrix.elements,
-          away = Math.hypot(m[12], m[13], m[14]),
-          reach = [1300, 2000, 2700][quality],
-          trim = [350, 500, 700][quality];
+          away = Math.hypot(m[12], m[13], m[14]);
         if (away < reach) tile.sharp = true;
         else if (away > reach * 1.12) tile.sharp = false;
         // Buildings under about two pixels are left out.
         const edge = Math.max(0, away - tile.space.span * 0.6);
-        tile.details.userData.detail(tile.sharp, edge < trim, edge * [0.0034, 0.0026, 0.002][quality]);
+        tile.details.userData.detail(tile.sharp, edge < trim, edge * least);
         tile.details.userData.streets(edge, terrainUniforms.uNight.value);
       }
       if (tile.dem) terrain++;
@@ -584,19 +646,20 @@ export class World {
       trees += tile.trees;
     }
     for (const tile of this.retiring) {
-      placeTile(tile,frame);
+      placeTile(tile, frame, cf, sf);
       const fade = tile.details?.userData.transition;
       if (fade && (fade.x = Math.max(0,fade.x - dt / 1.65)) > 0) continue;
       this.root.remove(tile.group);
       this.retiring.delete(tile);
     }
     const limit = Math.max(CACHE_LIMIT, this.wanted.size + 16);
-    if (this.tiles.size > limit) {
+    if (this.tiles.size > limit && (this.tick % 15 === 0 || this.tiles.size > limit + 32)) {
       const sampled = new Set([...this.blending.values()].flat());
       const stale = [...this.tiles.values()]
         .filter((tile) => !this.visible.has(tile.key) && !this.wanted.has(tile.key) && !this.retiring.has(tile) && !sampled.has(tile) && !tile.pending)
         .sort((a, b) => a.lastUsed - b.lastUsed);
-      while (this.tiles.size > limit && stale.length) this.disposeTile(stale.shift());
+      const remove = Math.min(stale.length, this.tiles.size - limit, 8);
+      for (let i = 0; i < remove; i++) this.disposeTile(stale[i]);
     }
     this.stats =
       `${terrain}/${this.visible.size} DEM · ${mapped} map · ${buildings} bldgs · ${trees} trees` +

@@ -287,7 +287,6 @@ export class Landmarks {
     this.scene = scene;
     this.world = world;
     this.tmp = new T.Vector3();
-    this.material = buildingMaterial({ value: new T.Vector3(1, 1e7, 0) });
     this.items = specs.map(([name, lat, lon, type, height, heading, clear, span, around = []]) => ({ name, lat, lon, type, height, heading, clear, span, around }));
     world.setExclusions(this.items.flatMap(({ lat, lon, heading, clear, span, around }) => [
       { lat, lon, heading, radius: clear, ...span },
@@ -299,13 +298,17 @@ export class Landmarks {
   }
   update(frame) {
     for (const item of this.items) {
-      const p = frame.project(item.lat, item.lon, item.span ? item.span.base : this.world.ground(item.lat, item.lon), this.tmp);
-      const near = p.x * p.x + p.z * p.z < max(45000, item.height * 110) ** 2;
+      // Reject remote landmarks before querying terrain. Include curvature so
+      // a point on the far side of the globe cannot appear to be nearby.
+      const p = frame.project(item.lat, item.lon, 0, this.tmp);
+      const range = max(45000, item.height * 110) * (frame.quality === 2 ? 1.32 : 1.2);
+      const near = p.lengthSq() < (range + 1200) ** 2;
       if (near && !item.mesh) {
         // Built on first approach, so distant cities cost nothing.
         const shape = new Shape();
         build[item.type](shape);
-        item.mesh = shape.mesh(this.material);
+        item.transition = new T.Vector3(1, range, frame.alt);
+        item.mesh = shape.mesh(buildingMaterial({ value: item.transition }));
         item.mesh.name = item.name;
         item.mesh.userData.landmark = item.name;
         item.mesh.rotation.y = -item.heading * RAD;
@@ -313,7 +316,11 @@ export class Landmarks {
       }
       if (!item.mesh) continue;
       item.mesh.visible = near;
-      if (near) item.mesh.position.copy(p);
+      if (near) {
+        item.transition.set(1, range, frame.alt);
+        const height = item.span ? item.span.base : this.world.ground(item.lat, item.lon);
+        frame.project(item.lat, item.lon, height, item.mesh.position);
+      }
     }
   }
   dispose() {
@@ -321,8 +328,8 @@ export class Landmarks {
       if (mesh) {
         this.scene.remove(mesh);
         mesh.geometry.dispose();
+        mesh.material.dispose();
       }
-    this.material.dispose();
     this.items.length = 0;
   }
 }

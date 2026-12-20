@@ -115,7 +115,7 @@ export class View {
     this.model = lit(.32);
     this.model.environmentIntensity = 1.32;
     this.deck = lit(0.6);
-    // The aircraft's shadow map is drawn first each frame, in every view, so the
+    // The aircraft's shadow map is drawn first when needed, so the
     // ground can use it. This camera sees nothing: only the shadow pass runs.
     this.blind = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 1);
     this.blind.position.y = -1e6;
@@ -132,6 +132,8 @@ export class View {
     this.spray = new Spray(this.atmos.vapour, this.atmos.land.depthTexture);
     this.wreckage = new Wreckage(this.model, this.atmos.vapour, this.atmos.land.depthTexture);
     this.sunDeck = new T.Vector3();
+    this.cityCentre = new T.Vector3();
+    this.cityLight = new T.Vector4();
     this.moving = new T.Vector3();
     this.air = new T.Vector3();
     this.daylight = new T.Color();
@@ -191,8 +193,12 @@ export class View {
     this.scene.add(this.shadow);
   }
   resize() {
-    this.r.setPixelRatio(Math.min(devicePixelRatio, [0.85, 1.25, 1.7][this.frame.quality]) * this.scale);
-    this.r.setSize(innerWidth, innerHeight, false);
+    const ratio = Math.min(devicePixelRatio, [0.85, 1.25, 1.7][this.frame.quality]);
+    const worldRatio = ratio * this.scale;
+    this.frame.worldWidth = Math.max(1, Math.floor(innerWidth * worldRatio));
+    this.frame.worldHeight = Math.max(1, Math.floor(innerHeight * worldRatio));
+    // Keep instrument text at the selected display resolution during adaptive scaling.
+    this.r.setDrawingBufferSize(innerWidth, innerHeight, this.index === 1 ? ratio : worldRatio);
     for (const c of [this.camera, this.deckCam]) {
       c.aspect = innerWidth / innerHeight;
       c.updateProjectionMatrix();
@@ -250,7 +256,9 @@ export class View {
     }
   }
   switchView(index) {
+    const resize = this.scale < 1 && (this.index === 1) !== (index === 1);
     this.index = index;
+    if (resize) this.resize();
     this.yaw = this.tilt = 0;
     // Rest the eyes a little lower in the Cessna, taking in the panel and the runway.
     if (index === 1) this.tilt = this.jet ? -0.22 : -0.2;
@@ -481,15 +489,28 @@ export class View {
       plume.set(lateral.x*bend,lateral.y*bend,lateral.z*bend,phase);
     }
     f.heatLift = 1/(1+(s.tas/75)**2);
-    this.active.imported?.place(plane);
+    this.active.imported?.place(plane, !preview && show && f.clearing > 0 && f.quality > 0);
     this.contrails.update(s,dt,f,jet && !preview ? this.engines : []);
-    this.shadowSetup(f, preview, nav, s);
+    this.shadowSetup(f, preview, s, show);
     const scenes = preview ? [this.model] : show ? [this.scene, this.model] : [this.scene];
     f.aircraftMatrix = show && !preview ? plane.matrixWorld : null;
     f.aircraftRadius = jet ? 54 : 7;
     f.reflectScene = !preview && f.reflections && show && f.quality > 0 && s.alt-f.groundMSL < 4200 ? this.scene : null;
-    updateLamps(f, c, this.r.domElement.height, this.atmos.land.depthTexture);
-    this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen]);
+    updateLamps(f, c, f.worldHeight, this.atmos.land.depthTexture);
+    this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen], this.world);
+    // Warm the fitted deck once the preview has its environment lighting.
+    // Use the same HDR output format as flight, without allocating a cockpit target.
+    if (preview && env && this.active.imported && !this.active.deckCompiled &&
+        this.r.extensions.has('KHR_parallel_shader_compile')) {
+      this.active.deckCompiled = true;
+      const previous = this.r.getRenderTarget();
+      try {
+        this.r.setRenderTarget(this.atmos.composed);
+        this.r.compileAsync(this.deck, this.deckCam).catch((e) => console.warn('Cockpit shader warmup:', e));
+      } finally {
+        this.r.setRenderTarget(previous);
+      }
+    }
   }
   // Heads are thrown about by buffet, flutter, rough air and sudden blows.
   shake(s, t) {
@@ -516,6 +537,17 @@ export class View {
     }
     const flash = this.atmos.u.flash.value;
     // The nearest big city, and which side of the aircraft it lies.
+    f.cityLight = null;
+    if (!preview && f.sunDir.y < .02) {
+      for (const city of cities) {
+        const p = f.project(city.lat, city.lon, 700, this.cityCentre);
+        const distance = Math.hypot(p.x, p.z);
+        if (distance >= 105000 || p.y < -10000) continue;
+        const strength = clamp((105000-distance)/40000,0,1)*clamp((.02-f.sunDir.y)/.14,0,1);
+        f.cityLight = this.cityLight.set(p.x,p.y,p.z,strength);
+        break;
+      }
+    }
     this.cityAge = (this.cityAge ?? 9) + dt;
     if (!preview && jet && this.cityAge > 2) {
       this.cityAge = 0;
@@ -593,17 +625,17 @@ export class View {
     o.slush = s.grounded ? film * clamp((roll - 4) / 40, 0, 1) : 0;
     this.air.set(-Math.sin(wind) * gust, 0, Math.cos(wind) * gust);
     this.moving.set(Math.sin(track) * ground, 0, -Math.cos(track) * ground);
-    this.spray.update(s, jet, this.active.exterior, this.moving, this.air, wx, s.alt - agl, daylight, this.r.domElement.height, preview ? 0 : dt);
+    this.spray.update(s, jet, this.active.exterior, this.moving, this.air, wx, s.alt - agl, daylight, f.worldHeight, preview ? 0 : dt);
     this.moving.y = s.vs || 0;
     if (preview) this.wreckage.flight && this.wreckage.clear();
     else {
       this.wreckage.wet = wx ? Math.max(wx.wetness || 0, wx.surfaceSnow || 0) : 0;
-      this.wreckage.update(s, jet, this.active.exterior, model, this.moving, this.air, f, (lat, lon) => this.world.ground(lat, lon), s.alt - agl, daylight, this.r.domElement.height, dt, this.near);
+      this.wreckage.update(s, jet, this.active.exterior, model, this.moving, this.air, f, (lat, lon) => this.world.ground(lat, lon), s.alt - agl, daylight, f.worldHeight, dt, this.near);
     }
   }
   // Fits the sun's shadow camera around the aircraft, draws the map, and lends it
   // to the ground below.
-  shadowSetup(f, preview, nav, s) {
+  shadowSetup(f, preview, s, show) {
     const sun = this.model.sun,
       size = SHADOW[f.quality],
       on = Boolean(this.active.imported) && size > 0 && f.sun > 0.08 && f.sunDir.y > 0.02;
@@ -620,9 +652,15 @@ export class View {
     }
     sun.target.position.copy(this.active.exterior.position);
     // Half the width of the sun's disc, carried over the distance to the ground.
-    const agl = preview ? 0 : Math.max(0, s.alt - nav.ground(s, this.world)),
+    const agl = preview ? 0 : Math.max(0, s.alt - f.groundMSL),
       soft = 0.00465 * (agl / Math.max(f.sunDir.y, 0.04)),
-      faint = this.jet ? 11 : 2.4;
+      faint = this.jet ? 11 : 2.4,
+      strength = clamp((1 - soft / faint) * 2.5, 0, 1);
+    // The cockpit has its own lights. Only the exterior still needs self-shadowing.
+    if (!show && strength === 0) {
+      this.worldShadows.aircraft(sun, 0, 0);
+      return;
+    }
     const radius = (this.jet ? 56 : 8.6) + Math.min(soft, faint),
       back = radius * 3 + 20;
     sun.position.copy(f.sunDir).multiplyScalar(back).add(sun.target.position);
@@ -639,6 +677,6 @@ export class View {
     this.r.setRenderTarget(this.speck);
     this.r.render(this.model, this.blind);
     this.r.setRenderTarget(null);
-    if (!preview) this.worldShadows.aircraft(sun, Math.max(soft, 0.025) / (2 * radius), clamp((1 - soft / faint) * 2.5, 0, 1));
+    if (!preview) this.worldShadows.aircraft(sun, Math.max(soft, 0.025) / (2 * radius), strength);
   }
 }
