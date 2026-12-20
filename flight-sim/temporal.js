@@ -19,6 +19,24 @@ vec3 decodeColour(vec3 c){
 }
 `;
 
+export const cubicHistoryGLSL = `
+// Bilinear filtering softens the history a little on every frame, which adds up
+// to a blurred picture in flight. Where the whole footprint is one surface, use
+// a Catmull-Rom filter instead, in five bilinear taps.
+vec4 cubicHistory(vec2 p,vec2 texelSize){
+  vec2 at=p/texelSize,centre=floor(at-.5)+.5,f=at-centre;
+  vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f);
+  vec2 w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w12=w1+w2;
+  vec2 t0=(centre-1.)*texelSize,t3=(centre+2.)*texelSize,t12=(centre+w2/w12)*texelSize;
+  vec4 sum=texture2D(history,vec2(t12.x,t0.y))*w12.x*w0.y
+    +texture2D(history,vec2(t0.x,t12.y))*w0.x*w12.y
+    +texture2D(history,t12)*w12.x*w12.y
+    +texture2D(history,vec2(t3.x,t12.y))*w3.x*w12.y
+    +texture2D(history,vec2(t12.x,t3.y))*w12.x*w3.y;
+  return sum/(w12.x+w12.y-w12.x*w12.y);
+}
+`;
+
 const resolveShader = `
 varying vec2 uv0;
 uniform highp sampler2D source,history,depths;
@@ -56,21 +74,7 @@ vec4 gatherHistory(vec2 p,float expected,bool sky,float tolerance){
   return vec4(total/max(coverage,.0001),coverage);
 }
 
-// Bilinear filtering softens the history a little on every frame, which adds up
-// to a blurred picture in flight. Where the whole footprint is one surface, use
-// a Catmull-Rom filter instead, in five bilinear taps.
-vec3 sharpHistory(vec2 p){
-  vec2 at=p/texel,centre=floor(at-.5)+.5,f=at-centre;
-  vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f);
-  vec2 w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w12=w1+w2;
-  vec2 t0=(centre-1.)*texel,t3=(centre+2.)*texel,t12=(centre+w2/w12)*texel;
-  vec4 sum=vec4(texture2D(history,vec2(t12.x,t0.y)).rgb,1.)*w12.x*w0.y
-    +vec4(texture2D(history,vec2(t0.x,t12.y)).rgb,1.)*w0.x*w12.y
-    +vec4(texture2D(history,t12).rgb,1.)*w12.x*w12.y
-    +vec4(texture2D(history,vec2(t3.x,t12.y)).rgb,1.)*w3.x*w12.y
-    +vec4(texture2D(history,vec2(t12.x,t3.y)).rgb,1.)*w12.x*w3.y;
-  return encodeColour(max(sum.rgb/sum.a,vec3(0.)));
-}
+${cubicHistoryGLSL}
 
 vec4 reproject(vec4 p,bool sky,out vec2 historyUV){
   historyUV=vec2(-2.);
@@ -87,7 +91,7 @@ vec4 reproject(vec4 p,bool sky,out vec2 historyUV){
   // tolerance for moving geometry and the offset subpixel depth sample.
   float tolerance=max(.0009,log2(1.018+.12/(z+1.))/previousLogFar*GEOMETRY);
   vec4 found=gatherHistory(historyUV,expected,sky,tolerance);
-  if(found.a>.98)found.rgb=sharpHistory(historyUV);
+  if(found.a>.98)found.rgb=encodeColour(max(cubicHistory(historyUV, texel).rgb,vec3(0.)));
   return found;
 }
 
@@ -175,7 +179,11 @@ void main(){
   float contrast=hi.x-lo.x;
   // Attenuate sharpening of bright HDR edges and retain the neighbourhood
   // range, including the colour of thin silhouettes.
-  float gain=strength*(1.-.65*smoothstep(.10,.5,contrast));
+  // Alternating one-pixel detail (railings, treetops and roof edges) already
+  // carries high contrast. Sharpen broad edges without amplifying that pattern.
+  float curvature=abs(4.*c.x-a.x-b.x-d.x-e.x);
+  float oscillation=smoothstep(2.,3.8,curvature/max(.012,contrast));
+  float gain=strength*(1.-.65*smoothstep(.10,.5,contrast))*(1.-.8*oscillation);
   vec3 sharp=clamp(c+gain*(c-(a+b+d+e)*.25),lo,hi);
   gl_FragColor=vec4(decodeColour(sharp),1.);
 }

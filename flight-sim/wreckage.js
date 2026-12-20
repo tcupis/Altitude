@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { uploadActive } from './dynamic-buffer.js';
 import { depthGLSL } from './depth.js';
 import { AIRFRAME } from './structure.js';
 import { hitPrism } from './geo/solids.js';
@@ -515,7 +516,7 @@ export class Wreckage {
       this.scraps.setMatrixAt(count++, this.matrix);
     }
     this.scraps.count = count;
-    this.scraps.instanceMatrix.needsUpdate = count > 0;
+    uploadActive(this.scraps.instanceMatrix, count);
   }
   movePuffs(velocity, wind, surface, dt) {
     let count = 0;
@@ -538,6 +539,8 @@ export class Wreckage {
       count++;
     }
     this.geometry.setDrawRange(0, count);
-    this.position.needsUpdate = this.state.needsUpdate = this.tint.needsUpdate = count > 0;
+    uploadActive(this.position, count);
+    uploadActive(this.state, count);
+    uploadActive(this.tint, count);
   }
 }

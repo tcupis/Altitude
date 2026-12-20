@@ -47,7 +47,7 @@ THREE.ShaderChunk.shadowmap_pars_fragment += `
 `;
 THREE.ShaderChunk.lights_fragment_begin += `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 2
- if(receiveShadow){
+ if(receiveShadow && directionalLightShadows[2].shadowIntensity>0.){
   float under=aircraftShadow();
   reflectedLight.directDiffuse*=under;
   reflectedLight.directSpecular*=under;
@@ -82,7 +82,6 @@ export class WorldShadows {
       m.age = Infinity;
     }
     this.moved = new THREE.Vector3();
-    this.offset = new THREE.Vector3();
   }
 
   // from: the light that has just drawn the aircraft; spread: the half-width of
@@ -105,7 +104,10 @@ export class WorldShadows {
   update(frame, ground, changed, dt, scenery) {
     let busy = false;
     const on = frame.quality > 0;
-    if (this.sun.castShadow !== on) this.sun.castShadow = this.hills.castShadow = this.craft.castShadow = on;
+    if (this.sun.castShadow !== on) {
+      this.sun.castShadow = this.hills.castShadow = this.craft.castShadow = on;
+      for (const m of this.maps) m.at = null;
+    }
     if (!on) return;
     const agl = Math.max(0, frame.alt - ground),
       up = frame.sunDir.y;
@@ -124,7 +126,8 @@ export class WorldShadows {
         Math.abs(R - m.radius) > m.radius * 0.18 ||
         m.sun.distanceToSquared(frame.sunDir) > 1e-6 ||
         (m.dirty && m.age > (i ? 3 : 0.5)) ||
-        m.age > 20;
+        (m.age > 20 && (gone > 1 || m.sun.distanceToSquared(frame.sunDir) > 1e-10)) ||
+        (m.age > .5 && Math.cos((frame.heading - m.heading) * Math.PI / 180) < .8);
       if (up > 0.015 && stale && !busy) {
         busy = true;
         scenery(i === 0);
@@ -147,6 +150,7 @@ export class WorldShadows {
         shadow.needsUpdate = true;
         m.at = { lat: frame.lat, lon: frame.lon };
         m.radius = R;
+        m.heading = frame.heading;
         m.sun.copy(frame.sunDir);
         m.age = 0;
         m.fresh = true;
@@ -158,8 +162,7 @@ export class WorldShadows {
           m.fresh = false;
         }
         // Slide the stored map with the ground it was drawn over.
-        frame.project(m.at.lat, m.at.lon, 0, this.offset);
-        m.shift.makeTranslation(-this.offset.x, 0, -this.offset.z);
+        m.shift.makeTranslation(-this.moved.x, 0, -this.moved.z);
         shadow.matrix.multiplyMatrices(m.drawn, m.shift);
       }
     });

@@ -466,6 +466,7 @@ function upgradeMaterial(material, paint) {
     material.depthWrite = false;
   } else if (paint?.name.test(material.name) && material.isMeshPhysicalMaterial) {
     Object.assign(material, paint.set);
+    if (material.map) material.map.anisotropy = 16;
   }
   return material;
 }
@@ -477,7 +478,9 @@ function polish(shader) {
     '#include <lights_fragment_end>',
     `#include <lights_fragment_end>
      #ifdef USE_CLEARCOAT
-       clearcoatSpecularIndirect *= 1.95;
+       // The polished finish picks up a cooler sky along the curved edges.
+       float grazingCoat=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+       clearcoatSpecularIndirect *= mix(vec3(1.85),vec3(1.94,2.01,2.08),grazingCoat*grazingCoat);
      #endif`
   );
 }
@@ -588,7 +591,7 @@ function finishAirbus(scene) {
   scene.traverse((node) => {
     if (node.isMesh && (node.name === GEAR || node.name.startsWith('gear_'))) node.material = gear;
   });
-  skin.map.anisotropy = 8;
+  skin.map.anisotropy = 16;
   const uniforms = airframeUniforms(true);
   const life = new Cabin(PANES.map((p) => p.length));
   const lightMap = new THREE.DataTexture(life.lights, COLUMNS, 8, THREE.RGBAFormat);
@@ -644,7 +647,7 @@ function separateFans(scene, uniforms) {
     (rotating ? blades[k] : rest).push(i,i+1,i+2);
   }
   src.setIndex(rest);
-  const metal = new THREE.MeshStandardMaterial({map:body.material.map, metalness:.55, roughness:.36, side:THREE.DoubleSide});
+  const metal = new THREE.MeshStandardMaterial({map:body.material.map, metalness:.72, roughness:.30, envMapIntensity:.78, side:THREE.DoubleSide});
   // The nacelles bend with the wing in the shader; the blades must go with them.
   weatherproof(metal, uniforms, { jet: true, key: 'fan' });
   blades.forEach((ids,k) => {
@@ -964,7 +967,8 @@ export async function loadModel(type) {
     });
   }
   // Places the paint's frame in the world; call once the aircraft has moved.
-  function place(object) {
+  function place(object, markSkin = false) {
+    uniforms.uMarkSkin.value = markSkin;
     object.updateWorldMatrix(true, false);
     uniforms.uToE.value.copy(object.matrixWorld).invert();
   }

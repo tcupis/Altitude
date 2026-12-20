@@ -8,6 +8,24 @@ python flight-sim/launch.py
 
 The launcher serves only the simulator on the loopback interface, opens your browser and prints its URL. Keep the console open while flying. Press Ctrl+C to stop it. If you already serve this directory over HTTP, open `flight_simulator.html` on that server instead. Browser module and worker restrictions prevent direct file access.
 
+## Renderer maintenance
+
+The bundled Three.js r170 has a local change in `vendor/three.module.min.js`. In the final render-target update of `WebGLRenderer.render`, the guard `null!==T` also checks `!T.deferResolve`. This lets `Atmosphere.draw` defer the multisample resolve and mipmap update between consecutive writes to the land target. Only the last draw publishes its colour and depth. Keep the flag off for any draw followed by a texture read. Stock Three.js ignores the flag and resolves after each draw.
+
+Adaptive scaling affects the world buffers. In cockpit view the final canvas and instrument pass keep the selected display resolution. The performance harness records both sizes and the active depth mode.
+
+### Cloud rendering
+
+The cloud pass uses a 16 KiB rank texture generated once at startup by `cloud-sampling.js`. Each 32 × 32 slice distributes the starting distances of the rays. Sixteen slices stagger samples across frames. The sequence changes phase after each cycle. The generator borrows the spatial and temporal separation idea from [Wolfe et al.](https://arxiv.org/abs/2112.09629) and uses a simpler progressive placement algorithm. Run `node flight-sim/tests/cloud-sampling.mjs` from the repository root to check repeatability, the distribution in each slice and separation across tile boundaries.
+
+In `atmosphere.js` the weather texture stores variation in coverage, height, banks and smaller crowns in RGBA order. The sky, shadows and reflections share the broad density field. Only the view march adds fine erosion. The extra octave fades with pixel footprint and the first six occupied samples can use shorter intervals at translucent edges. The maximum occupied step counts remain 32, 56 and 96. These limits do not bound shader time by themselves.
+
+The low and middle banks vary inside the reported altitude ranges. Where they overlap, extinction adds and the lighting height follows the optical contribution of each layer. The light model approximates successive scattering orders, then uses an overhead density probe on Medium and High to shade crevices. The cloud pass outputs opacity-weighted distance in kilometres to a second half-float channel. The history filter uses that distance, camera translation and wind to track nearby clouds. High also restores contrast after accumulation without sharpening the stored history.
+
+Regional weather packs each 4 km map cell’s vertical run of potentially occupied 250 m voxels into the spare channels of the middle weather texture. The bounds include all four interpolation corners. The march skips only to the next cell boundary or possible cloud interval and protects the independent storm and middle layers. During map transitions the optimization stays off. Run `node flight-sim/tests/cloud-columns.mjs` to check the bounds.
+
+To check for diagonal streaks, use the A380 wing view over London at 5,200 m, heading 150° at 17:15 UTC on day 265. Try stratocumulus and overcast on High. Compare the first four frames after a camera cut with frame 16, then check for trails during a turn. Keep resolution and adaptive scaling fixed between runs. See also [Yang et al. on temporal reconstruction](https://diglib.eg.org/handle/10.1111/cgf14018) and [Schneider on cloud lighting and acceleration](https://www.guerrilla-games.com/read/nubis-cubed).
+
 ## Hosting
 
 Altitude is a set of static files with no build step and no server code. Serve the committed files over HTTPS from any file host, at the root of a site or in a subfolder. `index.html` opens the simulator. Players' browsers fetch weather, maps, terrain and imagery directly from the public services listed in `geo/README.md` and above, so the host carries only the game files.

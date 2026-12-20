@@ -6,7 +6,8 @@
 const { chromium } = require('playwright-core');
 const fs = require('node:fs');
 const path = require('node:path');
-const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html';
+const url = new URL(process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html');
+url.searchParams.set('test', '');
 const channel = process.argv[3] || 'chrome';
 const only = process.argv[4] && process.argv[4] !== 'all' ? process.argv[4].split(',') : null;
 const shots = process.env.SHOTS;
@@ -40,7 +41,7 @@ const scenes = {
     await cdp.send('Profiler.setSamplingInterval', { interval: 200 });
     for (const [name, o] of Object.entries(scenes)) {
       if (only && !only.includes(name)) continue;
-      await page.goto(url + '?test');
+      await page.goto(url.href);
       await page.waitForFunction(() => window.sim?.frames > 2 && sim.nav.airports?.size);
       if (!o.jet) await page.click('#next');
       await page.waitForFunction(() => !document.getElementById('launch').disabled);
@@ -77,10 +78,10 @@ const scenes = {
       // Uninstrumented first: wall time and time inside the frame callback.
       const plain = await page.evaluate(async () => {
         const g = sim, inner = g.frame, cpu = [], wall = [];
-        let t0 = performance.now();
+        let t0;
         g.frame = function (now) {
           const a = performance.now();
-          wall.push(a - t0);
+          if (t0 !== undefined) wall.push(a - t0);
           t0 = a;
           inner(now);
           cpu.push(performance.now() - a);
@@ -88,9 +89,12 @@ const scenes = {
         // frame reschedules itself through this.frame
         await new Promise((r) => setTimeout(r, 4000));
         g.frame = inner;
-        const q = (a, k) => +a.sort((x, y) => x - y)[Math.floor(a.length * k)].toFixed(2);
+        const q = (a, k) => a.length ? +a.sort((x, y) => x - y)[Math.floor(a.length * k)].toFixed(2) : null;
         const info = g.view.r.info.render;
-        return { frames: wall.length, wall: q(wall, 0.5), wall95: q(wall, 0.95), wall99: q(wall, 0.99), cpu: q(cpu, 0.5), cpu95: q(cpu, 0.95), calls: info.calls, tris: info.triangles };
+        const r = g.view.r;
+        return { frames: cpu.length, size: [r.domElement.width, r.domElement.height],
+          worldSize: [g.view.atmos.land.width, g.view.atmos.land.height], reversed: r.capabilities.reverseDepthBuffer,
+          wall: q(wall, 0.5), wall95: q(wall, 0.95), wall99: q(wall, 0.99), cpu: q(cpu, 0.5), cpu95: q(cpu, 0.95), calls: info.calls, tris: info.triangles };
       });
       const gpu = await page.evaluate(async () => {
         const v = sim.view, r = v.r, a = v.atmos, gl = r.getContext();
@@ -116,15 +120,20 @@ const scenes = {
           gl.endQuery(ext.TIME_ELAPSED_EXT);
           pending.push([n, query]);
         };
+        gl.getParameter(ext.GPU_DISJOINT_EXT); // Clear any earlier disjoint event.
         const start = sim.frames;
         await new Promise((ok) => setTimeout(ok, 4000));
         r.render = real;
         const frames = sim.frames - start;
         await new Promise((ok) => setTimeout(ok, 500));
+        let missing = 0;
         for (const [n, q] of pending) {
           if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) sums[n] = (sums[n] || 0) + gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+          else missing++;
           gl.deleteQuery(q);
         }
+        const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+        if (disjoint || missing || !frames) return { invalid: true, disjoint, missing, frames };
         const out = {};
         let total = 0;
         for (const n of Object.keys(sums).sort((x, y) => sums[y] - sums[x])) {
@@ -147,7 +156,8 @@ const scenes = {
       const top = Object.entries(self).sort((x, y) => y[1] - x[1]).slice(0, 22).map(([k, v]) => ((v / span) * 100).toFixed(1) + '% ' + k);
       all[name] = { plain, gpu, top, stats: last };
       console.log('\n== ' + name, JSON.stringify(plain), last);
-      if (gpu) console.log('gpu total', gpu.total, '[gpu ms, cpu ms, draws]', JSON.stringify(gpu.passes));
+      if (gpu?.invalid) console.log('Discarded GPU timings', gpu);
+      else if (gpu) console.log('gpu total', gpu.total, '[gpu ms, cpu ms, draws]', JSON.stringify(gpu.passes));
       console.log(top.join('\n'));
     }
     if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(all, null, 1));

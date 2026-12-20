@@ -729,8 +729,26 @@ async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], ima
       return sampleGrid(dem.heights, dem.size, x / dShift - dx + u / dShift, y / dShift - dy + v / dShift);
     return fallbackHeight(...space.geo(u, v));
   };
-  const size = z >= 12 ? 49 : 33;
-  const heights = await tileHeights(space, size, rawHeights, dem && z >= 12 ? runways : null);
+  let size = z >= 12 ? 49 : 33;
+  let heights = await tileHeights(space, size, rawHeights, dem && z >= 12 ? runways : null);
+  // Refine distant ridgelines only where a coarse grid misses significant
+  // relief. Keep all original samples and leave runway meshes alone.
+  if (dem && z >= 7 && z < 12) {
+    const tolerance = Math.max(28, space.span * .00085);
+    let refine = false;
+    for (let j = 0; j < 32 && !refine; j++) for (let i = 0; i < 32; i++) {
+      const u = (i + .5) / 32, v = (j + .5) / 32;
+      const estimate = (heights[j * size + i + 1] + heights[(j + 1) * size + i]) * .5;
+      if (Math.abs(Math.max(0, rawHeights(u, v)) - estimate) > tolerance) {
+        refine = true;
+        break;
+      }
+    }
+    if (refine) {
+      size = 65;
+      heights = await tileHeights(space, size, rawHeights, null);
+    }
+  }
   const surface = (u, v) => sampleSurface(heights, size, u, v);
   let land = null,
     plan = null;

@@ -106,15 +106,23 @@ export function fitCessna(root, controls, skin) {
     t.ctx.fillStyle = FACE;
     t.ctx.fillRect(0, 0, 512, 512);
     paint?.(t.ctx);
-    t.texture.anisotropy = 8;
+    t.texture.anisotropy = 16;
     t.texture.needsUpdate = true;
     const m = flat(t.texture);
     faces.push(m);
     const face = new THREE.Mesh(new THREE.CircleGeometry(r, 64), m);
     g.add(face);
     // Domed cover glass catches a little sky.
+    const lens = new THREE.CircleGeometry(r, 48);
+    // Shallow convex normals bend reflections without moving the glass into the needles.
+    const { position, normal } = lens.attributes;
+    const n = new THREE.Vector3();
+    for (let i = 0; i < position.count; i++) {
+      n.set(position.getX(i) * .12 / r, position.getY(i) * .12 / r, 1).normalize();
+      normal.setXYZ(i, n.x, n.y, n.z);
+    }
     const glass = new THREE.Mesh(
-      new THREE.CircleGeometry(r, 48),
+      lens,
       new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.06, metalness: 0, transparent: true, opacity: 0.10, envMapIntensity: 1.1, depthWrite: false }),
     );
     glass.position.z = 0.0045;

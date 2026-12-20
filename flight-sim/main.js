@@ -654,22 +654,29 @@ class Game {
   // Keeps motion smooth on slower graphics hardware: when frames run long, draw
   // fewer pixels, and try full resolution again once there has been time to spare.
   pace(ms) {
-    const p = (this.paced ??= { times: [], rest: 0, raised: 0 }),
+    const p = (this.paced ??= { times: [], rest: 0, cooldown: 20000, trial: 0 }),
       v = this.view;
     if (v.autoScale === false || ms > 250 || document.hidden) return;
     p.rest -= ms;
+    if (p.trial > 0 && (p.trial -= ms) <= 0) p.cooldown = 20000;
     p.times.push(ms);
     if (p.times.length < 90) return;
     const median = p.times.sort((a, b) => a - b)[45];
     p.times.length = 0;
     let next = v.scale;
     if (median > 19.5) next = Math.max(0.6, v.scale - (median > 27 ? 0.2 : 0.1));
-    else if (median < 17.4 && v.scale < 1 && p.rest < 0 && p.raised < 3) {
-      next = Math.min(1, v.scale + 0.1);
-      p.raised++;
+    else if (median < 17.4 && v.scale < 1 && p.rest <= 0) {
+      next = Math.min(1, Math.round(v.scale * 10 + 1) / 10);
+      p.trial = 10000;
+      p.rest = 3000;
     }
     if (Math.abs(next - v.scale) < 0.01) return;
-    if (next < v.scale) p.rest = 20000;
+    // Back off after a failed increase, but always allow recovery later in the flight.
+    if (next < v.scale) {
+      if (p.trial > 0) p.cooldown = Math.min(120000, p.cooldown * 2);
+      p.rest = p.cooldown;
+      p.trial = 0;
+    }
     v.scale = next;
     v.resize();
   }

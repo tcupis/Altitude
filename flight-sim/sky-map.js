@@ -4,6 +4,7 @@
 // Live data lies on a world lattice about 55 km apart, so flying on only asks for
 // the points that come into range. Each point fades to its new values by itself.
 // The map is recomputed a few rows a frame and replaced as a whole when complete.
+import { fillCloudColumns } from './cloud-columns.js';
 import { blendStation, fetchNodes } from './live-weather.js';
 
 const SIZE = 96, CELL = 4000, SPAN = SIZE*CELL, ROWS = 3;
@@ -263,6 +264,7 @@ export class SkyMap {
   }
   fill(rows) {
     const b=this.buffers[(this.version+1)%2], o=this.scratch;
+    const first = this.row;
     for (const end=Math.min(SIZE,this.row+rows);this.row<end;this.row++) {
       const z=(this.row+.5-SIZE/2)*CELL;
       for (let i=0,at=this.row*SIZE*4;i<SIZE;i++,at+=4) {
@@ -282,7 +284,10 @@ export class SkyMap {
         b.high=Math.max(b.high,base+depth);
       }
     }
-    if (this.row<SIZE) return false;
+    // A column needs one extra row for bilinear interpolation.
+    const done = this.row === SIZE;
+    fillCloudColumns(b.deck, b.more, SIZE, Math.max(0, first-1), done ? SIZE : this.row-1);
+    if (!done) return false;
     this.version++;
     return true;
   }

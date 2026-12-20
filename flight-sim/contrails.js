@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { uploadActive } from './dynamic-buffer.js';
 import { depthGLSL } from './depth.js';
 import { DEG, R, clamp } from './guidance.js';
 
@@ -214,7 +215,10 @@ export class Contrails {
         indices += 6;
       }
     }
-    position.needsUpdate = tangent.needsUpdate = vapour.needsUpdate = index.needsUpdate = true;
+    uploadActive(position, count * 2);
+    uploadActive(tangent, count * 2);
+    uploadActive(vapour, count * 2);
+    uploadActive(index, indices);
     geometry.setDrawRange(0, indices);
   }
 
