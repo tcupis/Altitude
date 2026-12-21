@@ -153,6 +153,15 @@ export class View {
     this.planes = {};
     this.applyGraphics(settings);
     window.addEventListener('resize', () => this.resize());
+    // Record what was loaded when the browser took the GPU away, for bug reports.
+    canvas.addEventListener('webglcontextlost', () => {
+      const w = this.world, m = r.info.memory;
+      console.warn('Altitude: WebGL context lost', {
+        textures: m.textures, geometries: m.geometries, scale: this.scale,
+        world: [this.frame.worldWidth, this.frame.worldHeight], quality: this.frame.quality,
+        scenery: w?.stats, tiles: w?.tiles.size, terrainGPU: w ? Math.round(w.gpuBytes() / 2 ** 20) + ' MB' : null,
+      });
+    });
   }
   initWorld() {
     if (this.world) return;

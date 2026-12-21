@@ -287,8 +287,10 @@ function runwayWidth(line, space, runways) {
 
 function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, aerial, runways = []) {
   const size = z === 14 ? 1024 : z >= 10 ? 512 : 256;
+  // Software canvases: an accelerated one hands over a bitmap that stays in
+  // video memory for as long as the tile is cached, beside its WebGL copy.
   const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d');
+    ctx = canvas.getContext('2d', { willReadFrequently: true });
   const baseSize = 128;
   const base = new OffscreenCanvas(baseSize, baseSize),
     baseCtx = base.getContext('2d');
@@ -443,7 +445,7 @@ const GLOW = { motorway: 210, trunk: 190, primary: 170, secondary: 135, tertiary
 // over water B is shore distance (0-.35 inland, .60-1 ocean).
 function paintData(z, x, y, space, size, layers, sea, lamps) {
   const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d');
+    ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, size, size);
   const blue = (v) => (v ? `rgb(0,0,${v})` : null);
