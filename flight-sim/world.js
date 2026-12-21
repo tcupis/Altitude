@@ -23,6 +23,16 @@ export const SCENERY_ATTRIBUTION =
   'Imagery: Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016 and 2025) · ' +
   'Aerial photos: USGS/USDA NAIP, IGN France, PNOA scne.es, swisstopo, Beeldmateriaal.nl/PDOK';
 const CACHE_LIMIT = 156;
+// GPU memory that tiles not drawn this frame may keep, by terrain quality. The
+// cache can hold well over a hundred tiles with 1024 px maps, buildings and
+// trees; keeping all of them on the GPU exhausted video memory and lost the
+// WebGL context while new terrain streamed in. Released tiles keep their
+// images and arrays, so three uploads them again if they come back into view.
+const HIDDEN_BUDGET = [40, 80, 128].map((mb) => mb * 2 ** 20);
+const textureBytes = (texture) => {
+  const image = texture?.image;
+  return image ? (image.width || 0) * (image.height || 0) * 4 * (texture.generateMipmaps ? 4 / 3 : 1) : 0;
+};
 
 function makeTerrainGeometry(tile, heights, size) {
   const { space } = tile;
@@ -571,6 +581,33 @@ export class World {
     tile.material = null;
   }
 
+  // Release GPU copies of the least recently drawn hidden tiles beyond budget.
+  trimGPU(budget) {
+    const sampled = new Set([...this.blending.values()].flat());
+    const hidden = [];
+    for (const tile of this.tiles.values()) {
+      if (!tile.resident) continue;
+      if (this.visible.has(tile.key) || this.retiring.has(tile) || sampled.has(tile) || this.blending.has(tile)) continue;
+      hidden.push(tile);
+    }
+    hidden.sort((a, b) => b.lastUsed - a.lastUsed);
+    let kept = 0;
+    for (const tile of hidden) {
+      const bytes =
+        textureBytes(tile.material?.map) + textureBytes(tile.material?.userData.dataMap) + (tile.details?.userData.bytes || 0);
+      if ((kept += bytes) <= budget) continue;
+      this.releaseGPU(tile);
+    }
+  }
+
+  releaseGPU(tile) {
+    tile.resident = false;
+    tile.material?.map?.dispose();
+    tile.material?.userData.dataMap?.dispose();
+    tile.mesh.geometry.dispose();
+    tile.details?.userData.release();
+  }
+
   disposeTile(tile) {
     this.root.remove(tile.group);
     tile.mesh.geometry.dispose();
@@ -626,6 +663,7 @@ export class World {
       least = [0.0034, 0.0024, 0.0017][quality];
     for (const key of this.visible) {
       const tile = this.tiles.get(key);
+      tile.resident = true;
       placeTile(tile, frame, cf, sf);
       if (tile.details) {
         const transition = tile.details.userData.transition;
@@ -646,6 +684,7 @@ export class World {
       trees += tile.trees;
     }
     for (const tile of this.retiring) {
+      tile.resident = true;
       placeTile(tile, frame, cf, sf);
       const fade = tile.details?.userData.transition;
       if (fade && (fade.x = Math.max(0,fade.x - dt / 1.65)) > 0) continue;
@@ -661,6 +700,7 @@ export class World {
       const remove = Math.min(stale.length, this.tiles.size - limit, 8);
       for (let i = 0; i < remove; i++) this.disposeTile(stale[i]);
     }
+    if (this.tick % 10 === 0) this.trimGPU(HIDDEN_BUDGET[quality]);
     this.stats =
       `${terrain}/${this.visible.size} DEM · ${mapped} map · ${buildings} bldgs · ${trees} trees` +
       (this.jobs.size || this.queue.length ? ' · streaming' : this.workers.length ? '' : ' · fallback');
