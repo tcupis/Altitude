@@ -2092,7 +2092,7 @@ export class Atmosphere {
     if (this.noiseMesh) this.generateNoise();
     const { width: outputWidth, height: outputHeight } = r.domElement;
     const w = frame.worldWidth, h = frame.worldHeight;
-    const samples = frame.quality === 0 ? 0 : 4;
+    const samples = frame.multisampling && frame.profile.msaa ? 4 : 0;
     if (land.samples !== samples) {
       land.dispose();
       hdr.dispose();
@@ -2101,7 +2101,7 @@ export class Atmosphere {
     land.setSize(w, h);
     this.composed.setSize(w, h);
     if (overlay) hdr.setSize(outputWidth, outputHeight);
-    const factor = [0.28, 0.42, 0.54][frame.quality];
+    const factor = frame.profile.clouds;
     const cw = Math.ceil(w * factor),
       ch = Math.ceil(h * factor);
     cloud.setSize(cw, ch);
@@ -2136,7 +2136,7 @@ export class Atmosphere {
     u.clock.value = frame.time;
     u.lightLevel.value = frame.sun;
     u.clearing.value = frame.clearing || 0;
-    u.steps.value = [32, 56, 96][frame.quality];
+    u.steps.value = frame.profile.steps;
     const weather = CLOUDS[frame.weather] ? frame.weather : 'scattered';
     const wx = frame.wx;
     const c = wx ? continuousClouds(wx) : CLOUDS[weather];
@@ -2335,7 +2335,7 @@ export class Atmosphere {
     r.render(this.meterPass,this.flat);
     this.meters.reverse();
     this.ou.meter.value=this.meters[0].texture;
-    const bloom = frame.quality > 0;
+    const bloom = frame.bloom && frame.quality > 0;
     if (bloom) this.bloom(picture.texture, w, h);
     this.ou.strength.value = bloom ? 0.045 : 0;
     r.setRenderTarget(null);

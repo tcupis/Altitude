@@ -103,7 +103,18 @@ export class WorldShadows {
   // Hills are drawn without scenery, and never in the same frame as the near map.
   update(frame, ground, changed, dt, scenery) {
     let busy = false;
-    const on = frame.quality > 0;
+    const on = frame.shadows && frame.quality > 0;
+    for (const m of this.maps) {
+      const shadow = m.light.shadow;
+      const size = Math.min(m.size, frame.profile.shadow);
+      if (on && shadow.mapSize.x === size) continue;
+      if (shadow.map) {
+        shadow.map.dispose();
+        shadow.map = null;
+      }
+      if (on) shadow.mapSize.set(size, size);
+      m.at = null;
+    }
     if (this.sun.castShadow !== on) {
       this.sun.castShadow = this.hills.castShadow = this.craft.castShadow = on;
       for (const m of this.maps) m.at = null;
@@ -146,7 +157,7 @@ export class WorldShadows {
         cam.near = 1;
         cam.far = back * 2;
         cam.updateProjectionMatrix();
-        shadow.normalBias = (R / m.size) * (i ? 1.8 : 1.5);
+        shadow.normalBias = (R / shadow.mapSize.x) * (i ? 1.8 : 1.5);
         shadow.needsUpdate = true;
         m.at = { lat: frame.lat, lon: frame.lon };
         m.radius = R;
