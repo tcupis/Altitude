@@ -600,6 +600,15 @@ export class World {
     }
   }
 
+  // Approximate GPU bytes held by terrain maps and scenery that may be uploaded.
+  gpuBytes() {
+    let sum = 0;
+    for (const tile of this.tiles.values())
+      if (tile.resident)
+        sum += textureBytes(tile.material?.map) + textureBytes(tile.material?.userData.dataMap) + (tile.details?.userData.bytes || 0);
+    return sum;
+  }
+
   releaseGPU(tile) {
     tile.resident = false;
     tile.material?.map?.dispose();
