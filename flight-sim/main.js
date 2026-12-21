@@ -1,12 +1,15 @@
 import { readGraphics, saveGraphics } from './graphics.js';
-import { TaxiGuide } from './taxi.js';
+import { readSettings, saveSettings } from './settings.js';
+import { readFlight, writeFlight, clearFlight, snapshot, intact } from './saved-flight.js';
 import { View, views } from './view.js';
 import { icon, icons } from './icons.js';
-import { Flight, AIRCRAFT } from './physics.js';
-import { gates, runways } from './airport.js';
+import { Flight } from './physics.js';
+import { start, resume, stage } from './departure.js';
+import { guideStep, refusal } from './guide.js';
+import { hud, landingCard } from './hud.js';
+import { Pacer } from './pace.js';
 import { StartMenu } from './menu.js';
-import { sightPoint } from './starts.js';
-import { Navigation, offset, leg } from './navigation.js';
+import { Navigation } from './navigation.js';
 import { Input } from './input.js';
 import { CockpitMouse } from './cockpit-mouse.js';
 import { Sound } from './sound.js';
@@ -15,9 +18,6 @@ import { Panels } from './panels.js';
 import { Weather, presets, middleCover } from './weather.js';
 const $ = (id) => document.getElementById(id);
 const rnd = Math.round;
-const kbd = (x) => '<kbd>' + x + '</kbd>';
-// Flight phases shown in the top bar and the guide card.
-const phases = ['Start-up', 'Taxi', 'Takeoff', 'Climb', 'Cruise', 'Descent', 'Approach', 'Landing', 'Parked'];
 class Game {
   constructor() {
     icons();
@@ -41,23 +41,34 @@ class Game {
       sens: 1,
       hud: true,
     };
+    const remembered = readSettings(Object.keys(presets).concat('live'));
+    Object.assign(this.cfg, remembered);
     this.weather = new Weather();
     this.view = new View($('sky'), this.cfg);
     this.nav = new Navigation(this.view.scene);
     this.surroundings = new Surroundings();
     this.sound = new Sound();
+    this.pacer = new Pacer();
+    this.faults = 0;
+    this.view.onLost = () => this.graphicsLost();
+    this.view.onRestored = () => this.graphicsBack();
     this.mouse = new CockpitMouse(this);
     this.input = new Input(this);
     this.panels = new Panels(this);
     this.menu = new StartMenu(this);
+    this.restoreChoices(remembered);
     this.type = 'c172';
     this.choose();
+    this.showResume();
+    $('resume').onclick = () => this.resume();
+    $('airportRetry').onclick = () => this.loadAirports();
     $('prev').onclick = $('next').onclick = () => this.choose();
     $('launch').onclick = () => this.loadFailed ? this.loadAircraft() : this.start();
     $('sound').onclick = () => {
       this.sound.on = !this.sound.on;
       $('sound').innerHTML = icon(this.sound.on ? 'sound' : 'mute');
       if (this.sound.on) this.sound.unlock();
+      this.saveSettings();
     };
     $('weather').onchange = () => {
       this.cfg.weather = $('weather').value;
@@ -75,14 +86,18 @@ class Game {
       }
       if (!this.playing && this.view.active.imported) $('ready').textContent = 'Simulator ready';
       this.menu.renderSpot(); // the wind can change the best runway
+      this.saveSettings();
     };
-    $('hour').onchange = () => (this.cfg.hour = +$('hour').value);
-    this.nav.ready.then(() => {
-      this.menu.render();
-      this.panels.ready();
-    });
+    $('hour').onchange = () => {
+      this.cfg.hour = +$('hour').value;
+      this.saveSettings();
+    };
+    this.loadAirports();
     $('landing').onclick = () => ($('landing').hidden = true);
-    $('guide').onchange = () => (this.cfg.assist = $('guide').checked);
+    $('guide').onchange = () => {
+      this.cfg.assist = $('guide').checked;
+      this.saveSettings();
+    };
     $('camera').onclick = () => this.dispatch('camera');
     $('coach').onclick = () => this.dispatch('guide');
     document.addEventListener('click', (e) => {
@@ -94,6 +109,7 @@ class Game {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.playing && !this.paused) this.panels.open('pause');
     });
+    window.addEventListener('pagehide', () => this.keepFlight());
     this.acc = 0;
     this.last = performance.now();
     this.shown = 0;
@@ -102,6 +118,28 @@ class Game {
     this.frame = this.frame.bind(this);
     if (new URLSearchParams(location.search).has('debug')) this.debugPanel();
     requestAnimationFrame(this.frame);
+  }
+  // Put remembered choices back into the start menu.
+  restoreChoices({ sound = true, guide = true }) {
+    const { weather, hour } = this.cfg;
+    $('weather').value = weather;
+    $('hour').value = String(hour);
+    // An hour that is no longer on offer would leave the list blank.
+    if (!$('hour').value) $('hour').value = String((this.cfg.hour = 9));
+    $('guide').checked = guide;
+    this.sound.on = sound;
+    $('sound').innerHTML = icon(sound ? 'sound' : 'mute');
+  }
+  // The larger airports arrive first, then the small fields.
+  async loadAirports() {
+    $('airportRetry').hidden = true;
+    const show = () => {
+      if (!this.playing) this.menu.render();
+      this.panels.ready();
+    };
+    await this.nav.load(show);
+    show();
+    $('airportRetry').hidden = !this.nav.offline;
   }
   setGraphicsMode(mode) {
     this.cfg.graphicsMode = mode;
@@ -196,6 +234,7 @@ class Game {
       $('ready').textContent = this.weather.status;
   }
   showMenu() {
+    if (this.playing) this.keepFlight();
     this.previewKey = null;
     this.panels.close();
     this.playing = false;
@@ -205,160 +244,54 @@ class Game {
     $('menu').hidden = false;
     this.type = this.jet ? 'c172' : 'a380';
     this.choose();
+    this.showResume();
     this.view.switchView(0);
   }
   start() {
-    if (!this.view.active.imported) return;
-    this.panels.close();
-    this.sound.unlock();
-    this.view.initWorld();
-    this.view.world.clearings = (tile) => this.nav.clearings(tile);
-    this.view.world.runwaysNear = (tile) => this.nav.runwaysNear(tile);
-    this.view.frame.time = 0;
-    this.view.frame.drift.set(0, 0, 0);
-    const { kind, place, end } = this.menu.choice(),
-      gate = kind === 'gate' || kind === 'stand',
-      final = kind === 'final',
-      air = final || kind === 'sight',
-      heathrow = (gate && !end) || end?.airport === 'EGLL',
-      strip = heathrow && !gate ? runways.find((r) => r.id === end.end) : null;
-    const run = heathrow || this.jet ? 9300 : 6000; // metres from the runway for an approach start
-    const point = gate && heathrow
-      ? gates[this.type]
-      : kind === 'sight'
-        ? sightPoint(place, this.type)
-        : { ...offset(end, end.course, final ? -run : strip ? 165 : end.length < 1000 ? 12 : this.jet ? 90 : 55), heading: end.course };
-    this.flight = new Flight(this.type, {
-      seed: 1 + Math.floor(Math.random() * 1e9),
-      ...this.cfg,
-      ...point,
-      airborne: air,
-      cold: kind === 'gate',
-      gear: final,
-      alt: final ? end.elev + run * 0.0524 + 15 : (point.alt ?? (end?.elev ?? 25) + AIRCRAFT[this.type].cgHeight),
-      flaps: final ? (this.jet ? 30 : 20) : kind === 'runway' && this.jet ? 15 : 0,
-      ias: final ? (this.jet ? 148 : 65) : undefined,
-    });
-    if (!this.playing && this.cfg.weather === 'live') {
-      // Keep the preview's station report and in-flight request for this departure.
-      this.weather.background = null;
-      this.weather.settle();
-    } else this.weather.reset();
-    this.nav.begin(this.type);
-    // Away from Heathrow the terrain has to load before the aircraft can be placed on it.
-    this.staging = heathrow ? 0 : performance.now();
-    this.staged = { kind, end, at: end || point };
-    this.zone = heathrow ? 0 : point.lon / 15;
-    if (kind === 'sight') {
-      const near = this.nav.nearest(point, this.type, 25);
-      this.nav.setApproach((near.find((n) => n.airport.size) || near[0]).airport.code, this.type, this.cfg.wind, this.cfg.windSpeed);
-    } else if (strip && !final) this.nav.setApproach(strip.heading === 90 ? 'EGLL 27L' : 'EGLL 09R');
-    else if (gate && heathrow) this.nav.setApproach('EGLL 27L');
-    else {
-      this.nav.setApproach(end.id);
-      // Let hills turn the approach round unless this runway was asked for.
-      this.nav.handPicked = Boolean(place.end || this.menu.spots['air' + place.id]);
-    }
-    this.wasAp = false;
-    this.input.clear();
-    this.input.throttle = this.s.throttle;
-    this.playing = true;
-    this.paused = false;
-    this.acc = 0;
-    this.guide = $('guide').checked;
-    this.hintMarkup = null;
-    this.gate = gate;
-    this.taxi ??= new TaxiGuide(this.view.airport.root);
-    this.taxi.begin(this.type);
-    this.taxiTo = '09R';
-    this.shutdown = false;
-    this.wasAir = air;
-    this.touched = false;
-    this.phaseIdx = 0;
-    $('landing').hidden = true;
-    this.onFinal = final;
-    this.view.switchView(gate ? 1 : 0);
-    this.nextFault = 120 + Math.random() * 480;
-    $('menu').hidden = true;
-    $('play').hidden = false;
-    $('identity').textContent = this.jet ? 'A380' : 'C172';
-    $('launch').blur();
-    this.last = performance.now();
-    this.nav.solve(this.s);
-    this.hud();
+    start(this);
   }
-  // Starts away from Heathrow hold until the elevation data is in, so the aircraft can be
-  // stood on its runway or put on a path that clears the hills.
-  stage() {
-    const { nav, s, view } = this,
-      { kind, end: planned, at } = this.staged,
-      waited = performance.now() - this.staging;
-    // Check a runway without surveyed ends against the map before using it.
-    const strip = planned?.strip;
-    if (strip?.approx && !strip.located && waited < 15000) {
-      nav.locate(strip);
-      return;
+  // Continue the flight kept from an earlier visit.
+  async resume() {
+    const saved = readFlight();
+    if (!saved || this.resuming) return;
+    this.resuming = true;
+    $('resume').disabled = true;
+    try {
+      if (this.type !== saved.flight.type) this.choose();
+      await Promise.all([this.view.aircraft(this.type), this.nav.ready]);
+      if (!this.playing && this.type === saved.flight.type) resume(this, saved);
+    } catch (error) {
+      console.warn('Saved flight not resumed', error);
+      this.tell('The saved flight could not be loaded. Try again.');
+    } finally {
+      this.resuming = false;
+      $('resume').disabled = false;
     }
-    const parked = kind === 'gate' || kind === 'stand',
-      field = parked && nav.fields.load(planned.airport, nav.stripsOf(planned.airport));
-    if (parked && field.state === 'loading' && waited < 30000) return;
-    // A runway needs the detailed tiles: coarse ones can be tens of metres out.
-    const detailed =
-      (kind !== 'runway' && !parked) || waited > 12000 || (nav.mapped(at, view.world, 13) && nav.mapped(nav.opposite(planned), view.world, 11));
-    if (waited < 30000 && !(detailed && nav.settled(view.world, at))) return;
-    nav.last = null;
-    nav.terrainAt = 0;
-    nav.update(view.frame, view.world);
-    // Replace heights read from coarse tiles now, rather than easing away from them in flight.
-    for (const r of nav.visible) {
-      r.surveyed = 0;
-      r.settle = true;
-    }
-    for (let i = 0; i < nav.visible.length; i += 2) nav.update(view.frame, view.world);
-    if (kind === 'runway' || parked) {
-      const out = field?.state === 'ready' && nav.fields.departure(field, planned, this.jet);
-      if (out) {
-        Object.assign(s, { lat: out.lat, lon: out.lon });
-        this.flight.face(out.heading);
-        this.taxiTo = planned.end;
-        this.taxi.begin(this.type, {
-          path: out.path,
-          frame: field.frame,
-          heading: field.data.heading,
-          course: planned.course,
-          root: field.group,
-          height: (x, along) => view.world.ground(...field.frame.from(x, along)),
-        });
-        this.tell(planned.airport + ', ' + out.name);
-      } else {
-        // The runway may have moved to where the map shows it.
-        Object.assign(s, offset(planned, planned.course, planned.length < 1000 ? 12 : this.jet ? 90 : 55));
-        this.flight.face(planned.course);
-        this.gate = false;
-        if (parked) this.tell('No taxi route is mapped here for this aircraft. Starting on runway ' + planned.end + '.');
-      }
-      s.alt = nav.ground(s, view.world) + this.flight.spec.cgHeight;
-    } else if (kind === 'sight') {
-      let top = -Infinity;
-      for (let d = 0; d <= (this.jet ? 6000 : 2500); d += 250) {
-        const p = offset(s, s.heading, d);
-        top = Math.max(top, view.world.ground(p.lat, p.lon));
-      }
-      s.alt = Math.max(s.alt, top + (this.jet ? 300 : 150));
-      s.targetAlt = rnd(s.alt / 30.48) * 100;
-    } else {
-      nav.scan(view.frame, view.world);
-      const end = nav.dest.airport === planned.airport ? nav.dest : planned,
-        run = Math.min(this.jet ? 9300 : 6000, end.clear || Infinity),
-        p = offset(end, end.course + 180, run),
-        ground = view.world.ground(p.lat, p.lon);
-      Object.assign(s, p, { alt: Math.max(nav.guidance.path(end, run) + 5, ground + 120) });
-      this.flight.face(end.course);
-      if (end.steep) this.tell('Hills close to ' + end.id + '. This one needs flying by hand.');
-    }
-    this.staging = 0;
-    nav.guidance.reset();
-    nav.solve(s);
+  }
+  keepFlight() {
+    this.savedAt = performance.now();
+    if (!this.playing || this.staging || !intact(this.s)) return;
+    const { nav } = this;
+    writeFlight({
+      flight: snapshot(this.flight),
+      nav: { dest: nav.dest.id, handPicked: nav.handPicked, route: nav.route.map(({ id, lat, lon, level, speed }) => ({ id, lat, lon, level, speed })) },
+      clock: this.view.frame.time, zone: this.zone,
+      wasAir: this.wasAir, touched: this.touched, onFinal: this.onFinal, shutdown: this.shutdown,
+    });
+  }
+  showResume() {
+    const saved = readFlight();
+    $('resume').hidden = !saved;
+    if (!saved) return;
+    const { type, state } = saved.flight;
+    $('resumeInfo').textContent = [
+      type === 'a380' ? 'A380' : 'Cessna 172',
+      state.grounded ? 'on the ground' : (rnd(state.alt / 30.48) * 100).toLocaleString('en-US') + ' ft',
+      'to ' + saved.nav.dest,
+    ].join(' · ');
+  }
+  saveSettings() {
+    saveSettings({ ...this.cfg, sound: this.sound.on, guide: $('guide').checked });
   }
   tell(text) {
     clearTimeout(this.notice);
@@ -379,7 +312,7 @@ class Game {
       return;
     }
     // Say why a control does nothing, instead of leaving it dead.
-    const why = this.refusal(a);
+    const why = refusal(this, a);
     if (why) {
       this.tell(why);
       return;
@@ -393,6 +326,7 @@ class Game {
         break;
       case 'hud':
         this.cfg.hud = !this.cfg.hud;
+        this.saveSettings();
         break;
       case 'taxied':
         this.gate = this.taxi.auto = false;
@@ -419,6 +353,7 @@ class Game {
         break;
       case 'assist':
         this.cfg.assist = !this.cfg.assist;
+        this.saveSettings();
         break;
       case 'landingAssist':
         if (!this.s.ap) this.flight.action('ap');
@@ -461,339 +396,59 @@ class Game {
     }
     this.hud();
   }
-  refusal(a) {
-    const s = this.s,
-      starting = /^start[1-4]?$/.test(a) && (a === 'start' ? !s.engineRunning.every(Boolean) : !s.engineRunning[a.slice(5) - 1]);
-    if (a === 'gear' && this.jet && s.grounded) return 'The gear is locked down on the ground.';
-    if (a === 'reverse' && this.jet && !s.grounded) return 'Reverse thrust works only on the ground.';
-    if (starting && !s.engineStarting.some(Boolean)) {
-      const need = !s.battery
-        ? 'the battery on'
-        : !s.fuelOn
-          ? 'the fuel supply open'
-          : this.jet && !s.pump
-            ? 'the fuel pumps on'
-            : !this.jet && !(s.mixture > 0)
-              ? 'the mixture rich'
-              : this.jet && s.apuRpm < 0.83 && !s.engineRunning.some(Boolean)
-                ? 'the APU running'
-                : '';
-      if (need) return 'Starting needs ' + need + ' first.';
-    }
-    return '';
+  hud() {
+    hud(this);
   }
   guideStep() {
-    const s = this.s,
-      vr = this.flight.spec.vr;
-    if (this.shutdown)
-      return [
-        'Parked',
-        'Engines stopped. Open Systems to restart or ' + kbd('Esc') + ' to return to the menu.',
-        'ready',
-        'Restart',
-      ];
-    if (s.wreck) return s.soft
-      ? ['Sliding', 'The landing gear is not holding the aircraft. Wait for it to come to rest.', 'systems', 'Inspect']
-      : ['Out of control', 'The aircraft is breaking up. Wait for it to come to rest.', 'systems', 'Inspect'];
-    const torn = s.shed?.at(-1);
-    if (torn)
-      return [
-        'Structural damage',
-        torn.label + ' has torn off. Keep the speed down, turn gently and land as soon as you can.',
-        'systems',
-        'Inspect',
-      ];
-    const burning = s.fire.findIndex((v) => v > 0.02);
-    if (burning >= 0 && s.failures['engineFire' + (burning + 1)])
-      return [
-        'Engine fire',
-        this.jet
-          ? 'Engine ' + (burning + 1) + ' is on fire. Use the fire handle in Systems to cut its fuel. Left alone, it will weaken the wing.'
-          : 'The engine is on fire. Close the fuel valve in Systems, then glide to a landing.',
-        'systems',
-        'Inspect',
-      ];
-    const failure = Object.keys(s.failures).find((k) => s.failures[k]);
-    if (failure)
-      return [
-        'Abnormal operation',
-        'Check ' + failure + ' in Systems. Maintain speed, isolate the failed equipment and plan a landing.',
-        'systems',
-        'Inspect',
-      ];
-    if (s.grounded && this.touched) {
-      if (s.groundSpeed > 8)
-        return [
-          'Rollout',
-          'Reduce throttle and hold ' + kbd('Space') + ' for wheel brakes.' +
-            (this.jet ? ' Use ' + kbd('X') + ' for spoilers and ' + kbd('R') + ' for reverse.' : ''),
-          'idle',
-          'Idle power',
-        ];
-      if (!s.brake)
-        return ['Park', 'Taxi clear with ' + kbd('A') + ' ' + kbd('D') + ', reduce power and press ' + kbd('B') + ' to park.', 'brake', 'Set brake'];
-      return ['Secure the aircraft', 'Shut down the engines and switch off power.', 'shutdown', 'Shut down'];
-    }
-    if (s.grounded) {
-      const todo = [
-        ['battery', 'Battery', 'Connect electrical power to the aircraft.'],
-        ['fuelOn', 'Fuel supply', 'Open the fuel supply valve.', 'fuel'],
-        [
-          this.jet ? 'pump' : 'mixture',
-          this.jet ? 'Fuel pumps' : 'Mixture',
-          this.jet ? 'Pressurise the fuel lines.' : 'Move the mixture control to rich.',
-        ],
-      ];
-      if (this.jet && !s.engineRunning.some(Boolean))
-        todo.push(['apu', 'Auxiliary power', 'Start the APU to supply engine start power.']);
-      if (this.jet) todo.push(['hyd', 'Hydraulics', 'Enable powered flight controls.']);
-      for (const [key, title, desc, cmd] of todo)
-        if (!s[key]) return [title, desc, cmd || key, 'Complete step'];
-      if (this.jet && s.apuRpm < 0.83 && !s.engineRunning.some(Boolean))
-        return ['APU starting', 'Wait for the APU to reach operating speed. ' + rnd(s.apuRpm * 100) + '%'];
-      if (!s.engineRunning.every(Boolean))
-        return s.engineStarting.some(Boolean)
-          ? ['Starting engines', 'Monitor engine speed until it stabilises.']
-          : ['Engine start', 'Press ' + kbd('E') + ' to start the engines.', 'start', 'Start'];
-      if (!s.alternator)
-        return ['Generator', 'Connect engine-driven electrical power.', 'alternator', 'Connect'];
-      if (this.jet && !s.bleed)
-        return ['Cabin air', 'Connect bleed air for cabin pressurisation.', 'bleed', 'Enable'];
-      if (!s.avionics) return ['Avionics', 'Power the navigation and flight displays.', 'avionics', 'Power on'];
-      if (this.jet && s.apu && s.alternator && s.rpm > 0.15)
-        return ['Ground power', 'The engines supply power now. Switch off the APU.', 'apu', 'Switch off'];
-      if (s.brake)
-        return [
-          'Parking brake',
-          'Press ' + kbd('B') + ' to release the parking brake. ' + kbd('C') + ' changes camera.',
-          'brake',
-          'Release brake',
-        ];
-      if (this.gate)
-        return [
-          'Taxi to ' + this.taxiTo,
-          this.taxi.auto
-            ? 'Following the blue arrows. Press ' + kbd('A') + ' ' + kbd('D') + ' or ' + kbd('Space') + ' to take control.'
-            : 'Follow the blue arrows. ' + kbd('W') + ' ' + kbd('S') + ' power, ' + kbd('A') + ' ' + kbd('D') + ' steer, ' + kbd('Space') + ' brake.',
-          'taxi',
-          this.taxi.auto ? 'Take control' : 'Assist taxi',
-        ];
-      if (this.jet && s.flapTarget < 15)
-        return ['Takeoff flaps', 'Press ' + kbd('F') + ' to select 15° for takeoff.', 'flapsDown', 'Extend flaps'];
-      if (s.ias < vr - 3)
-        return [
-          'Takeoff roll',
-          'Hold ' + kbd('W') + ' for full power. Keep straight with ' + kbd('A') + ' ' + kbd('D') + '. Rotate at ' + vr + ' kt.',
-          this.input.throttle < 0.95 ? 'full' : null,
-          'Full power',
-        ];
-      return ['Rotate', 'Hold ' + kbd('↓') + ' gently to lift the nose. Aim for 8–12° of pitch, then ease off as you climb.'];
-    }
-    if (s.ap && s.approach) {
-      if (this.nav.info.blocked && this.nav.info.phase !== 'LOC')
-        return [
-          'Hills on the approach',
-          'There is no safe straight-in path to ' + this.nav.info.target + '. Pick another runway or airport, or fly it by hand.',
-          'fms',
-          'Choose runway',
-        ];
-      const to = this.nav.info.target,
-        text = {
-          VEC: 'Turning on to final for ' + to + '. Speed, flaps and gear are automatic.',
-          LOC: 'Lined up with ' + to + '. The autopilot will flare, land and brake to a stop.',
-          GA: 'The approach was not stable. Climbing away to try again.',
-        }[this.nav.info.phase];
-      return [
-        this.nav.info.phase === 'GA' ? 'Going around' : 'Automatic landing',
-        (text || 'Joining the approach to ' + to + '.') + ' Any firm stick input takes control.',
-        'ap',
-        'Take control',
-      ];
-    }
-    if (this.onFinal || s.approach)
-      return [
-        'Final approach',
-        'Track ' + this.nav.info.target + ' with gear and flaps down. Aim for ' +
-          rnd(this.flight.speeds(30).approach) +
-          ' kt. Reduce power over the threshold and gently raise the nose.',
-        'landingAssist',
-        'Assist landing',
-      ];
-    if (this.jet && s.gearTarget > 0.5 && s.vs > 0)
-      return ['Positive climb', 'Press ' + kbd('G') + ' to retract the landing gear.', 'gear', 'Gear up'];
-    if (s.flapTarget > 0 && s.ias > vr + 20)
-      return ['Clean up', 'Press ' + kbd('V') + ' to retract flaps one step at a time.', 'flapsUp', 'Retract flaps'];
-    if (s.ap && s.nav)
-      return [
-        'On route',
-        'Flying to ' + this.nav.info.name + '. The autopilot descends and lands at ' + this.nav.info.target + '.',
-        'fms',
-        'Flight plan',
-      ];
-    return [
-      'Free flight',
-      kbd('↑') + ' ' + kbd('↓') + ' pitch, ' + kbd('←') + ' ' + kbd('→') + ' bank, ' + kbd('W') + ' ' + kbd('S') + ' power. Open the flight computer to plan a route or approach.',
-      'fms',
-      'Flight plan',
-    ];
+    return guideStep(this);
   }
-  // 0-8 index into `phases`. Climb and descent use a dead band so the label does not flicker.
-  phase() {
-    const s = this.s,
-      fpm = s.vs * 196.85;
-    if (this.shutdown) return 8;
-    if (s.grounded && this.touched) return 7;
-    if (s.grounded) {
-      if (!s.engineRunning.every(Boolean) || !s.avionics) return 0;
-      return this.gate ? 1 : 2;
-    }
-    if (this.onFinal || s.approach) return (this.air = 6);
-    if (this.jet && s.gearTarget > 0.5 && fpm > 0) return (this.air = 2);
-    const was = this.air;
-    this.air = fpm > (was === 3 ? 100 : 400) ? 3 : fpm < (was === 5 ? -100 : -500) ? 5 : 4;
-    return this.air;
-  }
-  // Keeps motion smooth on slower graphics hardware: when frames run long, draw
-  // fewer pixels, and try full resolution again once there has been time to spare.
   pace(ms) {
-    const p = (this.paced ??= { times: [], rest: 0, cooldown: 20000, trial: 0 }),
-      v = this.view;
-    if (v.autoScale === false || ms > 250 || document.hidden) return;
-    p.rest -= ms;
-    if (p.trial > 0 && (p.trial -= ms) <= 0) p.cooldown = 20000;
-    p.times.push(ms);
-    if (p.times.length < 90) return;
-    const median = p.times.sort((a, b) => a - b)[45];
-    p.times.length = 0;
-    let next = v.scale;
-    if (median > 19.5) next = Math.max(0.6, v.scale - (median > 27 ? 0.2 : 0.1));
-    else if (median < 17.4 && v.scale < 1 && p.rest <= 0) {
-      next = Math.min(1, Math.round(v.scale * 10 + 1) / 10);
-      p.trial = 10000;
-      p.rest = 3000;
-    }
-    if (Math.abs(next - v.scale) < 0.01) return;
-    // Back off after a failed increase, but always allow recovery later in the flight.
-    if (next < v.scale) {
-      if (p.trial > 0) p.cooldown = Math.min(120000, p.cooldown * 2);
-      p.rest = p.cooldown;
-      p.trial = 0;
-    }
-    v.scale = next;
-    v.resize();
+    const { view, pacer } = this;
+    if (view.autoScale === false || document.hidden) return;
+    const next = pacer.add(ms);
+    if (Math.abs(next - view.scale) < 0.01) return;
+    view.scale = next;
+    view.resize();
   }
-  hud() {
-    const s = this.s;
-    const live = this.cfg.weather === 'live';
-    const state = this.weather.status;
-    $('wxLabel').textContent = live ? (state === 'Live' ? 'Live WX' : state === 'Connecting' ? 'WX…' :
-      state === 'Updating' ? 'Updating' : this.weather.report ? 'Last WX' : 'Offline') : 'Weather';
-    $('wxButton').classList.toggle('active',live);
-    $('camera').lastElementChild.textContent = views[this.view.index];
-    $('coach').classList.toggle('active', this.guide);
-    const text = (this.staging ? 'LOADING SCENERY' : '') || s.warning || (s.windShear ? 'WINDSHEAR AHEAD' : '') || (s.brake ? 'PARKING BRAKE' : s.stall ? 'STALL' : '');
-    $('status').textContent = text;
-    $('hud').classList.toggle('compact', this.view.index === 1);
-    $('hud').classList.toggle('low', !this.jet);
-    // Looking up or down, the strip gets out of the way of the switches.
-    $('hud').classList.toggle('aside', this.view.tilt > 0.2 || this.view.tilt < -0.5);
-    $('hud').style.display = this.cfg.hud ? 'flex' : 'none';
-    const phase = this.phase();
-    this.phaseIdx = phase;
-    $('phase').textContent = phases[phase];
-    const fpm = rnd(s.vs * 196.85),
-      geared = s.gear > 0.99,
-      moving = s.gear >= 0.01 && !geared,
-      pad = (n) => String(n).padStart(3, '0');
-    // [label, value, state class, sub line, bar fill 0-1]
-    const data = [
-      ['IAS · KT', rnd(s.ias), s.stall ? 'bad' : '', s.autothrottle ? '→ ' + rnd(s.targetSpeed) : ''],
-      [
-        'ALT · FT',
-        rnd(s.alt / 0.3048).toLocaleString('en-US'),
-        '',
-        s.ap && s.apVert !== 'G/S' && s.apVert !== 'FLARE' && !s.approach ? '→ ' + rnd(s.targetAlt).toLocaleString('en-US') : '',
-      ],
-      ['HDG', pad(rnd(s.heading) % 360) + '°', '', s.ap && s.apLat === 'HDG' ? '→ ' + pad(rnd(s.targetHdg)) + '°' : ''],
-      ['VS · FPM', (fpm > 50 ? '▲ ' : fpm < -50 ? '▼ ' : '') + Math.abs(fpm), fpm < -1500 && !s.grounded ? 'warn' : ''],
-      ['THR', rnd(s.throttleTarget * 100) + '%', '', '', s.throttleTarget],
-      ['FLAPS', rnd(s.flaps) + '°', s.flaps > 0 ? 'on' : ''],
-      this.jet
-        ? ['GEAR', geared ? 'DN' : s.gear < 0.01 ? 'UP' : '···', geared ? 'on' : moving ? 'warn' : '']
-        : ['FUEL · KG', rnd(s.fuel), s.fuel < 20 ? 'bad' : ''],
-      [s.ap ? 'AUTOPILOT' : 'FLIGHT', s.mode, s.mode === 'MANUAL' ? '' : 'on'],
-    ];
-    $('hud').innerHTML = data
-      .map(
-        ([a, b, c, sub, f]) =>
-          '<div class="' +
-          (c || '') +
-          '"' +
-          (f != null ? ' style="--f:' + rnd(f * 100) + '%"' : '') +
-          '><small>' +
-          a +
-          '</small>' +
-          b +
-          '<em>' +
-          (sub || '') +
-          '</em></div>',
-      )
-      .join('');
-    $('hints').hidden = !this.guide;
-    s.guideAction = null;
-    if (this.guide) {
-      const [title, desc, a, label] = this.guideStep();
-      // Mark the control only when the step asks for it. Opening the flight computer and
-      // switching off a working autopilot are offers, not instructions.
-      const ask = a === 'landingAssist' ? (s.ap ? 'approach' : 'ap') : a === 'fms' || a === 'ap' ? null : a,
-        point = Boolean(ask) && this.mouse.has(ask);
-      const markup =
-        '<div class="cap">FLIGHT GUIDE<span>' +
-        phases[phase].toUpperCase() +
-        '</span></div><div class="steps">' +
-        phases.map((_, i) => '<i class="' + (i < phase ? 'done' : i === phase ? 'now' : '') + '"></i>').join('') +
-        '</div><h3>' +
-        title +
-        '</h3><p>' +
-        desc +
-        '</p>' +
-        (a ? '<button data-do="' + a + '">' + label + '</button>' : '') +
-        (point ? '<button data-do="showMe">Show me</button>' : '') +
-        (a === 'taxi' ? '<button data-do="taxied">Lined up</button>' : '') +
-        '<button data-do="assist">Assist ' +
-        (this.cfg.assist ? 'on' : 'off') +
-        '</button>';
-      if (markup !== this.hintMarkup) {
-        $('hints').innerHTML = markup;
-        this.hintMarkup = markup;
-      }
-      s.guideAction = point ? ask : null;
-    }
-    this.panels.refresh();
-  }
-  // Touchdown summary. Shown once per landing; click to dismiss.
-  landingCard() {
-    const s = this.s,
-      fpm = rnd(s.lastLandingVs * 196.85),
-      info = this.nav.info,
-      onRunway = Math.abs(info.cross) < 150 && Math.abs(info.along) < 4000;
-    const grade = fpm < 120 ? ['Butter', 'good'] : fpm < 250 ? ['Smooth', 'good'] : fpm < 450 ? ['Firm', 'warn'] : ['Hard', 'bad'];
-    const tile = (a, b) => '<div><small>' + a + '</small><b>' + b + '</b></div>';
-    $('landing').innerHTML =
-      '<div class="cap">TOUCHDOWN</div><h3 class="' +
-      grade[1] +
-      '">' +
-      grade[0] +
-      ' landing</h3><div class="tiles">' +
-      tile('SINK RATE', fpm + ' <u>fpm</u>') +
-      tile('SPEED', rnd(s.ias) + ' <u>kt</u>') +
-      (onRunway ? tile('FROM CENTRELINE', rnd(Math.abs(info.cross)) + ' <u>m</u>') : tile('GROUND SPEED', rnd(s.groundSpeed) + ' <u>kt</u>')) +
-      '</div>';
-    $('landing').hidden = false;
-    clearTimeout(this.landingTimer);
-    this.landingTimer = setTimeout(() => ($('landing').hidden = true), 12000);
-  }
+  // One bad frame is skipped. A run of them stops the flight and says so, because the
+  // picture has frozen anyway.
   frame(now) {
+    requestAnimationFrame(this.frame);
+    if (this.halted) return;
+    try {
+      this.tick(now);
+      this.faults = Math.max(0, this.faults - 0.1);
+    } catch (error) {
+      if (this.faults < 5) console.error('Frame failed', error);
+      if (++this.faults < 5) return;
+      this.halted = true;
+      this.sound.hush();
+      try {
+        this.panels.open('fault');
+      } catch (inner) {
+        console.error(inner);
+        $('toast').textContent = 'Something went wrong. Reload the page to continue.';
+      }
+    }
+  }
+  // Called when the player asks to go on after such a stop.
+  recover() {
+    this.halted = false;
+    this.faults = 0;
+  }
+  graphicsLost() {
+    if (this.playing) this.keepFlight();
+    this.sound.hush();
+    this.panels.open('graphics');
+  }
+  graphicsBack() {
+    if (this.panels.name !== 'graphics') return;
+    this.panels.name = null;
+    if (this.playing) this.panels.open('pause');
+    else this.panels.close();
+    this.tell('Graphics restored');
+  }
+  tick(now) {
     const elapsed = Math.max(0, (now - this.last) / 1000),
       dt = Math.min(elapsed, 0.2);
     this.last = now;
@@ -816,7 +471,7 @@ class Game {
         this.acc += dt;
         if (this.staging) {
           this.acc = 0;
-          this.stage();
+          stage(this);
         }
         while (this.acc >= 1 / 120) {
           const stepControls = this.gate ? { ...ctrl } : ctrl;
@@ -839,13 +494,16 @@ class Game {
         if (!s.grounded) this.wasAir = true;
         else if (this.wasAir && !this.touched) {
           this.touched = true;
-          if (!s.wreck && s.lastLandingVs != null) this.landingCard();
+          if (!s.wreck && s.lastLandingVs != null) landingCard(this);
         }
         if (cfg.random && this.flight.time > this.nextFault) {
           this.flight.fail(['pitot', 'engine1', 'electrical', 'flaps'][Math.floor(Math.random() * 4)]);
           this.nextFault += 300 + Math.random() * 720;
         }
-        if (s.crashed) this.panels.open('crash');
+        if (s.crashed) {
+          clearFlight();
+          this.panels.open('crash');
+        } else if (now - this.savedAt > 15000) this.keepFlight();
         if (now - this.shown > 100) {
           this.hud();
           this.shown = now;
@@ -854,18 +512,8 @@ class Game {
         if (this.timings.length > 240) this.timings.shift();
         this.pace(elapsed * 1000);
       }
-      // The chosen time of day is local to where the flight started.
-      const cfg = { ...this.cfg, wx: this.playing ? this.weather.current : null };
-      if (!this.playing) this.previewWeather(cfg, dt);
-      if (cfg.hour === -1) {
-        const now = new Date();
-        cfg.utc = (now.getTime()%86400000)/3600000;
-        cfg.year = now.getUTCFullYear();
-        cfg.day = Math.floor((now.getTime()-Date.UTC(now.getUTCFullYear(),0,1))/86400000)+1;
-      } else cfg.hour -= this.playing ? this.zone || 0 : this.s.lon / 15;
-      this.view.render(this.s, dt, !this.playing, this.nav, cfg);
-      this.mouse.frame(dt);
-    }
+      this.draw(dt);
+    } else if (this.view.stale) this.draw(0); // a resize clears the canvas
     this.sound.update(this.s, this.jet, this.playing && !this.paused, {
       dt,
       inside: this.view.index === 1,
@@ -879,7 +527,20 @@ class Game {
       spec: this.flight.spec,
     });
     this.frames++;
-    requestAnimationFrame(this.frame);
+  }
+  draw(dt) {
+    if (this.view.lost) return;
+    // The chosen time of day is local to where the flight started.
+    const cfg = { ...this.cfg, wx: this.playing ? this.weather.current : null };
+    if (!this.playing) this.previewWeather(cfg, dt);
+    if (cfg.hour === -1) {
+      const now = new Date();
+      cfg.utc = (now.getTime()%86400000)/3600000;
+      cfg.year = now.getUTCFullYear();
+      cfg.day = Math.floor((now.getTime()-Date.UTC(now.getUTCFullYear(),0,1))/86400000)+1;
+    } else cfg.hour -= this.playing ? this.zone || 0 : this.s.lon / 15;
+    this.view.render(this.s, dt, !this.playing, this.nav, cfg);
+    this.mouse.frame(dt);
   }
 }
 try {

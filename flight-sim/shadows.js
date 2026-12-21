@@ -84,6 +84,11 @@ export class WorldShadows {
     this.moved = new THREE.Vector3();
   }
 
+  // The graphics context came back empty: draw both maps again.
+  restored() {
+    for (const m of this.maps) m.at = null;
+  }
+
   // from: the light that has just drawn the aircraft; spread: the half-width of
   // the soft edge as a share of the map; strength 0 to 1.
   aircraft(from, spread, strength) {

@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { detectGraphicsQuality, profiles } from './graphics.js';
-import { Atmosphere, sunDirection, sunlight } from './atmosphere.js';
+import { Atmosphere } from './atmosphere.js';
+import { sunDirection, sunlight } from './celestial.js';
 import { NEAR, FAR, createRenderer } from './depth.js';
 import { createAircraft } from './aircraft.js';
 import { Heathrow } from './airport.js';
@@ -155,12 +156,23 @@ export class View {
     window.addEventListener('resize', () => this.resize());
     // Record what was loaded when the browser took the GPU away, for bug reports.
     canvas.addEventListener('webglcontextlost', () => {
+      this.lost = true;
       const w = this.world, m = r.info.memory;
       console.warn('Altitude: WebGL context lost', {
         textures: m.textures, geometries: m.geometries, scale: this.scale,
         world: [this.frame.worldWidth, this.frame.worldHeight], quality: this.frame.quality,
         scenery: w?.stats, tiles: w?.tiles.size, terrainTextures: w ? Math.round(w.textureBytes() / 2 ** 20) + ' MB' : null,
       });
+      this.onLost?.();
+    });
+    // three.js uploads textures and shapes again by itself. Pictures that were drawn on
+    // the GPU are gone, and whatever keeps one has to draw it afresh.
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.lost = false;
+      this.stale = true;
+      this.atmos.restored();
+      this.worldShadows?.restored();
+      this.onRestored?.();
     });
   }
   initWorld() {
@@ -210,6 +222,7 @@ export class View {
     this.resize();
   }
   resize() {
+    this.stale = true;
     const { ratio: limit, pixels } = this.frame.profile;
     const ratio = Math.min(devicePixelRatio, limit, Math.sqrt(pixels / (innerWidth * innerHeight))) * this.resolution;
     const worldRatio = ratio * this.scale;
@@ -289,6 +302,7 @@ export class View {
       jet = this.jet,
       plane = this.active.exterior;
     this.r.info.reset();
+    this.stale = false;
     f.time += dt;
     Object.assign(f, {
       viewIndex: preview ? -1 : this.index,

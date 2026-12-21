@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { airGLSL, weatherHaze } from './atmosphere.js';
+import { airGLSL } from './sky-shaders.js';
+import { weatherHaze } from './atmosphere.js';
 import { FAR_SHADOW } from './shadows.js';
 
 // Wave slopes that tile seamlessly: a sum of sines whose wave numbers are whole

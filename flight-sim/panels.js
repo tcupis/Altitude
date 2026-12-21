@@ -13,6 +13,8 @@ const titles = {
   controls: 'Controls',
   pause: 'Flight paused',
   crash: 'Flight ended',
+  fault: 'Something went wrong',
+  graphics: 'Graphics interrupted',
   systems: 'Aircraft systems',
   fms: 'Flight computer',
   map: 'Navigation map',
@@ -161,6 +163,8 @@ export class Panels {
     this.content.addEventListener('click', (e) => this.click(e.target.closest('button')));
   }
   close() {
+    if (this.name === 'graphics' && this.g.view.lost) return; // nothing to go back to yet
+    if (this.name === 'fault') this.g.recover();
     if (this.backToPause) {
       this.open('pause');
       return;
@@ -190,6 +194,7 @@ export class Panels {
     close.innerHTML = '<i>' + icon(this.backToPause ? 'left' : 'close') + '</i>';
     this.modal.classList.toggle('paused', name === 'pause');
     g.paused = !live && g.playing;
+    if (name === 'pause') g.keepFlight();
     g.input.clear();
     this.modal.classList.toggle('live', live);
     $('modalTitle').textContent = titles[name];
@@ -249,7 +254,7 @@ export class Panels {
         ) +
         num('optics','Atmospheric optics (0-1)',c.optics,0,1,.1) +
         (c.weather === 'live' ?
-          '<p>Open-Meteo fills a weather map reaching about 190 km around the aircraft, so you can see weather coming and steer around it. Points refresh every 15 minutes and fade in slowly. The Python launcher adds nearby airport observations. Scattered weather is used offline when no recent report is available.</p>' :
+          '<p>Open-Meteo fills a weather map reaching about 190 km around the aircraft, so you can see weather coming and steer around it. Points refresh every 15 minutes and fade in slowly. Nearby airport reports are added where a station has one. Scattered weather is used offline when no recent report is available.</p>' :
         (c.weather === 'dynamic' ? '<p>Fronts cross the area about 160 km apart, varying the conditions below. Look for them on the horizon and the radar.</p>' : '') +
         '<h3>Cloud and precipitation</h3>' +
         num('cover','Main cloud cover (0–1)',c.cover,0,1,.01) +
@@ -338,6 +343,14 @@ export class Panels {
           ]) +
           '<small class="pos">' + position + '</small>' + disclaimer;
       }
+    }
+    if (name === 'fault' || name === 'graphics') {
+      const kept = g.playing ? ' Your flight is saved in this browser, unless the aircraft is damaged. Choose <b>Continue flight</b> in the main menu after reloading.' : '';
+      html = name === 'fault'
+        ? '<div class="alert">The simulator stopped after repeated errors.</div><p>Try again first. If it stops again, reload the page.' + kept + '</p>' +
+          '<div class="switches"><button id="done">Try again</button><button id="reload">Reload page</button></div>'
+        : '<p>The browser has reset the graphics card connection. This usually clears by itself in a few seconds.</p><p>If it does not, reload the page. A lower graphics quality can help.' + kept + '</p>' +
+          '<button id="reload" class="primary">Reload page</button>';
     }
     if (name === 'systems') {
       const toggles = [
@@ -590,6 +603,7 @@ export class Panels {
       g.cfg[k] = k === 'radarRange' || k === 'resolution' ? Number(v) : v;
       if (k === 'resolution') g.view.applyGraphics(g.cfg);
       saveGraphics(k, g.cfg[k]);
+      g.saveSettings();
     }
     if (k === 'unlimited') g.flight.unlimited = v;
     this.refresh();
@@ -640,6 +654,10 @@ export class Panels {
         g.input.calibrate();
         el.textContent = 'Centre saved';
         break;
+      case 'reload':
+        g.keepFlight();
+        location.reload();
+        return;
       case 'restart':
         this.name = null;
         g.start();

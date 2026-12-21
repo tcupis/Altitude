@@ -1089,26 +1089,7 @@ export class Flight {
     const autoRoll = rollDemand != null && !s.grounded;
     const authority = clamp(qbar / (0.5 * 1.225 * Math.pow(sp.vr * KT, 2)), 0.04, 1.6);
     const hydraulics = (jet ? 0.12 + 0.88 * s.hydraulicPressure : 1) * form.hydraulics;
-    if (!autoPitch) {
-      if (s.grounded) {
-        const rotationAuthority = clamp((ias / sp.vr - 0.6) / 0.34, 0, 1);
-        pitchDemand = Math.max(0, pilotPitch + s.trim * 0.25) * radians(jet ? 12.8 : 14.5) * rotationAuthority;
-      } else if (assist) {
-        pitchDemand = trimmedAlpha + radians(pilotPitch * (jet ? 17 : 18) + s.trim * 6);
-        // Let go in a stall and the assistance lowers the nose to the airflow.
-        if (pilotPitch < 0.3 && (s.stall || this.recovering)) {
-          this.recovering = alpha > stallAngle - radians(5) || ias < sp.stall * 1.08;
-          pitchDemand = Math.min(pitchDemand, flightPathAngle + stallAngle - radians(6));
-        } else this.recovering = false;
-      } else {
-        const pilotAlpha = clamp(
-          trimmedAlpha + radians(pilotPitch * 14 + s.trim * 8),
-          radians(-22),
-          radians(32),
-        );
-        pitchDemand = flightPathAngle + pilotAlpha;
-      }
-    }
+    if (!autoPitch) pitchDemand = this.pitchFor(pilotPitch, assist, { alpha, ias, trimmedAlpha, stallAngle, flightPathAngle });
     if (!autoRoll) rollDemand = assist || s.grounded ? radians(pilotRoll * (jet ? 42 : 55)) : null;
     const turnRate = (G * Math.tan(clamp(actualRoll, radians(-70), radians(70)))) / Math.max(15, speed);
     yawDemand = clamp(
@@ -1152,20 +1133,7 @@ export class Flight {
       if (!s.grounded) this.angularVelocity[2] = lerp(this.angularVelocity[2], r, dt, response);
     }
     if (s.lost.length && !s.grounded) this.unbalance(dt, form, { authority, flap, cl0 });
-    // Past the critical angle one wing lets go first and the roll feeds itself;
-    // separated flow shakes the airframe.
-    const separated = s.grounded ? 0 : clamp((alpha - stallAngle) / radians(6), 0, 1);
-    if (separated > 0) {
-      this.wingDrop ||= Math.abs(beta) > radians(0.6) ? -Math.sign(beta) : this.turbulence.noise() < 0.25 ? -1 : 1;
-      this.angularVelocity[0] += this.wingDrop * separated * radians(jet ? 9 : 62) * dt;
-      this.angularVelocity[2] += this.wingDrop * separated * radians(jet ? 2 : 15) * dt;
-      this.angularVelocity[0] += this.turbulence.noise() * separated * radians(jet ? 0.5 : 1.5) * Math.sqrt(dt * 120);
-      this.angularVelocity[1] -= separated * radians(jet ? 5 : 22) * dt;
-    } else if (alpha < stallAngle - radians(2)) this.wingDrop = 0;
-    s.jolt = Math.max(0, s.jolt - dt * 1.5);
-    s.buffet = clamp((alpha - stallAngle + radians(2.5)) / radians(5), 0, 1) * (s.grounded ? 0 : 1);
-    if (!s.grounded) s.buffet = Math.max(s.buffet, this.structure.flutter * 0.85, Math.min(0.45, form.drag * 12));
-    s.stallMargin = degrees(stallAngle - alpha);
+    this.separate(dt, alpha, beta, stallAngle);
     let steerRate = 0;
     if (s.grounded) {
       const steeringSpeed = Math.hypot(this.velocity[0], this.velocity[1]) / KT;
@@ -1208,24 +1176,7 @@ export class Flight {
     const drag = qbar * sp.wingArea * cd;
     this.lastLift = lift;
     this.lastDrag = drag;
-    let thrust = 0;
-    let differential = 0;
-    for (let index = 0; index < sp.engineCount; index++) {
-      const spool = s.engines[index];
-      const availableThrust = jet
-        ? sp.thrust * Math.pow(air.density / 1.225, 0.72) * (1 - Math.min(0.36, s.mach * 0.35))
-        : Math.min(sp.thrust, (118000 * 0.78) / Math.max(12, speed)) *
-          Math.pow(air.density / 1.225, 0.82) *
-          clamp(s.mixture, 0, 1);
-      const engineThrust = availableThrust * Math.pow(spool, jet ? 1.9 : 1.55);
-      thrust += engineThrust;
-      // Port engines push the nose to starboard.
-      if (jet) differential -= engineThrust * ENGINE_ARMS[index];
-    }
-    if (s.reverse && s.grounded) {
-      thrust *= -0.38;
-      differential *= -0.38;
-    }
+    const { thrust, differential } = this.engineForce(air, speed);
     const yawInertia = s.mass * this.structure.frame.inertia[2] ** 2,
       // What the rudder can do about it: full travel, with the fin that is left.
       rudderPower = qbar * sp.wingArea * RUDDER[this.type].span * RUDDER[this.type].power * form.yaw * hydraulics;
@@ -1276,39 +1227,134 @@ export class Flight {
       s.alt -= this.velocity[2] * dt;
       const clearance = sp.cgHeight * (jet ? 0.65 + 0.35 * s.gear : 1);
       if (s.alt <= ground + clearance) {
-        const impact = this.velocity[2];
-        const angle = radians(s.heading),
-          sideways = Math.abs(this.velocity[1] * Math.cos(angle) - this.velocity[0] * Math.sin(angle)),
-          bank = Math.abs(s.roll),
-          wheels = s.gear >= 0.95 && ['gearNose', 'gearLeft', 'gearRight'].every((n) => this.structure.has(n));
-        s.suspension = clamp(impact / sp.landingVs, 0, 1);
-        s.suspensionCompression = s.suspension * suspensionTravel;
-        s.lastLandingVs = impact;
-        this.structure.thump(impact);
-        // The legs take what they were built for. Past that they fold, the lower
-        // one first, and the aircraft goes on along its belly.
-        const crash = impact > this.structure.frame.slam * 1.3 || s.pitch < -12 || bank > 60;
-        const folded = s.gear > 0.5 ? this.structure.touchdown({ sink: impact, mass: s.mass, roll: s.roll, pitch: s.pitch, sideways }) : [];
-        s.skid = Math.max(s.skid, 2 + impact);
-        this.flaring = false;
-        if (folded.length || !wheels || bank > (jet ? 11 : 20) || s.pitch < -5 || s.pitch > (jet ? 14 : 19)) {
-          this.broke(folded);
-          const soft = !crash && impact < this.structure.frame.slam && bank < 40;
-          this.wreck(crash ? 'TERRAIN IMPACT' : s.gear < 0.95 ? 'GEAR UP LANDING' : folded.length ? (folded.length === 1 && folded[0] === 'gearNose' ? 'NOSE GEAR COLLAPSED' : 'LANDING GEAR COLLAPSED') : !wheels ? 'LANDED WITHOUT ALL WHEELS' : 'HARD LANDING / TERRAIN IMPACT', null, soft);
-        } else {
-          s.grounded = true;
-          s.alt = ground + sp.cgHeight - s.suspensionCompression;
-          // An automatic landing carries on into the rollout.
-          if (!s.ap || !s.approach) {
-            if (s.ap) this.disengage();
-            s.approach = s.autothrottle = false;
-          }
-          this.velocity[2] = 0;
-          this.rotation = fromEuler(s.heading, Math.max(0, Math.min(s.pitch, 8)), 0);
-          this.angularVelocity = [0, 0, this.angularVelocity[2]];
-        }
+        this.touchdown(ground, suspensionTravel);
       }
     }
+    this.travel(dt);
+    if (start) this.collide(near, start);
+    s.vs = -this.velocity[2];
+    s.groundSpeed = Math.hypot(this.velocity[0], this.velocity[1]) / KT;
+    s.onGroundSpeed = s.grounded ? s.groundSpeed : 0;
+    s.headingRate = degrees(this.angularVelocity[2]);
+    s.mode = s.ap ? s.apLat + (s.apVert && s.apVert !== s.apLat ? ' · ' + s.apVert : '') : assist ? 'ASSIST' : 'MANUAL';
+    if (!s.wreck) s.warning = this.warningText(ground);
+  }
+
+  // The pitch attitude the pilot's stick asks for, in radians.
+  pitchFor(pilotPitch, assist, { alpha, ias, trimmedAlpha, stallAngle, flightPathAngle }) {
+    const s = this.s,
+      sp = this.spec,
+      jet = this.type === 'a380';
+    let pitchDemand;
+    if (s.grounded) {
+      const rotationAuthority = clamp((ias / sp.vr - 0.6) / 0.34, 0, 1);
+      pitchDemand = Math.max(0, pilotPitch + s.trim * 0.25) * radians(jet ? 12.8 : 14.5) * rotationAuthority;
+    } else if (assist) {
+      pitchDemand = trimmedAlpha + radians(pilotPitch * (jet ? 17 : 18) + s.trim * 6);
+      // Let go in a stall and the assistance lowers the nose to the airflow.
+      if (pilotPitch < 0.3 && (s.stall || this.recovering)) {
+        this.recovering = alpha > stallAngle - radians(5) || ias < sp.stall * 1.08;
+        pitchDemand = Math.min(pitchDemand, flightPathAngle + stallAngle - radians(6));
+      } else this.recovering = false;
+    } else {
+      const pilotAlpha = clamp(
+        trimmedAlpha + radians(pilotPitch * 14 + s.trim * 8),
+        radians(-22),
+        radians(32),
+      );
+      pitchDemand = flightPathAngle + pilotAlpha;
+    }
+    return pitchDemand;
+  }
+
+  // What the airflow does to the aircraft near and past the stall.
+  separate(dt, alpha, beta, stallAngle) {
+    const s = this.s,
+      jet = this.type === 'a380';
+    const form = this.structure.effects;
+    // Past the critical angle one wing lets go first and the roll feeds itself;
+    // separated flow shakes the airframe.
+    const separated = s.grounded ? 0 : clamp((alpha - stallAngle) / radians(6), 0, 1);
+    if (separated > 0) {
+      this.wingDrop ||= Math.abs(beta) > radians(0.6) ? -Math.sign(beta) : this.turbulence.noise() < 0.25 ? -1 : 1;
+      this.angularVelocity[0] += this.wingDrop * separated * radians(jet ? 9 : 62) * dt;
+      this.angularVelocity[2] += this.wingDrop * separated * radians(jet ? 2 : 15) * dt;
+      this.angularVelocity[0] += this.turbulence.noise() * separated * radians(jet ? 0.5 : 1.5) * Math.sqrt(dt * 120);
+      this.angularVelocity[1] -= separated * radians(jet ? 5 : 22) * dt;
+    } else if (alpha < stallAngle - radians(2)) this.wingDrop = 0;
+    s.jolt = Math.max(0, s.jolt - dt * 1.5);
+    s.buffet = clamp((alpha - stallAngle + radians(2.5)) / radians(5), 0, 1) * (s.grounded ? 0 : 1);
+    if (!s.grounded) s.buffet = Math.max(s.buffet, this.structure.flutter * 0.85, Math.min(0.45, form.drag * 12));
+    s.stallMargin = degrees(stallAngle - alpha);
+  }
+
+  // Total thrust in newtons and its turning moment about the vertical axis.
+  engineForce(air, speed) {
+    const s = this.s,
+      sp = this.spec,
+      jet = this.type === 'a380';
+    let thrust = 0;
+    let differential = 0;
+    for (let index = 0; index < sp.engineCount; index++) {
+      const spool = s.engines[index];
+      const availableThrust = jet
+        ? sp.thrust * Math.pow(air.density / 1.225, 0.72) * (1 - Math.min(0.36, s.mach * 0.35))
+        : Math.min(sp.thrust, (118000 * 0.78) / Math.max(12, speed)) *
+          Math.pow(air.density / 1.225, 0.82) *
+          clamp(s.mixture, 0, 1);
+      const engineThrust = availableThrust * Math.pow(spool, jet ? 1.9 : 1.55);
+      thrust += engineThrust;
+      // Port engines push the nose to starboard.
+      if (jet) differential -= engineThrust * ENGINE_ARMS[index];
+    }
+    if (s.reverse && s.grounded) {
+      thrust *= -0.38;
+      differential *= -0.38;
+    }
+    return { thrust, differential };
+  }
+
+  // The wheels, or whatever is lowest, have just reached the ground.
+  touchdown(ground, suspensionTravel) {
+    const s = this.s,
+      sp = this.spec,
+      jet = this.type === 'a380';
+    const impact = this.velocity[2];
+    const angle = radians(s.heading),
+      sideways = Math.abs(this.velocity[1] * Math.cos(angle) - this.velocity[0] * Math.sin(angle)),
+      bank = Math.abs(s.roll),
+      wheels = s.gear >= 0.95 && ['gearNose', 'gearLeft', 'gearRight'].every((n) => this.structure.has(n));
+    s.suspension = clamp(impact / sp.landingVs, 0, 1);
+    s.suspensionCompression = s.suspension * suspensionTravel;
+    s.lastLandingVs = impact;
+    this.structure.thump(impact);
+    // The legs take what they were built for. Past that they fold, the lower
+    // one first, and the aircraft goes on along its belly.
+    const crash = impact > this.structure.frame.slam * 1.3 || s.pitch < -12 || bank > 60;
+    const folded = s.gear > 0.5 ? this.structure.touchdown({ sink: impact, mass: s.mass, roll: s.roll, pitch: s.pitch, sideways }) : [];
+    s.skid = Math.max(s.skid, 2 + impact);
+    this.flaring = false;
+    if (folded.length || !wheels || bank > (jet ? 11 : 20) || s.pitch < -5 || s.pitch > (jet ? 14 : 19)) {
+      this.broke(folded);
+      const soft = !crash && impact < this.structure.frame.slam && bank < 40;
+      this.wreck(crash ? 'TERRAIN IMPACT' : s.gear < 0.95 ? 'GEAR UP LANDING' : folded.length ? (folded.length === 1 && folded[0] === 'gearNose' ? 'NOSE GEAR COLLAPSED' : 'LANDING GEAR COLLAPSED') : !wheels ? 'LANDED WITHOUT ALL WHEELS' : 'HARD LANDING / TERRAIN IMPACT', null, soft);
+    } else {
+      s.grounded = true;
+      s.alt = ground + sp.cgHeight - s.suspensionCompression;
+      // An automatic landing carries on into the rollout.
+      if (!s.ap || !s.approach) {
+        if (s.ap) this.disengage();
+        s.approach = s.autothrottle = false;
+      }
+      this.velocity[2] = 0;
+      this.rotation = fromEuler(s.heading, Math.max(0, Math.min(s.pitch, 8)), 0);
+      this.angularVelocity = [0, 0, this.angularVelocity[2]];
+    }
+  }
+
+  // Move over the ground, across the poles and the date line.
+  travel(dt) {
+    const s = this.s;
     s.lat += degrees((this.velocity[0] * dt) / EARTH_RADIUS);
     if (Math.abs(s.lat) >= 90) {
       s.lat = Math.sign(s.lat) * (180 - Math.abs(s.lat));
@@ -1321,38 +1367,35 @@ export class Flight {
     s.lon = headingError(
       s.lon + degrees((this.velocity[1] * dt) / (EARTH_RADIUS * Math.max(1e-8, Math.cos(s.lat * RAD)))),
     );
-    if (start) this.collide(near, start);
-    s.vs = -this.velocity[2];
-    s.groundSpeed = Math.hypot(this.velocity[0], this.velocity[1]) / KT;
-    s.onGroundSpeed = s.grounded ? s.groundSpeed : 0;
-    s.headingRate = degrees(this.angularVelocity[2]);
-    s.mode = s.ap ? s.apLat + (s.apVert && s.apVert !== s.apLat ? ' · ' + s.apVert : '') : assist ? 'ASSIST' : 'MANUAL';
-    if (!s.wreck) {
-      if (s.fire.some((v) => v > 0.02)) s.warning = 'ENGINE FIRE';
-      else if (s.failures.electrical) s.warning = 'ELECTRICAL FAILURE';
-      else if (s.failures.hydraulic && jet) s.warning = 'HYDRAULIC FAILURE';
-      else if (jet && s.failures.green && s.failures.yellow) s.warning = 'BOTH HYDRAULIC CIRCUITS FAILURE';
-      else if (jet && s.failures.green) s.warning = 'GREEN HYDRAULIC FAILURE';
-      else if (jet && s.failures.yellow) s.warning = 'YELLOW HYDRAULIC FAILURE';
-      else if (s.failures.pitot) s.warning = 'PITOT FAILURE';
-      else if (jet && s.cabinAltitude > 10000) s.warning = 'CABIN ALTITUDE';
-      else if (jet && s.failures.pressurisation) s.warning = 'PRESSURISATION FAILURE';
-      else if (s.lost.some((n) => !n.startsWith('engine'))) s.warning = 'STRUCTURAL FAILURE';
-      else if (s.lost.length) s.warning = 'ENGINE SEPARATED';
-      else if (s.stall) s.warning = 'STALL';
-      else if (s.flutter > 0.25) s.warning = 'FLUTTER · REDUCE SPEED';
-      else if (s.damage > 0.025) s.warning = 'AIRFRAME LOAD DAMAGE';
-      else if (s.overspeed) s.warning = 'OVERSPEED';
-      else if (s.flapOverspeed) s.warning = 'FLAP OVERSPEED';
-      else if (Object.keys(s.failures).some((key) => s.failures[key] && key.startsWith('engineFire')))
-        s.warning = 'ENGINE FIRE';
-      else if (Object.keys(s.failures).some((key) => s.failures[key] && key.startsWith('engine')))
-        s.warning = 'ENGINE FAILURE';
-      else if (s.fuel < sp.maxFuel * 0.035) s.warning = 'LOW FUEL';
-      else if (!s.grounded && s.gear < 0.95 && s.alt - ground < 90 && s.vs < -0.5) s.warning = 'LANDING GEAR';
-      else if (s.ice > 0.35) s.warning = 'AIRFRAME ICING';
-      else s.warning = '';
-    }
+  }
+
+  // The most urgent warning for the pilot, or an empty text.
+  warningText(ground) {
+    const s = this.s,
+      sp = this.spec,
+      jet = this.type === 'a380';
+    if (s.fire.some((v) => v > 0.02)) return 'ENGINE FIRE';
+    if (s.failures.electrical) return 'ELECTRICAL FAILURE';
+    if (s.failures.hydraulic && jet) return 'HYDRAULIC FAILURE';
+    if (jet && s.failures.green && s.failures.yellow) return 'BOTH HYDRAULIC CIRCUITS FAILURE';
+    if (jet && s.failures.green) return 'GREEN HYDRAULIC FAILURE';
+    if (jet && s.failures.yellow) return 'YELLOW HYDRAULIC FAILURE';
+    if (s.failures.pitot) return 'PITOT FAILURE';
+    if (jet && s.cabinAltitude > 10000) return 'CABIN ALTITUDE';
+    if (jet && s.failures.pressurisation) return 'PRESSURISATION FAILURE';
+    if (s.lost.some((n) => !n.startsWith('engine'))) return 'STRUCTURAL FAILURE';
+    if (s.lost.length) return 'ENGINE SEPARATED';
+    if (s.stall) return 'STALL';
+    if (s.flutter > 0.25) return 'FLUTTER · REDUCE SPEED';
+    if (s.damage > 0.025) return 'AIRFRAME LOAD DAMAGE';
+    if (s.overspeed) return 'OVERSPEED';
+    if (s.flapOverspeed) return 'FLAP OVERSPEED';
+    if (Object.keys(s.failures).some((key) => s.failures[key] && key.startsWith('engineFire'))) return 'ENGINE FIRE';
+    if (Object.keys(s.failures).some((key) => s.failures[key] && key.startsWith('engine'))) return 'ENGINE FAILURE';
+    if (s.fuel < sp.maxFuel * 0.035) return 'LOW FUEL';
+    if (!s.grounded && s.gear < 0.95 && s.alt - ground < 90 && s.vs < -0.5) return 'LANDING GEAR';
+    if (s.ice > 0.35) return 'AIRFRAME ICING';
+    return '';
   }
 
   // Position and attitude in the metres used for collisions: east, up and south

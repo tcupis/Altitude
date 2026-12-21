@@ -6,6 +6,7 @@ import { buildStrip } from './airfield-surfaces.js';
 import { runwayLamps } from './airfield-lights.js';
 import { windsock, blow, instances } from './airfield-props.js';
 import { Airfields, rowOf } from './airfields.js';
+import { AIRPORT_FILES, unpackAirports } from './airport-data.js';
 export { DEG, R, NM, clamp, wrap, angle, leg, offset, bestEnd };
 export function projector(lat, lon) {
   const cos = Math.cos(lat * DEG),
@@ -94,29 +95,44 @@ export class Navigation extends Navigator {
     this.visible = [];
     this.checked = 0;
     this.terrainAt = 0;
-    const load = (name) => fetch(new URL(name, import.meta.url)).then((r) => r.json());
-    this.ready = Promise.all([load('runways.json'), load('airports.json')])
-      .then(([data, names]) => {
-        for (const row of data) {
-          const runway = makeRunway(row),
-            k = code(Math.floor(row[3]), Math.floor(row[4]));
-          if (!this.bins.has(k)) this.bins.set(k, []);
-          this.bins.get(k).push(runway);
-          let a = this.airports.get(row[0]);
-          if (!a) {
-            const [name, city, country, iata, size] = names[row[0]] || [row[0], '', '', '', 0];
-            a = { code: row[0], name, city, country, iata, size, ends: [] };
-            this.airports.set(row[0], a);
-          }
-          runway.size = a.size;
-          a.ends.push(...runway.ends);
-        }
-        this.last = null;
-      })
-      .catch((error) => {
-        this.offline = true;
-        console.warn('Airport database unavailable.', error);
-      });
+    // Settles once every airport is in, or loading has been given up.
+    this.ready = new Promise((resolve) => (this.settle = resolve));
+  }
+  // Fetch the airport files that have not arrived yet. progress is called after each.
+  // Sets `offline` if one is still missing after a few tries.
+  async load(progress, pause = 1500) {
+    this.offline = false;
+    const missing = (this.missing ??= [...AIRPORT_FILES]);
+    for (let tries = 0; missing.length && tries < 3; ) {
+      try {
+        const response = await fetch(new URL(missing[0], import.meta.url));
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        this.add(unpackAirports(await response.json()));
+        missing.shift();
+        tries = 0;
+        progress?.();
+      } catch (error) {
+        console.warn('Airport file not loaded', missing[0], error.message);
+        if (++tries < 3) await new Promise((r) => setTimeout(r, pause * tries));
+      }
+    }
+    this.offline = missing.length > 0;
+    this.settle();
+  }
+  add(airports) {
+    for (const { runways, ...airport } of airports) {
+      const a = { ...airport, ends: [] };
+      this.airports.set(a.code, a);
+      for (const row of runways) {
+        const runway = makeRunway(row),
+          k = code(Math.floor(row[3]), Math.floor(row[4]));
+        if (!this.bins.has(k)) this.bins.set(k, []);
+        this.bins.get(k).push(runway);
+        runway.size = a.size;
+        a.ends.push(...runway.ends);
+      }
+    }
+    this.last = null; // look again for runways nearby
   }
   find(id) {
     return this.airports.get(id.split(' ')[0])?.ends.find((e) => e.id === id) || null;
