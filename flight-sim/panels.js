@@ -1,4 +1,6 @@
 import { cities, leg, DEG, NM, clamp, bestEnd } from './navigation.js';
+import { icon } from './icons.js';
+import { graphicsLabels } from './graphics.js';
 import { tileXY } from './geo/geodesy.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
@@ -158,6 +160,10 @@ export class Panels {
     this.content.addEventListener('click', (e) => this.click(e.target.closest('button')));
   }
   close() {
+    if (this.backToPause) {
+      this.open('pause');
+      return;
+    }
     if (this.name === 'crash' && this.g.s.crashed) {
       this.name = null;
       this.g.showMenu();
@@ -175,7 +181,12 @@ export class Panels {
       s = g.s;
     const live = ['systems', 'fms', 'map', 'weather'].includes(name);
     if (this.modal.open && this.modal.classList.contains('live') !== live) this.modal.close();
+    this.backToPause = (name === 'settings' || name === 'controls') &&
+      (this.name === 'pause' || this.backToPause);
     this.name = name;
+    const close = $('close');
+    close.setAttribute('aria-label', this.backToPause ? 'Back to pause menu' : 'Close');
+    close.innerHTML = icon(this.backToPause ? 'left' : 'close');
     g.paused = !live && g.playing;
     g.input.clear();
     this.modal.classList.toggle('live', live);
@@ -194,11 +205,10 @@ export class Panels {
             'quality',
             'Graphics quality',
             [
-              [0, 'Performance'],
-              [1, 'Balanced'],
-              [2, 'High'],
+              ['auto', 'Auto (detected ' + graphicsLabels[g.view.detectedQuality] + ')'],
+              ...graphicsLabels.map((label, quality) => [quality, label]),
             ],
-            c.quality,
+            c.graphicsMode,
           ) +
           select('imagery','Terrain imagery',[['enhanced','Enhanced'],['classic','Classic (2016)']],c.imagery) +
           check('temporal','Temporal anti-aliasing',c.temporal) +
@@ -295,28 +305,36 @@ export class Panels {
       const times = g.timings.filter((x) => x > 0 && x < 1000),
         avg = times.reduce((a, b) => a + b, 0) / times.length,
         fps = rnd(1000 / avg || 0),
-        min = Math.floor(g.flight.time / 60);
-      html =
-        (name === 'crash'
-          ? '<div class="alert">' + s.warning + '</div>' + report(g)
-          : '<button id="done" class="primary">Resume flight</button>') +
-        '<div class="switches"><button id="restart">Restart</button><button id="menuBtn">Main menu</button>' +
-        (name === 'pause' ? open('settings', 'Settings') + open('controls', 'Controls') : '') +
-        '</div>' +
-        tiles([
-          ['AIRCRAFT', g.jet ? 'A380-800' : 'Cessna 172S'],
-          ['PHASE', $('phase').textContent],
-          ['ELAPSED', min + ' min'],
-          ['FRAME RATE', fps + ' fps', fps < 30 ? 'warn' : ''],
-          ['FRAME TIME', rnd(avg || 0) + ' ms'],
-        ]) +
-        '<small class="pos">' +
-        s.lat.toFixed(4) +
-        '°, ' +
-        s.lon.toFixed(4) +
-        '°</small>' +
-        '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>' +
-        (name === 'pause' ? '<div class="credits">' + $('credits').querySelector('.list').innerHTML + '</div>' : '');
+        min = Math.floor(g.flight.time / 60),
+        aircraft = g.jet ? 'Airbus A380-800' : 'Cessna 172S',
+        phase = $('phase').textContent,
+        position = s.lat.toFixed(4) + '°, ' + s.lon.toFixed(4) + '°',
+        actions = '<button id="restart">Restart flight</button><button id="menuBtn">Main menu</button>',
+        disclaimer = '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>';
+      if (name === 'pause') {
+        const quality = graphicsLabels[c.quality];
+        html =
+          '<div class="pause-summary"><strong>' + aircraft + '</strong><span>' + phase + ' · ' + min + ' min</span></div>' +
+          '<button id="done" class="primary pause-resume">Resume flight<kbd>Esc</kbd></button>' +
+          '<div class="pause-tools">' +
+          open('settings', icon('settings') + '<span>Settings<small>Graphics · ' + quality + (c.graphicsMode === 'auto' ? ' (Auto)' : '') + '</small></span>') +
+          open('controls', icon('stick') + '<span>Controls<small>Keyboard and devices</small></span>') +
+          '</div><div class="pause-exit switches">' + actions + '</div>' +
+          '<details class="pause-details"><summary>Flight details and credits</summary>' +
+          '<p>' + position + (times.length ? ' · ' + fps + ' fps · ' + rnd(avg) + ' ms' : '') + '</p>' +
+          disclaimer + '<div class="credits">' + $('credits').querySelector('.list').innerHTML + '</div></details>';
+      } else {
+        html = '<div class="alert">' + s.warning + '</div>' + report(g) +
+          '<div class="switches">' + actions + '</div>' +
+          tiles([
+            ['AIRCRAFT', aircraft],
+            ['PHASE', phase],
+            ['ELAPSED', min + ' min'],
+            ['FRAME RATE', fps + ' fps', fps < 30 ? 'warn' : ''],
+            ['FRAME TIME', rnd(avg || 0) + ' ms'],
+          ]) +
+          '<small class="pos">' + position + '</small>' + disclaimer;
+      }
     }
     if (name === 'systems') {
       const toggles = [
@@ -545,11 +563,8 @@ export class Panels {
       $(k).value = v;
       $(k).onchange();
       this.open(this.name);
-    } else g.cfg[k] = k === 'quality' || k === 'radarRange' ? Number(v) : v;
-    if (k === 'quality') {
-      g.view.frame.quality = +v;
-      g.view.resize();
-    }
+    } else if (k === 'quality') g.setGraphicsMode(v);
+    else g.cfg[k] = k === 'radarRange' ? Number(v) : v;
     if (k === 'unlimited') g.flight.unlimited = v;
     this.refresh();
   }

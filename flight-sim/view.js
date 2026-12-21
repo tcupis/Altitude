@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { detectGraphicsQuality } from './graphics.js';
 import { Atmosphere, sunDirection, sunlight } from './atmosphere.js';
 import { NEAR, FAR, createRenderer } from './depth.js';
 import { createAircraft } from './aircraft.js';
@@ -90,7 +91,7 @@ function lit(ambient = 1) {
 const SHADOW = [0, 2048, 4096];
 
 export class View {
-  constructor(canvas) {
+  constructor(canvas, graphicsMode = 'auto') {
     this.canvas = canvas;
     const r = (this.r = createRenderer(canvas));
     r.autoClear = false;
@@ -148,7 +149,8 @@ export class View {
     this.index = 0;
     this.hit = new T.Raycaster();
     this.pointer = new T.Vector2();
-    this.frame = { time: 0, drift: V(), sunDir: V(), quality: 2, weather: 'scattered', sunDim: 0 };
+    this.detectedQuality = detectGraphicsQuality(r.getContext());
+    this.frame = { time: 0, drift: V(), sunDir: V(), quality: graphicsMode === 'auto' ? this.detectedQuality : Number(graphicsMode), weather: 'scattered', sunDim: 0 };
     this.planes = {};
     this.resize();
     window.addEventListener('resize', () => this.resize());
