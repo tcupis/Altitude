@@ -158,7 +158,7 @@ function coarse(source, cells) {
   // Halve repeatedly so that every source pixel counts.
   let from = source;
   for (let size = source.width >> 1; size > cells; size >>= 1) {
-    const half = canvas(size), h = half.getContext('2d');
+    const half = canvas(size), h = half.getContext('2d', { willReadFrequently: true });
     h.drawImage(from, 0, 0, size, size);
     from = half;
   }

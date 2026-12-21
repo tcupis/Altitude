@@ -230,7 +230,7 @@ export function signs(holds) {
   const c = document.createElement('canvas');
   c.width = 1024;
   c.height = 1024;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const { text, style, i } of boards.values()) {

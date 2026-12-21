@@ -112,7 +112,7 @@ function numerals(ids) {
   const c = document.createElement('canvas');
   c.width = 1024;
   c.height = 1024;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, 1024, 1024);
   ctx.fillStyle = '#fff';

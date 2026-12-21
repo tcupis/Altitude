@@ -27,7 +27,7 @@ const V = (...args) => new T.Vector3(...args);
 function shadowMap(jet) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 512;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.translate(256, 256);
   ctx.scale(5.9, 5.9);
   ctx.fillStyle = 'white';

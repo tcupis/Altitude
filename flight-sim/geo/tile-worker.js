@@ -293,7 +293,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
     ctx = canvas.getContext('2d', { willReadFrequently: true });
   const baseSize = 128;
   const base = new OffscreenCanvas(baseSize, baseSize),
-    baseCtx = base.getContext('2d');
+    baseCtx = base.getContext('2d', { willReadFrequently: true });
   const pixels = baseCtx.createImageData(baseSize, baseSize);
   const sea = baseCtx.createImageData(baseSize, baseSize);
   let seaPixels = 0;
@@ -422,7 +422,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
   ctx.restore();
   // A fine-grained, low-contrast colour breakup removes the flat map appearance.
   const noiseCanvas = new OffscreenCanvas(128, 128),
-    noiseCtx = noiseCanvas.getContext('2d');
+    noiseCtx = noiseCanvas.getContext('2d', { willReadFrequently: true });
   const grain = noiseCtx.createImageData(128, 128);
   for (let i = 0; i < grain.data.length; i += 4) {
     const shade = random() > 0.5 ? 255 : 0;
@@ -472,7 +472,7 @@ function paintData(z, x, y, space, size, layers, sea, lamps) {
     const r = Math.max(2.5, (19 / space.span) * size),
       n = 32,
       pool = new OffscreenCanvas(n, n),
-      p = pool.getContext('2d'),
+      p = pool.getContext('2d', { willReadFrequently: true }),
       g = p.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
     for (const [at, v] of [[0, 1], [0.2, 0.86], [0.45, 0.45], [0.7, 0.15], [1, 0]]) g.addColorStop(at, `rgba(0,190,0,${v})`);
     p.fillStyle = g;
