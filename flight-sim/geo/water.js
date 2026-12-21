@@ -119,7 +119,7 @@ export function waterMask(size, span, layers, sea, neighbour) {
   ctx.fillRect(0, 0, width, width);
   if (sea) {
     const grid = new OffscreenCanvas(sea.width, sea.height);
-    const g = grid.getContext('2d', { willReadFrequently: true });
+    const g = grid.getContext('2d');
     for (let i = 0; i < sea.data.length; i += 4) sea.data[i + 1] = sea.data[i];
     g.putImageData(sea, 0, 0);
     ctx.drawImage(grid, pad, pad, size, size);
@@ -151,7 +151,7 @@ export function waterMask(size, span, layers, sea, neighbour) {
   const mask = ctx.getImageData(0, 0, width, width).data;
   const distances = shoreDistances(mask, width, width);
   const tile = new OffscreenCanvas(size, size);
-  const out = tile.getContext('2d', { willReadFrequently: true });
+  const out = tile.getContext('2d');
   const pixels = out.createImageData(size, size);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {

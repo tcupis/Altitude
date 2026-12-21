@@ -74,7 +74,7 @@ function canvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  return [c, c.getContext('2d', { willReadFrequently: true })];
+  return [c, c.getContext('2d', {})];
 }
 function texture(c) {
   const t = new THREE.CanvasTexture(c);

@@ -79,7 +79,7 @@ function glyphSheet() {
   const c = document.createElement('canvas');
   c.width = 128 * GLYPHS.length;
   c.height = 384;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';

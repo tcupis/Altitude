@@ -425,7 +425,7 @@ function lightMarker(light) {
   if (!halo) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 64;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas.getContext('2d');
     const gradient = ctx.createRadialGradient(32,32,0,32,32,32);
     gradient.addColorStop(0,'white');
     gradient.addColorStop(.22,'rgba(255,255,255,.32)');

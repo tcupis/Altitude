@@ -12,8 +12,6 @@ The launcher serves only the simulator on the loopback interface, opens your bro
 
 The bundled Three.js r170 has a local change in `vendor/three.module.min.js`. In the final render-target update of `WebGLRenderer.render`, the guard `null!==T` also checks `!T.deferResolve`. This lets `Atmosphere.draw` defer the multisample resolve and mipmap update between consecutive writes to the land target. Only the last draw publishes its colour and depth. Keep the flag off for any draw followed by a texture read. Stock Three.js ignores the flag and resolves after each draw.
 
-Canvases that generate textures, in the tile workers and on the main thread, request `willReadFrequently` so that Chrome draws them in software. Accelerated 2D canvases share Chrome's Skia GPU context. On Intel GPUs Chrome exits the GPU process when that context is lost, which takes the WebGL context with it. Keep new texture canvases in software too.
-
 Adaptive scaling affects the world buffers. In cockpit view the final canvas and instrument pass keep the selected display resolution. The performance harness records both sizes and the active depth mode.
 
 ### Cloud rendering

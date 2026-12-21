@@ -287,13 +287,11 @@ function runwayWidth(line, space, runways) {
 
 function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, aerial, runways = []) {
   const size = z === 14 ? 1024 : z >= 10 ? 512 : 256;
-  // Software canvases: an accelerated one hands over a bitmap that stays in
-  // video memory for as long as the tile is cached, beside its WebGL copy.
   const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx = canvas.getContext('2d');
   const baseSize = 128;
   const base = new OffscreenCanvas(baseSize, baseSize),
-    baseCtx = base.getContext('2d', { willReadFrequently: true });
+    baseCtx = base.getContext('2d');
   const pixels = baseCtx.createImageData(baseSize, baseSize);
   const sea = baseCtx.createImageData(baseSize, baseSize);
   let seaPixels = 0;
@@ -422,7 +420,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
   ctx.restore();
   // A fine-grained, low-contrast colour breakup removes the flat map appearance.
   const noiseCanvas = new OffscreenCanvas(128, 128),
-    noiseCtx = noiseCanvas.getContext('2d', { willReadFrequently: true });
+    noiseCtx = noiseCanvas.getContext('2d');
   const grain = noiseCtx.createImageData(128, 128);
   for (let i = 0; i < grain.data.length; i += 4) {
     const shade = random() > 0.5 ? 255 : 0;
@@ -445,7 +443,7 @@ const GLOW = { motorway: 210, trunk: 190, primary: 170, secondary: 135, tertiary
 // over water B is shore distance (0-.35 inland, .60-1 ocean).
 function paintData(z, x, y, space, size, layers, sea, lamps) {
   const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx = canvas.getContext('2d');
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, size, size);
   const blue = (v) => (v ? `rgb(0,0,${v})` : null);
@@ -472,7 +470,7 @@ function paintData(z, x, y, space, size, layers, sea, lamps) {
     const r = Math.max(2.5, (19 / space.span) * size),
       n = 32,
       pool = new OffscreenCanvas(n, n),
-      p = pool.getContext('2d', { willReadFrequently: true }),
+      p = pool.getContext('2d'),
       g = p.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
     for (const [at, v] of [[0, 1], [0.2, 0.86], [0.45, 0.45], [0.7, 0.15], [1, 0]]) g.addColorStop(at, `rgba(0,190,0,${v})`);
     p.fillStyle = g;
