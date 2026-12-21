@@ -317,17 +317,5 @@ export function sceneryDetails(data) {
   group.userData.bounds = bounds;
   group.userData.transition = transition.value;
   group.userData.dispose = () => owned.forEach((o) => o.dispose());
-  // Frees only the GPU copies of buffers and textures. Materials keep their
-  // compiled programs, and three uploads everything again when drawn.
-  group.userData.release = () => owned.forEach((o) => (o.isBufferGeometry || o.isTexture) && o.dispose());
-  // Approximate GPU bytes held while the tile is drawn.
-  group.userData.bytes = owned.reduce((sum, o) => {
-    if (!o.isBufferGeometry) return sum;
-    const buffers = new Set();
-    if (o.index) buffers.add(o.index.array);
-    for (const a of Object.values(o.attributes)) buffers.add((a.data || a).array);
-    for (const b of buffers) sum += b.byteLength;
-    return sum;
-  }, 0);
   return group;
 }

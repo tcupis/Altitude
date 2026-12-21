@@ -159,7 +159,7 @@ export class View {
       console.warn('Altitude: WebGL context lost', {
         textures: m.textures, geometries: m.geometries, scale: this.scale,
         world: [this.frame.worldWidth, this.frame.worldHeight], quality: this.frame.quality,
-        scenery: w?.stats, tiles: w?.tiles.size, terrainGPU: w ? Math.round(w.gpuBytes() / 2 ** 20) + ' MB' : null,
+        scenery: w?.stats, tiles: w?.tiles.size, terrainTextures: w ? Math.round(w.textureBytes() / 2 ** 20) + ' MB' : null,
       });
     });
   }
