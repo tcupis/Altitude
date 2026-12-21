@@ -1537,3 +1537,106 @@ kbd {
 .tiles.quad b {
   font-size: 13px;
 }
+
+dialog.paused {
+  width: min(390px, 94vw);
+}
+.paused #content .primary {
+  margin-top: 0;
+}
+.pause-tools, .pause-exit {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+.pause-tools button, .pause-exit button {
+  min-height: 40px;
+}
+.pause-exit button, .pause-details summary {
+  color: #425d75;
+  font-size: 13px;
+}
+.pause-exit button:hover, .pause-details summary:hover {
+  text-decoration: underline;
+}
+.pause-details {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #d3dee8;
+}
+.pause-details summary, .options summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.quality-box {
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  background: #1b344d;
+  color: white;
+  border-radius: 12px;
+}
+.quality-box > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.quality-box label {
+  font-weight: 700;
+  margin-right: auto;
+}
+#qualityLabel {
+  font-size: 13px;
+}
+#autoQuality {
+  border: 1px solid #90a9bf;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 12px;
+}
+#autoQuality[aria-pressed=true] {
+  background: white;
+  color: #193650;
+}
+#content #quality {
+  width: 100%;
+  margin: 10px 0 0;
+  cursor: pointer;
+  height: 26px;
+}
+.quality-ends {
+  justify-content: space-between;
+  font-size: 12px;
+  color: #d0deea;
+}
+.options {
+  border-bottom: 1px solid #cedbe5;
+}
+.options summary {
+  padding: 15px 0;
+  font-weight: 700;
+}
+.options[open] {
+  padding-bottom: 14px;
+}
+.options summary::marker {
+  color: #496681;
+}
+.options .row:has(:disabled) {
+  color: #65788b;
+}
+#qualityHint:empty {
+  display: none;
+}
+@media (max-width: 480px) {
+  dialog.panel:not(.live) {
+    padding: 20px 16px;
+  }
+  .quality-box label {
+    width: 100%;
+  }
+  #qualityLabel {
+    margin-right: auto;
+  }
+}

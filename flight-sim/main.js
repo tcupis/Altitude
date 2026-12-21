@@ -1,3 +1,4 @@
+import { readGraphics, saveGraphics } from './graphics.js';
 import { TaxiGuide } from './taxi.js';
 import { View, views } from './view.js';
 import { icon, icons } from './icons.js';
@@ -26,11 +27,7 @@ class Game {
       payloadPct: 45,
       unlimited: false,
       random: false,
-      quality: 2,
-      imagery: 'enhanced',
-      temporal: true,
-      adaptiveExposure: true,
-      reflections: true,
+      ...readGraphics(),
       weather: 'scattered',
       hour: 9,
       wind: 90,
@@ -45,7 +42,7 @@ class Game {
       hud: true,
     };
     this.weather = new Weather();
-    this.view = new View($('sky'));
+    this.view = new View($('sky'), this.cfg);
     this.nav = new Navigation(this.view.scene);
     this.surroundings = new Surroundings();
     this.sound = new Sound();
@@ -105,6 +102,11 @@ class Game {
     this.frame = this.frame.bind(this);
     if (new URLSearchParams(location.search).has('debug')) this.debugPanel();
     requestAnimationFrame(this.frame);
+  }
+  setGraphicsMode(mode) {
+    this.cfg.graphicsMode = mode;
+    this.view.applyGraphics(this.cfg);
+    saveGraphics('graphicsMode', mode);
   }
   // ?debug: frame time, draw calls, triangles and GPU resource counts.
   debugPanel() {

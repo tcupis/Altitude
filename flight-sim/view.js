@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { detectGraphicsQuality, profiles } from './graphics.js';
 import { Atmosphere, sunDirection, sunlight } from './atmosphere.js';
 import { NEAR, FAR, createRenderer } from './depth.js';
 import { createAircraft } from './aircraft.js';
@@ -87,10 +88,9 @@ function lit(ambient = 1) {
   };
   return scene;
 }
-const SHADOW = [0, 2048, 4096];
 
 export class View {
-  constructor(canvas) {
+  constructor(canvas, settings) {
     this.canvas = canvas;
     const r = (this.r = createRenderer(canvas));
     r.autoClear = false;
@@ -148,9 +148,10 @@ export class View {
     this.index = 0;
     this.hit = new T.Raycaster();
     this.pointer = new T.Vector2();
-    this.frame = { time: 0, drift: V(), sunDir: V(), quality: 2, weather: 'scattered', sunDim: 0 };
+    this.detectedQuality = detectGraphicsQuality(r.getContext());
+    this.frame = { time: 0, drift: V(), sunDir: V(), weather: 'scattered', sunDim: 0 };
     this.planes = {};
-    this.resize();
+    this.applyGraphics(settings);
     window.addEventListener('resize', () => this.resize());
   }
   initWorld() {
@@ -192,8 +193,16 @@ export class View {
     this.shadow.rotation.x = -Math.PI / 2;
     this.scene.add(this.shadow);
   }
+  applyGraphics(settings) {
+    const profile = profiles.find(p => p.id === settings.graphicsMode) ?? this.detectedQuality;
+    this.frame.profile = profile;
+    this.frame.quality = profile.quality;
+    this.resolution = settings.resolution / 100;
+    this.resize();
+  }
   resize() {
-    const ratio = Math.min(devicePixelRatio, [0.85, 1.25, 1.7][this.frame.quality]);
+    const { ratio: limit, pixels } = this.frame.profile;
+    const ratio = Math.min(devicePixelRatio, limit, Math.sqrt(pixels / (innerWidth * innerHeight))) * this.resolution;
     const worldRatio = ratio * this.scale;
     this.frame.worldWidth = Math.max(1, Math.floor(innerWidth * worldRatio));
     this.frame.worldHeight = Math.max(1, Math.floor(innerHeight * worldRatio));
@@ -275,9 +284,12 @@ export class View {
     Object.assign(f, {
       viewIndex: preview ? -1 : this.index,
       scale: this.scale,
+      shadows: settings.shadows,
+      bloom: settings.bloom,
+      multisampling: settings.multisampling,
       imagery: settings.imagery ?? 'enhanced',
       temporal: settings.temporal !== false,
-      reflections: settings.reflections !== false,
+      reflections: f.quality > 0 && settings.reflections !== false,
       adaptiveExposure: settings.adaptiveExposure !== false,
       dt,
       lat: s.lat,
@@ -637,8 +649,12 @@ export class View {
   // to the ground below.
   shadowSetup(f, preview, s, show) {
     const sun = this.model.sun,
-      size = SHADOW[f.quality],
+      size = f.shadows ? f.profile.shadow : 0,
       on = Boolean(this.active.imported) && size > 0 && f.sun > 0.08 && f.sunDir.y > 0.02;
+    if (!size && sun.shadow.map) {
+      sun.shadow.map.dispose();
+      sun.shadow.map = null;
+    }
     sun.castShadow = on;
     if (!on) {
       this.worldShadows?.aircraft(sun, 0, 0);

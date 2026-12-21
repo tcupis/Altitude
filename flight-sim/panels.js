@@ -1,4 +1,6 @@
 import { cities, leg, DEG, NM, clamp, bestEnd } from './navigation.js';
+import { icon } from './icons.js';
+import { profiles, saveGraphics } from './graphics.js';
 import { tileXY } from './geo/geodesy.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
@@ -150,6 +152,7 @@ export class Panels {
       this.close();
     };
     this.content.addEventListener('input', (e) => {
+      if (e.target.id === 'quality') this.showQuality(profiles[e.target.value - 1], false);
       if (e.target.id !== 'search') return;
       this.results();
       e.target.scrollIntoView({ block: 'start' });
@@ -158,6 +161,10 @@ export class Panels {
     this.content.addEventListener('click', (e) => this.click(e.target.closest('button')));
   }
   close() {
+    if (this.backToPause) {
+      this.open('pause');
+      return;
+    }
     if (this.name === 'crash' && this.g.s.crashed) {
       this.name = null;
       this.g.showMenu();
@@ -175,7 +182,13 @@ export class Panels {
       s = g.s;
     const live = ['systems', 'fms', 'map', 'weather'].includes(name);
     if (this.modal.open && this.modal.classList.contains('live') !== live) this.modal.close();
+    this.backToPause = (name === 'settings' || name === 'controls') &&
+      (this.name === 'pause' || this.backToPause);
     this.name = name;
+    const close = $('close');
+    close.setAttribute('aria-label', this.backToPause ? 'Back to pause menu' : 'Close');
+    close.innerHTML = '<i>' + icon(this.backToPause ? 'left' : 'close') + '</i>';
+    this.modal.classList.toggle('paused', name === 'pause');
     g.paused = !live && g.playing;
     g.input.clear();
     this.modal.classList.toggle('live', live);
@@ -190,27 +203,29 @@ export class Panels {
           '<div class="data" id="mass"></div>';
       else if (name === 'settings')
         html +=
-          select(
-            'quality',
-            'Graphics quality',
-            [
-              [0, 'Performance'],
-              [1, 'Balanced'],
-              [2, 'High'],
-            ],
-            c.quality,
-          ) +
+          '<div class="quality-box"><div><label for="quality">Graphics quality</label>' +
+          '<output for="quality" id="qualityLabel"></output><button id="autoQuality">Auto</button></div>' +
+          '<input type="range" id="quality" data-key="quality" list="qualitySteps" min="1" max="5" step="1">' +
+          '<datalist id="qualitySteps">' + profiles.map((p, i) => '<option value="' + (i + 1) + '" label="' + p.label + '"></option>').join('') + '</datalist>' +
+          '<div class="quality-ends"><span>Minimum</span><span>High</span></div></div>' +
+          '<details class="options"><summary>Graphics options</summary>' +
+          select('resolution', 'Render scale', [50,65,80,100].map(n => [n,n + '%']), c.resolution) +
           select('imagery','Terrain imagery',[['enhanced','Enhanced'],['classic','Classic (2016)']],c.imagery) +
-          check('temporal','Temporal anti-aliasing',c.temporal) +
           check('adaptiveExposure','Adaptive exposure',c.adaptiveExposure) +
+          check('shadows','Dynamic shadows',c.shadows) +
+          check('bloom','Light bloom',c.bloom) +
+          check('temporal','Temporal anti-aliasing',c.temporal) +
           check('reflections','Scenery and wet reflections',c.reflections) +
-          '<p>Performance quality skips temporal filtering, local reflections and contact shading. Enhanced imagery uses the EOX 2025 satellite map (non-commercial licence), with aerial photos near the ground in the USA, France, Spain, Switzerland and the Netherlands.</p>' +
+          check('multisampling','4× multisampling',c.multisampling) +
+          '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small></details>' +
+          '<details class="options"><summary>Flight and controls</summary>' +
           check('hud', 'Flight data overlay', c.hud) +
           check('assist', 'Stabilisation assist', c.assist) +
           check('mouse', 'Mouse steering', c.mouse);
       if (name !== 'weather') html +=
         check('unlimited', 'Unlimited fuel', c.unlimited) +
-        check('random', 'Random failures', c.random) + '<h3>Atmosphere</h3>';
+        check('random', 'Random failures', c.random) +
+        (name === 'settings' ? '</details><details class="options" id="atmosphere"><summary>Weather and atmosphere</summary>' : '<h3>Atmosphere</h3>');
       if (name==='weather' && g.playing) html +=
         '<canvas id="wxRadar" width="512" height="440" style="width:100%;height:auto" aria-label="Simulated precipitation radar"></canvas>' +
         check('radarEnabled','Weather radar',c.radarEnabled) +
@@ -256,6 +271,7 @@ export class Panels {
         num('turbulence', 'Turbulence (0–1)', c.turbulence, 0, 1, 0.005) +
         num('temp', 'Sea-level temperature (°C)', c.temp, -40, 50) +
         num('pressure', 'Sea-level pressure (hPa)', c.pressure, 900, 1080)) +
+        (name === 'settings' ? '</details>' : '') +
         '<button class="primary" id="done">Done</button>';
     }
     if (name === 'controls') {
@@ -295,28 +311,33 @@ export class Panels {
       const times = g.timings.filter((x) => x > 0 && x < 1000),
         avg = times.reduce((a, b) => a + b, 0) / times.length,
         fps = rnd(1000 / avg || 0),
-        min = Math.floor(g.flight.time / 60);
-      html =
-        (name === 'crash'
-          ? '<div class="alert">' + s.warning + '</div>' + report(g)
-          : '<button id="done" class="primary">Resume flight</button>') +
-        '<div class="switches"><button id="restart">Restart</button><button id="menuBtn">Main menu</button>' +
-        (name === 'pause' ? open('settings', 'Settings') + open('controls', 'Controls') : '') +
-        '</div>' +
-        tiles([
-          ['AIRCRAFT', g.jet ? 'A380-800' : 'Cessna 172S'],
-          ['PHASE', $('phase').textContent],
-          ['ELAPSED', min + ' min'],
-          ['FRAME RATE', fps + ' fps', fps < 30 ? 'warn' : ''],
-          ['FRAME TIME', rnd(avg || 0) + ' ms'],
-        ]) +
-        '<small class="pos">' +
-        s.lat.toFixed(4) +
-        '°, ' +
-        s.lon.toFixed(4) +
-        '°</small>' +
-        '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>' +
-        (name === 'pause' ? '<div class="credits">' + $('credits').querySelector('.list').innerHTML + '</div>' : '');
+        min = Math.floor(g.flight.time / 60),
+        aircraft = g.jet ? 'Airbus A380-800' : 'Cessna 172S',
+        phase = $('phase').textContent,
+        position = s.lat.toFixed(4) + '°, ' + s.lon.toFixed(4) + '°',
+        actions = '<button id="restart">Restart flight</button><button id="menuBtn">Main menu</button>',
+        disclaimer = '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>';
+      if (name === 'pause') {
+        html =
+          '<button id="done" class="primary">Resume flight</button>' +
+          '<div class="pause-tools">' + open('settings', 'Settings') + open('controls', 'Controls') + '</div>' +
+          '<div class="pause-exit">' + actions + '</div>' +
+          '<details class="pause-details"><summary>Flight details and credits</summary>' +
+          '<p>' + aircraft + ' · ' + phase + ' · ' + min + ' min<br>' +
+          position + (times.length ? ' · ' + fps + ' fps · ' + rnd(avg) + ' ms' : '') + '</p>' +
+          disclaimer + '<div class="credits">' + $('credits').querySelector('.list').innerHTML + '</div></details>';
+      } else {
+        html = '<div class="alert">' + s.warning + '</div>' + report(g) +
+          '<div class="switches">' + actions + '</div>' +
+          tiles([
+            ['AIRCRAFT', aircraft],
+            ['PHASE', phase],
+            ['ELAPSED', min + ' min'],
+            ['FRAME RATE', fps + ' fps', fps < 30 ? 'warn' : ''],
+            ['FRAME TIME', rnd(avg || 0) + ' ms'],
+          ]) +
+          '<small class="pos">' + position + '</small>' + disclaimer;
+      }
     }
     if (name === 'systems') {
       const toggles = [
@@ -448,6 +469,7 @@ export class Panels {
         open('fms', 'Flight plan') +
         '</div><div id="navInfo"></div>';
     this.content.innerHTML = html;
+    if (name === 'settings') this.showQuality(g.view.frame.profile, c.graphicsMode === 'auto');
     this.runwayList();
     this.results();
     if ($('devices'))
@@ -519,6 +541,21 @@ export class Panels {
           .join('');
     box.innerHTML = html;
   }
+  showQuality(profile, auto) {
+    const slider = $('quality');
+    slider.value = profiles.indexOf(profile) + 1;
+    slider.setAttribute('aria-valuetext', profile.label);
+    $('qualityLabel').textContent = profile.label;
+    $('autoQuality').setAttribute('aria-pressed', auto);
+    for (const key of ['shadows', 'bloom', 'temporal', 'reflections', 'multisampling']) {
+      const field = this.content.querySelector('[data-key="' + key + '"]');
+      field.disabled = key === 'multisampling' ? !profile.msaa : profile.quality === 0;
+      field.checked = !field.disabled && this.g.cfg[key];
+    }
+    $('qualityHint').textContent = profile.quality === 0
+      ? 'Shadows, bloom, reflections and anti-aliasing require Balanced or higher.'
+      : profile.msaa ? '' : 'Multisampling requires Detailed or High.';
+  }
   change(el) {
     const k = el.dataset.key,
       g = this.g;
@@ -545,10 +582,14 @@ export class Panels {
       $(k).value = v;
       $(k).onchange();
       this.open(this.name);
-    } else g.cfg[k] = k === 'quality' || k === 'radarRange' ? Number(v) : v;
-    if (k === 'quality') {
-      g.view.frame.quality = +v;
-      g.view.resize();
+      if (this.name === 'settings') $('atmosphere').open = true;
+    } else if (k === 'quality') {
+      g.setGraphicsMode(profiles[v - 1].id);
+      this.showQuality(g.view.frame.profile, false);
+    } else {
+      g.cfg[k] = k === 'radarRange' || k === 'resolution' ? Number(v) : v;
+      if (k === 'resolution') g.view.applyGraphics(g.cfg);
+      saveGraphics(k, g.cfg[k]);
     }
     if (k === 'unlimited') g.flight.unlimited = v;
     this.refresh();
@@ -585,6 +626,10 @@ export class Panels {
     if (el.dataset.fail) g.flight.fail(el.dataset.fail);
     if (el.dataset.fire) g.flight.extinguish(+el.dataset.fire);
     switch (el.id) {
+      case 'autoQuality':
+        g.setGraphicsMode('auto');
+        this.showQuality(g.view.frame.profile, true);
+        return;
       case 'done':
         this.close();
         return;
