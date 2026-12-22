@@ -27,6 +27,7 @@ const at = (p, side) => v3(C + p.x * side, p.y, p.z);
 /** What the weather on the glass needs to know about this windscreen. */
 export const A380_SCREEN = {
   centre: C,
+  panes: [-1, 1].flatMap((side) => [0, 1, 2].map((i) => [SILL[i], SILL[i + 1], HEAD[i + 1], HEAD[i]].map((p) => at(p, side).toArray()))),
   sill: [-0.42, -1.3],
   across: [1, 0.28],
   up: [0.76, 0.64],
@@ -1362,6 +1363,7 @@ export function cockpitA380() {
       for (const m of plates) m.emissiveIntensity = glow;
       cockpit.userData.screens = kit.displayPower(s) ? 1 : 0;
       show.setUtc(cockpit.userData.utc);
+      show.setDaylight(cockpit.userData.daylight ?? 1);
       for (const a of animators) a(s, pulse, blink);
     },
   };

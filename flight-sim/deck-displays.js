@@ -755,6 +755,9 @@ export function drawEwd(t, s) {
 /** UTC from the flight deck's clock, `ahead` seconds from now. */
 let utcHours = 0;
 export const setUtc = (h) => (utcHours = h || 0);
+// The chart turns dark at dusk. It waits a little either side, so it does not flicker.
+let dark = false;
+export const setDaylight = (d) => (dark = d < (dark ? 0.4 : 0.25));
 function clock(s, ahead = 0) {
   const at = ((((utcHours * 3600 + ahead) % 86400) + 86400) % 86400) | 0;
   return [at / 3600, (at / 60) % 60, at % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':');
@@ -1181,6 +1184,7 @@ export function drawTerminal(t, s) {
   const { ctx } = t,
     [w, h] = [512, 384];
   if (!page(t, s, [w, h])) return;
+  const [paper, grid, ink, print] = dark ? ['#12161d', '#29313d', '#b9c3d0', '#cfd8e2'] : ['#e7e6de', '#cfcdc2', '#23262d', '#15171c'];
   ctx.fillStyle = '#20304a';
   ctx.fillRect(0, 0, w, 24);
   say(ctx, 'FLT OPS', 8, 13, 13, W);
@@ -1194,7 +1198,7 @@ export function drawTerminal(t, s) {
     }
     say(ctx, l, 48 + i * 96, 39, 13, W, 'center');
   });
-  ctx.fillStyle = '#e7e6de';
+  ctx.fillStyle = paper;
   ctx.fillRect(0, 50, w - 74, h - 50);
   ctx.fillStyle = '#2b3a55';
   ctx.fillRect(w - 74, 50, 74, h - 50);
@@ -1213,24 +1217,24 @@ export function drawTerminal(t, s) {
       ox = X({ x: 0 }),
       oy = Yy({ y: 0 });
     for (let i = -12; i <= 12; i++) {
-      line(ctx, ox + i * step * k, 50, ox + i * step * k, h, '#cfcdc2', 1);
-      line(ctx, 0, oy + i * step * k, w, oy + i * step * k, '#cfcdc2', 1);
+      line(ctx, ox + i * step * k, 50, ox + i * step * k, h, grid, 1);
+      line(ctx, 0, oy + i * step * k, w, oy + i * step * k, grid, 1);
     }
-    path(ctx, pts.map((p) => [X(p), Yy(p)]), '#23262d', 2.4);
+    path(ctx, pts.map((p) => [X(p), Yy(p)]), ink, 2.4);
     for (const p of stops) {
       if (p.dest) {
         const a = p.course * DEG;
-        line(ctx, X(p), Yy(p), X(p) + Math.sin(a) * 16, Yy(p) - Math.cos(a) * 16, '#111', 6);
-      } else path(ctx, [[X(p), Yy(p) - 6], [X(p) + 6, Yy(p) + 5], [X(p) - 6, Yy(p) + 5]], null, 1, '#23262d');
-      say(ctx, p.id, X(p) + 10, Yy(p) - 11, 13, '#15171c');
+        line(ctx, X(p), Yy(p), X(p) + Math.sin(a) * 16, Yy(p) - Math.cos(a) * 16, print, 6);
+      } else path(ctx, [[X(p), Yy(p) - 6], [X(p) + 6, Yy(p) + 5], [X(p) - 6, Yy(p) + 5]], null, 1, ink);
+      say(ctx, p.id, X(p) + 10, Yy(p) - 11, 13, print);
     }
     ctx.save();
     ctx.translate(ox, oy);
     ctx.rotate((s.heading || 0) * DEG);
     path(ctx, [[0, -10], [7, 9], [0, 5], [-7, 9]], null, 1, '#c01f8a');
     ctx.restore();
-    say(ctx, step + ' NM', 40, h - 24, 12, '#15171c', 'center');
-    line(ctx, 14, h - 12, 14 + step * k, h - 12, '#15171c', 2.4);
+    say(ctx, step + ' NM', 40, h - 24, 12, print, 'center');
+    line(ctx, 14, h - 12, 14 + step * k, h - 12, print, 2.4);
   });
 }
 

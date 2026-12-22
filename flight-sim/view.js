@@ -562,6 +562,7 @@ export class View {
     f.aircraftRadius = jet ? 54 : 7;
     f.reflectScene = !preview && f.reflections && show && f.quality > 0 && s.alt-f.groundMSL < 4200 ? this.scene : null;
     updateLamps(f, c, f.worldHeight, this.atmos.land.depthTexture);
+    if (!show) this.windscreen.paint(this.r);
     this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen], this.world);
     this.timer.end();
     // Warm the fitted deck once the preview has its environment lighting.
@@ -634,6 +635,7 @@ export class View {
       sunSide: this.starboard.dot(f.sunDir),
       sunHeight: f.sunDir.y,
       wiper: jet ? this.windscreen.wiper : null,
+      inside: !preview && this.index === 1,
     };
     // Hail falls in short shafts from the strongest storms.
     const shaft = clamp(Math.sin(f.time / 11 + 1.2) * 1.6 + Math.sin(f.time / 4.3) * 0.5 - 0.3, 0, 1);
@@ -654,11 +656,12 @@ export class View {
     env.spark = this.spark;
     this.windscreen.fit(this.active.cockpit, jet, Boolean(!jet && this.active.fitted));
     this.windscreen.update(s, env, dt);
+    this.active.cockpit.userData.wiping = this.windscreen.wiping;
     model?.update(s, dt, daylight, env);
     if (this.active.fitted) Object.assign(this.active.fitted.deck.userData, { sun: env.sun, beam: env.glare * clamp(f.sun, 0, 1) });
     if (jet) {
       const flood = !s.electrical ? 0.02 : env.storm > 0.3 ? 0.55 : s.cabinLights ? 0.2 : 0.09;
-      this.active.cockpit.userData.utc = utc;
+      Object.assign(this.active.cockpit.userData, { utc, daylight });
       this.active.brightness(preview ? 1 : flood + (1 - flood) * daylight, env.sun, env.glare * clamp(f.sun, 0, 1));
     }
     // Lightning reaches into the cabin and across the skin.
