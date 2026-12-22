@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { uploadActive } from './dynamic-buffer.js';
-import { depthGLSL } from './depth.js';
+import { depthGLSL, landDepthGLSL, pictureSize } from './depth.js';
 import { DEG, R, clamp } from './guidance.js';
 
 const LIFE = 72;
@@ -44,8 +44,8 @@ void main() {
 
 const fragmentShader = `
 uniform vec3 daylight;
-uniform sampler2D landDepth;
 ${depthGLSL}
+${landDepthGLSL}
 varying vec4 vVapour;
 #include <logdepthbuf_pars_fragment>
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -65,7 +65,7 @@ void main() {
   float alpha = density * vVapour.z;
   if (alpha < .012) discard;
   #include <logdepthbuf_fragment>
-  if (1. / gl_FragCoord.w > viewDepth(texelFetch(landDepth, ivec2(gl_FragCoord.xy), 0).r)) discard;
+  if (1. / gl_FragCoord.w > landRange()) discard;
   gl_FragColor = vec4(daylight * (.83 + .19 * turbulence), alpha);
 }`;
 
@@ -94,7 +94,7 @@ export class Contrails {
     this.hasLocation = false;
     this.material = new T.ShaderMaterial({
       vertexShader, fragmentShader,
-      uniforms: { daylight: { value: new T.Vector3(1, 1, 1) }, landDepth: { value: depth } },
+      uniforms: { daylight: { value: new T.Vector3(1, 1, 1) }, landDepth: { value: depth }, uPicture: pictureSize },
       transparent: true, side: T.DoubleSide, forceSinglePass: true,
       depthWrite: false, depthTest: false, toneMapped: false,
     });

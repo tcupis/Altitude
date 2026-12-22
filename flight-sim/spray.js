@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { uploadActive } from './dynamic-buffer.js';
-import { depthGLSL } from './depth.js';
+import { depthGLSL, landDepthGLSL, pictureSize } from './depth.js';
 
 // Water and snow thrown up from a wet or snowy surface by the wheels, by the jet
 // blast, and forwards by reverse thrust. Particles live in world axes around the
@@ -31,8 +31,8 @@ void main(){
 }`;
 const fragmentShader = `
 uniform vec3 light;
-uniform sampler2D landDepth;
 ${depthGLSL}
+${landDepthGLSL}
 varying vec4 vState;
 #include <logdepthbuf_pars_fragment>
 float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -46,7 +46,7 @@ void main(){
  if(alpha<.004)discard;
  #include <logdepthbuf_fragment>
  // Fade out where the cloud meets the ground or the aircraft, rather than cutting.
- float land=viewDepth(texelFetch(landDepth,ivec2(gl_FragCoord.xy),0).r);
+ float land=landRange();
  float own=1./gl_FragCoord.w;
  alpha*=clamp((land-own)/(vState.x*.45)+.45,0.,1.);
  if(alpha<.003)discard;
@@ -62,7 +62,7 @@ export class Spray {
     this.geometry.setAttribute('state', this.state);
     this.material = new T.ShaderMaterial({
       vertexShader, fragmentShader,
-      uniforms: { light: { value: new T.Vector3() }, height: { value: 900 }, landDepth: { value: depth } },
+      uniforms: { light: { value: new T.Vector3() }, height: { value: 900 }, landDepth: { value: depth }, uPicture: pictureSize },
       transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
     });
     this.points = new T.Points(this.geometry, this.material);

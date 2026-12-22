@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 
-// Sun shadows for the streamed world. Two maps cover the ground: a sharp one
-// around the aircraft for buildings and trees, and a wide one for hills. Both
-// stay fixed to the ground and are redrawn only after the aircraft has moved
+// Sun shadows for the streamed world. Three maps cover the ground: a fine one for
+// what is close, a middle one for buildings and trees further off, and a wide one
+// for hills. All stay fixed to the ground and are redrawn only after the aircraft has moved
 // well into them or the sun has moved, so most frames pay for sampling alone.
 
 // Soften the edge of every map so coverage does not end in a hard line.
@@ -55,6 +55,35 @@ THREE.ShaderChunk.lights_fragment_begin += `
 #endif
 `;
 
+// Close by, the fine map (a fourth light without intensity) takes the place of the middle
+// one, and hands over to it before its edge. Only one of the two is read elsewhere.
+THREE.ShaderChunk.shadowmap_pars_fragment += `
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 3
+ float sunShadow(){
+  float fine=0.;
+  if(directionalLightShadows[3].shadowIntensity>0.){
+   vec3 p=vDirectionalShadowCoord[3].xyz/vDirectionalShadowCoord[3].w;
+   vec3 rim=min(p,1.-p);
+   fine=smoothstep(.02,.1,min(min(rim.x,rim.y),rim.z*4.));
+  }
+  float lit=0.;
+  if(fine>0.)lit+=fine*getShadow(directionalShadowMap[3],directionalLightShadows[3].shadowMapSize,directionalLightShadows[3].shadowIntensity,
+   directionalLightShadows[3].shadowBias,directionalLightShadows[3].shadowRadius,vDirectionalShadowCoord[3]);
+  if(fine<1.)lit+=(1.-fine)*getShadow(directionalShadowMap[0],directionalLightShadows[0].shadowMapSize,directionalLightShadows[0].shadowIntensity,
+   directionalLightShadows[0].shadowBias,directionalLightShadows[0].shadowRadius,vDirectionalShadowCoord[0]);
+  return lit;
+ }
+#endif
+`;
+const SUN = /directLight\.color \*= \( directLight\.visible && receiveShadow \) \? getShadow\( directionalShadowMap\[ i \][^;]*;/;
+if (!SUN.test(THREE.ShaderChunk.lights_fragment_begin)) console.warn('Fine sun shadows are unavailable in this three.js build');
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace(SUN, (usual) => `
+  #if NUM_DIR_LIGHT_SHADOWS > 3 && ( UNROLLED_LOOP_INDEX == 0 )
+   directLight.color *= ( directLight.visible && receiveShadow ) ? sunShadow() : 1.0;
+  #elif NUM_DIR_LIGHT_SHADOWS < 4
+   ${usual}
+  #endif`);
+
 export class WorldShadows {
   constructor(scene) {
     this.sun = scene.sun;
@@ -65,9 +94,15 @@ export class WorldShadows {
     this.craft.castShadow = true;
     this.craft.shadow.autoUpdate = false;
     scene.add(this.craft, this.craft.target);
+    this.fine = new THREE.DirectionalLight(0xffffff, 0);
+    scene.add(this.fine, this.fine.target);
+    // radius: half the width covered, by height above the ground; lead: how far ahead of
+    // the aircraft the middle lies; keep: how far to fly before drawing it afresh;
+    // wait: the least time between drawings for new scenery.
     this.maps = [
-      { light: this.sun, size: 4096, bias: -0.0006 },
-      { light: this.hills, size: 2048, bias: -0.0012 },
+      { light: this.sun, size: 4096, bias: -0.0006, normal: 1.5, radius: (h) => Math.min(7000, 1500 + h * 2.4), lead: 0.42, keep: 0.1, wait: 0.5, scenery: true },
+      { light: this.hills, size: 2048, bias: -0.0012, normal: 1.8, radius: (h) => Math.min(45000, 15000 + h * 4), lead: 0.42, keep: 0.12, wait: 3, scenery: false },
+      { light: this.fine, size: 2048, bias: -0.0005, normal: 1.4, radius: (h) => Math.min(900, 240 + h * 0.7), lead: 0.3, keep: 0.16, wait: 0.5, scenery: true, below: 900 },
     ];
     for (const m of this.maps) {
       const s = m.light.shadow;
@@ -80,8 +115,14 @@ export class WorldShadows {
       m.shift = new THREE.Matrix4();
       m.sun = new THREE.Vector3();
       m.age = Infinity;
+      m.R = 0;
     }
     this.moved = new THREE.Vector3();
+  }
+
+  // The graphics context came back empty: draw both maps again.
+  restored() {
+    for (const m of this.maps) m.at = null;
   }
 
   // from: the light that has just drawn the aircraft; spread: the half-width of
@@ -101,8 +142,10 @@ export class WorldShadows {
   // frame: the render frame; ground: terrain height below; changed: scenery
   // arrived or left since the last frame.
   // Hills are drawn without scenery, and never in the same frame as the near map.
+  // Returns whether a map has to be drawn in this frame.
   update(frame, ground, changed, dt, scenery) {
     let busy = false;
+    const calm = [1, 1.6, 2.5][frame.trims?.shadows ?? 0]; // by the frame-rate guard
     const on = frame.shadows && frame.quality > 0;
     for (const m of this.maps) {
       const shadow = m.light.shadow;
@@ -116,16 +159,22 @@ export class WorldShadows {
       m.at = null;
     }
     if (this.sun.castShadow !== on) {
-      this.sun.castShadow = this.hills.castShadow = this.craft.castShadow = on;
+      this.sun.castShadow = this.hills.castShadow = this.craft.castShadow = this.fine.castShadow = on;
       for (const m of this.maps) m.at = null;
     }
-    if (!on) return;
+    if (!on) return false;
     const agl = Math.max(0, frame.alt - ground),
       up = frame.sunDir.y;
-    const radius = [Math.min(7000, 1500 + agl * 2.4), Math.min(45000, 15000 + agl * 4)];
-    this.maps.forEach((m, i) => {
+    // The finest map is the most urgent; one is drawn per frame.
+    for (const m of [this.maps[2], this.maps[0], this.maps[1]]) {
       const shadow = m.light.shadow,
-        R = radius[i];
+        R = m.radius(agl);
+      const wanted = !m.below || agl < m.below;
+      shadow.intensity = wanted && m.at ? 1 : 0;
+      if (!wanted) {
+        m.at = null;
+        continue;
+      }
       m.age += dt;
       m.dirty ||= changed;
       // Ground points move against the aircraft in the local frame.
@@ -133,17 +182,17 @@ export class WorldShadows {
       const gone = m.at ? Math.hypot(this.moved.x, this.moved.z) : Infinity;
       const stale =
         !m.at ||
-        gone > m.radius * (i ? 0.12 : 0.1) ||
-        Math.abs(R - m.radius) > m.radius * 0.18 ||
+        gone > m.R * m.keep * calm ||
+        Math.abs(R - m.R) > m.R * 0.18 ||
         m.sun.distanceToSquared(frame.sunDir) > 1e-6 ||
-        (m.dirty && m.age > (i ? 3 : 0.5)) ||
+        (m.dirty && m.age > m.wait * calm) ||
         (m.age > 20 && (gone > 1 || m.sun.distanceToSquared(frame.sunDir) > 1e-10)) ||
         (m.age > .5 && Math.cos((frame.heading - m.heading) * Math.PI / 180) < .8);
       if (up > 0.015 && stale && !busy) {
         busy = true;
-        scenery(i === 0);
+        scenery(m.scenery);
         // Aim ahead of the aircraft: most of the ground in view is there.
-        const lead = R * 0.42,
+        const lead = R * m.lead,
           h = (frame.heading * Math.PI) / 180;
         const x = Math.sin(h) * lead,
           z = -Math.cos(h) * lead;
@@ -157,10 +206,11 @@ export class WorldShadows {
         cam.near = 1;
         cam.far = back * 2;
         cam.updateProjectionMatrix();
-        shadow.normalBias = (R / shadow.mapSize.x) * (i ? 1.8 : 1.5);
+        shadow.normalBias = (R / shadow.mapSize.x) * m.normal;
         shadow.needsUpdate = true;
         m.at = { lat: frame.lat, lon: frame.lon };
-        m.radius = R;
+        m.R = R;
+        shadow.intensity = 1;
         m.heading = frame.heading;
         m.sun.copy(frame.sunDir);
         m.age = 0;
@@ -176,6 +226,7 @@ export class WorldShadows {
         m.shift.makeTranslation(-this.moved.x, 0, -this.moved.z);
         shadow.matrix.multiplyMatrices(m.drawn, m.shift);
       }
-    });
+    }
+    return busy;
   }
 }

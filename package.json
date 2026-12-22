@@ -1,0 +1,14 @@
+{
+  "name": "altitude",
+  "private": true,
+  "description": "Development checks. The simulator itself needs no packages and no build step.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node flight-sim/tests/run.mjs",
+    "test:browser": "node flight-sim/tests/smoke.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

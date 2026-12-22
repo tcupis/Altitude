@@ -10,15 +10,21 @@ The launcher serves only the simulator on the loopback interface, opens your bro
 
 ## Renderer maintenance
 
-The bundled Three.js r170 has a local change in `vendor/three.module.min.js`. In the final render-target update of `WebGLRenderer.render`, the guard `null!==T` also checks `!T.deferResolve`. This lets `Atmosphere.draw` defer the multisample resolve and mipmap update between consecutive writes to the land target. Only the last draw publishes its colour and depth. Keep the flag off for any draw followed by a texture read. Stock Three.js ignores the flag and resolves after each draw.
+The bundled Three.js r170 has a local change in `vendor/three.module.min.js`. In the final render-target update of `WebGLRenderer.render`, the guard `null!==T` also checks `!T.deferResolve`. This lets `Atmosphere.draw` defer the multisample resolve and mipmap update between consecutive writes to the land target. Only the last draw publishes its colour and depth. Keep the flag off for any draw followed by a texture read. Stock Three.js ignores the flag and resolves after each draw. To install the patch again, or on a new version, run `node flight-sim/tools/patch-three.mjs` with the path of the stock file. The checks confirm that the bundled file is the stock release with this one change.
 
-Adaptive scaling affects the world buffers. In cockpit view the final canvas and instrument pass keep the selected display resolution. The performance harness records both sizes and the active depth mode.
+The canvas, cockpit and instruments always have the selected resolution. The world is drawn at the share of it given by `render` in `graphics.js`, times the scale of the frame-rate guard, and `temporal.js` rebuilds the rest from earlier frames. Shaders drawn over the finished picture read the smaller depth through `landRange()` in `depth.js`. The performance harness records both sizes and the active depth mode.
+
+**Automatic** quality times a short shader benchmark at start. The limits in `graphics.js` are estimates and have not been calibrated on a range of real cards. Where the browser offers timer queries (`gpu-timer.js`), the guard in `pace.js` first trims whichever of clouds, reflections or shadows takes more than its share, then the resolution. A minute with much time to spare, or far too little, moves the next visit one profile up or down.
+
+Ground pictures are compressed to BC1 in the scenery workers when the card reads that format (`geo/compress.js`). Terrain meshes also come from the workers. Far trees are single cards and small far buildings are boxes (`simplify` in `geo/buildings.js`). `near-trees.js` replaces up to 420 crowns within 350 m by detailed trees. `ground-maps.js` holds the close-up ground patterns. The terrain material uses all 16 texture units that WebGL2 guarantees, so another one needs a texture array.
+
+`ocean.js` adds up a JONSWAP wave spectrum with a Fourier transform on the graphics card. The displaced surface near the camera uses the terrain material, and only tiles close to it compile the test that leaves their own sea out.
 
 ### Cloud rendering
 
-The cloud pass uses a 16 KiB rank texture generated once at startup by `cloud-sampling.js`. Each 32 × 32 slice distributes the starting distances of the rays. Sixteen slices stagger samples across frames. The sequence changes phase after each cycle. The generator borrows the spatial and temporal separation idea from [Wolfe et al.](https://arxiv.org/abs/2112.09629) and uses a simpler progressive placement algorithm. Run `node flight-sim/tests/cloud-sampling.mjs` from the repository root to check repeatability, the distribution in each slice and separation across tile boundaries.
+The cloud pass uses a 16 KiB rank texture generated once at startup by `cloud-sampling.js`. Each 32 × 32 slice distributes the starting distances of the rays. Sixteen slices stagger samples across frames. The sequence changes phase after each cycle. The generator borrows the spatial and temporal separation idea from [Wolfe et al.](https://arxiv.org/abs/2112.09629) and uses a simpler progressive placement algorithm. Each frame marches one cloud pixel in four, in a rotating pattern, and the history fills in the rest. Run `node flight-sim/tests/cloud-sampling.mjs` from the repository root to check repeatability, the distribution in each slice and separation across tile boundaries.
 
-In `atmosphere.js` the weather texture stores variation in coverage, height, banks and smaller crowns in RGBA order. The sky, shadows and reflections share the broad density field. Only the view march adds fine erosion. The extra octave fades with pixel footprint and the first six occupied samples can use shorter intervals at translucent edges. The maximum occupied step counts remain 32, 56 and 96. These limits do not bound shader time by themselves.
+In `sky-shaders.js` the weather texture stores variation in coverage, height, banks and smaller crowns in RGBA order. The sky, shadows and reflections share the broad density field. `cloud-light.js` keeps two pictures of it: the cloud between the sun and the ground, read by the ground, aircraft, haze and light shafts, and the more distant part of the sunlight inside the clouds. They are redrawn in strips when the aircraft, sun or weather moves on. Only the view march adds fine erosion. The extra octave fades with pixel footprint and the first six occupied samples can use shorter intervals at translucent edges. The maximum occupied step counts remain 32, 56 and 96. These limits do not bound shader time by themselves.
 
 The low and middle banks vary inside the reported altitude ranges. Where they overlap, extinction adds and the lighting height follows the optical contribution of each layer. The light model approximates successive scattering orders, then uses an overhead density probe on Medium and High to shade crevices. The cloud pass outputs opacity-weighted distance in kilometres to a second half-float channel. The history filter uses that distance, camera translation and wind to track nearby clouds. High also restores contrast after accumulation without sharpening the stored history.
 
@@ -86,7 +92,7 @@ Live weather selects **Real time** for the sun position. You can override the cl
 3. Press **B** to release the parking brake and hold **W** to advance power. Steer on the ground with **A** and **D**. The guide prompts you when to pull back with **↓**.
 4. Press **C** to switch cameras or **1** to enter the cockpit. Use **G** to raise the A380 gear and **V** to retract flaps. **S** reduces power. Look around by dragging and use the wheel to zoom.
 5. Open **N** for the flight computer. Search for any airport by name, city or code and choose **Land here**, then engage AP and NAV. The autopilot flies the route, descends, sets flaps and gear, lands and brakes to a stop. APP does the same from wherever you are. HDG and ALT hold the values you enter, and **Automatic speed** leaves speed to the autothrottle. A firm stick input or a throttle key takes control back.
-6. To practise an approach, use **Esc → Main menu**, select an airport, choose **Airborne ? Approaches** and pick the runway. For a flyover, choose **Airborne ? Sightseeing**. Browse by continent or search all 56 routes by name or landscape. The menu shows the planned start altitude and heading. Terrain clearance can raise the starting altitude. Switching back to **Approaches** restores your airport and runway. Try **Assist landing** or fly manually. Use **Space** for wheel brakes when down. For a longer session pick Heathrow and set its runway to **Gate · Cold and dark**, follow the electrical and engine checklist, then follow the blue arrows or use **Assist taxi**.
+6. To practise an approach, use **Esc → Main menu**, select an airport, choose **Airborne → Approaches** and pick the runway. For a flyover, choose **Airborne → Sightseeing**. Browse by continent or search all 56 routes by name or landscape. The menu shows the planned start altitude and heading. Terrain clearance can raise the starting altitude. Switching back to **Approaches** restores your airport and runway. Try **Assist landing** or fly manually. Use **Space** for wheel brakes when down. For a longer session pick Heathrow and set its runway to **Gate · Cold and dark**, follow the electrical and engine checklist, then follow the blue arrows or use **Assist taxi**.
 
 **I** opens aircraft systems and fault injection. Clear the cause of an engine failure before restarting. **M** shows the moving map. **H** toggles guide prompts. The stabilisation assist is independent. **U** hides the HUD. **Esc** closes a panel or pauses. The Controls panel contains all bindings, mouse steering and controller axis calibration. Browser-recognised devices may need a button press before they appear. Axis preferences are local to that browser origin.
 
@@ -95,11 +101,12 @@ Live weather selects **Real time** for the sun position. You can override the cl
 - Fuel burns by default. Turn on **Unlimited fuel** in settings to keep exploring. The aircraft position wraps at the date line. World tiles stream as you fly, subject to internet speed, source availability and coverage. The simulator requests map tiles for the simulated location. No account is needed.
 - You can take off from and land at 29,500 airports, in either direction. Heathrow is modelled by hand. Every other airport is built from OpenStreetMap: taxiways, aprons, gates, parked aircraft, signs, fences and a tower where the map has enough detail. Away from Heathrow the flight waits a few seconds for the terrain to load. About half have surveyed runway ends. The rest are moved to the mapped runway when the simulator finds one that fits. Without a match they are placed from the published length and heading, and may not line up with the imagery. Another 18,000 small fields have no published runway and are left out. Where hills block a straight approach the simulator tries a steeper path or the opposite end, and says so if neither is safe. Sloped terrain, obstacles and incomplete mapping can affect the fit. Collision is based on terrain and runway height. Scenery objects do not have full physical collision models.
 - Choose a **Gate** or **Parking** start at most airports. The A380 starts pushed back on the taxi line, the Cessna at its parking place, and **Assist taxi** follows the arrows to the runway. If the map has no usable route, the flight starts on the runway. Lighting follows airport size, because the data only says whether a runway is lit. Parked airliners are light copies of the A380 model: full size where the stand has room, otherwise twin-engined versions in the size of an A330, A320 or regional jet. Parked aircraft, vehicles and unmapped towers are invented, do not move and have no collision.
-- Rivers and lakes have calmer ripples than the open ocean. Coastal colour and breaking waves use distance from the mapped shore as an estimate of depth. With reflections enabled, high quality also reflects nearby bridges, buildings and cliffs where they are visible on screen. The water test needs online map tiles for Dover and London.
+- Rivers and lakes have calmer ripples than the open ocean. Waves on the open sea grow with the wind and have real height near the camera, at Balanced quality and above. They do not move or damage an aircraft. Coastal colour and breaking waves use distance from the mapped shore as an estimate of depth. With reflections enabled, high quality also reflects nearby bridges, buildings and cliffs where they are visible on screen. The water test needs online map tiles for Dover and London.
 - Buildings, trees and hedgerows are placed from map data and tree colour in the satellite photo, so individual ones are approximate. 29 landmarks are modelled at their real size and position. World shadows follow the sun out to the hills and are off at low quality.
 - Roads carry street lamps and moving cars, vans and lorries on the correct side for the country. After dark, headlights and tail lights also light the road nearby. Traffic follows the simulator clock and stops when paused. It does not react to junctions, signals or other vehicles.
 - Mapped road, rail and foot bridges have decks, piers or arches. The map has no deck heights, so these are estimated from bridge length and what lies below. The busiest stacked interchanges can be wrong.
-- If frames run long, the simulator lowers its drawing resolution in steps and tries full resolution again later.
+- If frames run long, the simulator lowers the detail of whatever takes longest, then its drawing resolution in steps, and tries to go back later. If fewer pixels do not shorten the frames, as on a 50 Hz display, it goes back to the earlier resolution.
+- The flight in progress is kept in the browser every 15 seconds and when you pause or leave. **Continue flight** in the main menu resumes it. Weather is not stored with it, so conditions can differ. Damaged aircraft are not kept. Settings are kept too.
 - With stabilisation assist off, both aircraft fly by hand with adverse yaw, propeller effects, a slow pitch cycle and stalls that can drop a wing. All engine, wind and warning sounds are synthesised. The A380 callouts use your browser's speech voice and stay silent if it has none.
 - Cockpits, aircraft systems, autopilot, weather, landmark models and airport structures are interactive approximations for entertainment. They do not replicate all manufacturer procedures. The approach mode uses runway geometry and a synthetic glide path. Never use this game for navigation or real-world flight instruction.
 - The included London and Heathrow height grids come from the [Environment Agency surface](https://environment.data.gov.uk/dataset/9ba4d5ac-d596-445a-9056-dae3ddec0178) and [terrain](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) composites. © Environment Agency copyright and/or database right 2022. All rights reserved. [Open Government Licence v3](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Elsewhere, mapped and estimated building heights vary in accuracy.
@@ -107,24 +114,27 @@ Live weather selects **Real time** for the sun position. You can override the cl
 
 ## Checks
 
-Run the aircraft tests from the repository root using Node 20 or newer.
+Run every headless check from the repository root using Node 20 or newer. No packages are needed.
 
 ```powershell
-node --experimental-default-type=module flight-sim/tests/physics.mjs
-node --experimental-default-type=module flight-sim/tests/structure.mjs
-node --experimental-default-type=module flight-sim/tests/damage.mjs
-node --experimental-default-type=module flight-sim/tests/wind.mjs
-node --experimental-default-type=module flight-sim/tests/collision.mjs
-node --experimental-default-type=module flight-sim/tests/autopilot.mjs
-node --experimental-default-type=module flight-sim/tests/starts.mjs
-node --experimental-default-type=module flight-sim/tests/water.mjs
-node --experimental-default-type=module flight-sim/tests/cabin.mjs
-node --experimental-default-type=module flight-sim/tests/airfields.mjs
+npm test
 ```
 
-The autopilot test makes 126 full landings. Add an aircraft and a shard, such as `a380 1/3`, to split it across terminals. Rebuild the airport list from the OurAirports CSV files with `geo/build-airports.py`.
+It runs all of `tests/*.mjs` side by side, including 126 full automatic landings, and checks the module list and the Three.js patch. Add names to run a few, such as `npm test -- weather starts`.
 
-For browser tests, use a separate terminal with the server running, Playwright Core on the Node search path, and Chrome or Edge installed. Supply the launcher's actual URL. The tests use an isolated headless profile and put screenshots in the system temporary folder.
+The browser check starts its own server, blocks the internet and takes about a minute. It covers a failed airport download, frame errors, lost graphics, and settings and flights surviving a reload.
+
+```powershell
+npm install
+npx playwright install chromium
+npm run test:browser
+```
+
+GitHub runs both on every push and pull request.
+
+`flight_simulator.html` lists every module so that browsers fetch them together. After adding, renaming or removing one, run `node flight-sim/tools/preload.mjs`. Rebuild the airport files from the OurAirports CSV files with `geo/build-airports.py`.
+
+The remaining browser tests need the internet and a graphics card. Use a separate terminal with the server running, Playwright Core on the Node search path, and Chrome or Edge installed. Supply the launcher's actual URL. The tests use an isolated headless profile and put screenshots in the system temporary folder.
 
 ```powershell
 node flight-sim/tests/browser.cjs http://127.0.0.1:8876/flight_simulator.html chrome

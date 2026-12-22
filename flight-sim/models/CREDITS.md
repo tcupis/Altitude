@@ -35,7 +35,9 @@ Required notices from the downloads:
   parts are removed, the texture is 1024 px, and the livery is recoloured for
   each aircraft. The `twin` meshes also lose the outer engines and the upper
   deck windows, and are scaled to stand in for smaller airliners.
-- **c172.glb:** textures were reduced to 2048 px. In the simulator the model
+- **c172.glb:** textures were reduced to 2048 px, and those that are not paint
+  or panel lettering to 1024 px. Seats, belts, pedals, knobs and switches have
+  fewer triangles, and stored tangents are dropped. In the simulator the model
   is scaled by 0.875 to the real 11.0 m span.
 
 ## Rebuilding
@@ -46,7 +48,7 @@ Rebuild with:
 ```sh
 npx @gltf-transform/cli@4 metalrough src/a380/scene.gltf a380-mr.glb
 npx @gltf-transform/cli@4 optimize a380-mr.glb a380.glb --compress meshopt --texture-compress webp --texture-size 4096 --flatten false --join false --instance false --simplify false --palette false
-npx @gltf-transform/cli@4 optimize src/c172/scene.gltf c172.glb --compress meshopt --texture-compress webp --texture-size 2048 --flatten false --join false --instance false --simplify false --palette false
+npx @gltf-transform/cli@4 optimize src/c172/scene.gltf c172-full.glb --compress meshopt --texture-compress webp --texture-size 2048 --flatten false --join false --instance false --simplify false --palette false
 ```
 
 `a380-parked.glb` is made from `a380.glb`. Copy `build-parked.mjs` to a folder
@@ -55,6 +57,12 @@ where its packages are installed, then run it:
 ```sh
 npm i @gltf-transform/core@4 @gltf-transform/extensions@4 @gltf-transform/functions@4 meshoptimizer sharp
 node build-parked.mjs a380.glb a380-parked.glb
+```
+
+With the same packages, `shrink-cessna.mjs` halves the Cessna:
+
+```sh
+node shrink-cessna.mjs c172-full.glb c172.glb
 ```
 
 `node flight-sim/models/inspect.mjs <file>` prints a file's node tree, bounds

@@ -1,9 +1,13 @@
-"""Build ../runways.json and ../airports.json from the public-domain OurAirports CSV files.
+"""Build ../airports-main.json and ../airports-small.json from the public-domain OurAirports CSV files.
 
 python build-airports.py <folder with airports.csv and runways.csv>
 
 Runways without surveyed ends are placed on the airport reference point using the
 published length and heading. They are flagged as approximate.
+
+The main file holds medium and large airports and every place in starts.js, so the menu
+is usable early. The small one, four times the size, follows. Both store columns rather
+than rows, with differences between neighbours, which halves them. airport-data.js reads them.
 """
 import csv
 import json
@@ -47,6 +51,22 @@ def shift(lat, lon, heading, metres):
 def distance(a, b):
     dlon = (b[1] - a[1] + 180) % 360 - 180
     return math.hypot((b[0] - a[0]) * M, dlon * M * math.cos(math.radians(a[0])))
+
+
+def pack(names, runways):
+    """Columns for airports, and for runways: count per airport, micro-degrees, metres."""
+    micro = lambda v: round(v * 1e6)
+    count = defaultdict(int)
+    for r in runways:
+        count[r[0]] += 1
+    airports = [list(names), *([a[i] for a in names.values()] for i in range(5)), [count[c] for c in names]]
+    columns = [[r[1] for r in runways], [r[2] for r in runways],
+               [micro(r[3]) for r in runways], [micro(r[4]) for r in runways],
+               [micro(r[5]) - micro(r[3]) for r in runways], [micro(r[6]) - micro(r[4]) for r in runways],
+               [r[7] for r in runways], [r[8] for r in runways], [r[9] for r in runways],
+               [r[10] - r[9] for r in runways], [r[11] for r in runways], [r[12] for r in runways]]
+    displaced = [[i, *r[13:]] for i, r in enumerate(runways) if len(r) > 13]
+    return {"airports": airports, "runways": columns, "displaced": displaced}
 
 
 def main(folder):
@@ -104,9 +124,13 @@ def main(folder):
             runways += rows
             names[code] = [a["name"], a["municipality"], a["iso_country"], a["iata_code"], TYPES[a["type"]]]
     out = Path(__file__).resolve().parent.parent
-    for name, data in (("runways.json", runways), ("airports.json", names)):
+    listed = set(re.findall(r"'([A-Z0-9]{4})'", (out / "starts.js").read_text(encoding="utf-8")))
+    main_codes = {c for c, a in names.items() if a[4] > 0 or c in listed}
+    for name, codes in (("airports-main.json", main_codes), ("airports-small.json", set(names) - main_codes)):
+        data = pack({c: names[c] for c in sorted(codes)}, [r for r in runways if r[0] in codes])
         (out / name).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8", newline="\n")
     print(len(names), "airports", len(runways), "runways", sum(r[12] for r in runways), "approximate")
 
 
-main(Path(sys.argv[1]))
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

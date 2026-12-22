@@ -40,7 +40,8 @@ vec4 cubicHistory(vec2 p,vec2 texelSize){
 const resolveShader = `
 varying vec2 uv0;
 uniform highp sampler2D source,history,depths;
-uniform vec2 texel,jitterUV,projection;
+uniform vec2 texel,sourceTexel,jitterUV,projection;
+uniform float upscale; // finished pixels per drawn pixel, along one axis
 uniform mat4 previousProjection,currentToPrevious,aircraftToPrevious;
 uniform vec3 aircraftCentre;
 uniform float logFar,previousLogFar,aircraftRadius,reset;
@@ -83,7 +84,8 @@ vec4 reproject(vec4 p,bool sky,out vec2 historyUV){
   // History is defined on the unjittered pixel grid. The reconstructed sample
   // ray includes this frame's jitter, so remove that offset from its previous
   // screen location. A static camera then samples the exact same pixel.
-  historyUV=clip.xy/clip.w*.5+.5-jitterUV;
+  historyUV=clip.xy/clip.w*.5+.5;
+  if(upscale<=1.01)historyUV-=jitterUV;
   if(any(lessThan(historyUV,texel*.5))||any(greaterThan(historyUV,1.-texel*.5)))return vec4(0.);
   float z=-p.z;
   float expected=sky?1.:log2(1.+z)/previousLogFar*GEOMETRY;
@@ -96,14 +98,37 @@ vec4 reproject(vec4 p,bool sky,out vec2 historyUV){
 }
 
 void main(){
-  vec3 current=max(texture2D(source,uv0).rgb,vec3(0.));
-  float d=logDepth(texture2D(depths,uv0).r);
+  vec3 current;
+  // The drawn pixel that this one takes its depth from, and how much this frame knows
+  // about this exact spot.
+  vec2 at=uv0;
+  float known=1.;
+  if(upscale>1.01){
+    // Each frame shifts the drawn grid by a fraction of a pixel. Weigh the samples by
+    // where they really fell: sharply, so that detail finer than one drawn pixel builds
+    // up in the history over a few frames.
+    vec2 grid=(uv0-jitterUV)/sourceTexel,cell=floor(grid);
+    at=clamp((cell+.5)*sourceTexel,sourceTexel*.5,1.-sourceTexel*.5);
+    float sharp=1.1*upscale*upscale,most=0.,total=0.;
+    vec3 sum=vec3(0.);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+      vec2 c=cell+vec2(float(x),float(y))+.5,off=grid-c;
+      float near=dot(off,off),w=exp(-near*1.4);
+      vec2 t=clamp(c*sourceTexel,sourceTexel*.5,1.-sourceTexel*.5);
+      sum+=encodeColour(max(texture2D(source,t).rgb,vec3(0.)))*w;
+      total+=w;
+      most=max(most,exp(-near*sharp));
+    }
+    current=decodeColour(sum/total);
+    known=most;
+  }else current=max(texture2D(source,uv0).rgb,vec3(0.));
+  float d=logDepth(texture2D(depths,at).r);
   float alpha=storedDepth(d);
   if(reset>.5){gl_FragColor=vec4(current,alpha);return;}
 
   bool sky=alpha==1.;
   float z=sky?1.:max(exp2(d*logFar)-1.,.0001);
-  vec2 ray=(2.*(uv0+jitterUV)-1.)/projection;
+  vec2 ray=(2.*(upscale>1.01?uv0:uv0+jitterUV)-1.)/projection;
   vec4 p=vec4(ray*z,-z,sky?0.:1.);
   vec2 historyUV;
   vec4 old=reproject(currentToPrevious*p,sky,historyUV);
@@ -123,11 +148,12 @@ void main(){
   }
   if(old.a<.05){gl_FragColor=vec4(current,alpha);return;}
 
-  vec3 lo=centre,hi=centre,sum=centre,sum2=centre*centre;
+  vec3 drawn=upscale>1.01?encodeColour(max(texture2D(source,at).rgb,vec3(0.))):centre;
+  vec3 lo=drawn,hi=drawn,sum=drawn,sum2=drawn*drawn;
   float minDepth=d,maxDepth=d;
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     if(x==0&&y==0)continue;
-    vec2 t=clamp(uv0+vec2(float(x),float(y))*texel,texel*.5,1.-texel*.5);
+    vec2 t=clamp(at+vec2(float(x),float(y))*sourceTexel,sourceTexel*.5,1.-sourceTexel*.5);
     vec3 c=encodeColour(max(texture2D(source,t).rgb,vec3(0.)));
     lo=min(lo,c);hi=max(hi,c);sum+=c;sum2+=c*c;
     // Only the cardinal depth neighbours are needed to detect a silhouette.
@@ -138,8 +164,12 @@ void main(){
   }
   vec3 mean=sum/9.;
   vec3 sigma=sqrt(max(sum2/9.-mean*mean,vec3(0.)));
-  lo=min(centre,max(lo,mean-1.65*sigma));
-  hi=max(centre,min(hi,mean+1.65*sigma));
+  // The drawn pixels blur what the history has built up, so give it more room.
+  // In motion the history is resampled every frame, and small errors would add up.
+  float motion=length((historyUV-uv0)/texel),moving=smoothstep(.3,4.,motion);
+  float room=upscale>1.01?mix(2.1,1.4,moving):1.65;
+  lo=min(centre,max(lo,mean-room*sigma));
+  hi=max(centre,min(hi,mean+room*sigma));
   // Clip along the colour vector to preserve its hue instead of clipping
   // each component independently.
   vec3 box=(hi+lo)*.5;
@@ -149,7 +179,6 @@ void main(){
   vec3 clipped=box+v/max(1.,max(unit.x,max(unit.y,unit.z)));
   clipped=clamp(clipped,lo,hi);
 
-  float motion=length((historyUV-uv0)/texel);
   float discontinuity=smoothstep(.0015,.012,maxDepth-minDepth);
   float difference=length(old.rgb-centre);
   float reactive=smoothstep(.025,.16,max(0.,difference-1.25*length(sigma)));
@@ -158,6 +187,8 @@ void main(){
   float weight=mix(.91,.84,smoothstep(.5,24.,motion))*old.a;
   weight*=1.-.55*discontinuity*smoothstep(.25,5.,motion);
   weight*=1.-.92*reactive;
+  // A frame whose samples fell elsewhere has little to say about this pixel.
+  if(upscale>1.01)weight=mix(min(weight+mix(.075,.02,moving)*old.a,.985),weight,max(known,reactive));
   gl_FragColor=vec4(decodeColour(mix(centre,clipped,weight)),alpha);
 }
 `;
@@ -221,7 +252,7 @@ export class Temporal {
     this.geometry = new T.PlaneGeometry(2, 2);
     this.u = {
       source: { value: null }, history: { value: null }, depths: { value: null },
-      texel: { value: new T.Vector2() }, jitterUV: { value: this.jitterUV },
+      texel: { value: new T.Vector2() }, sourceTexel: { value: new T.Vector2() }, upscale: { value: 1 }, jitterUV: { value: this.jitterUV },
       projection: { value: new T.Vector2() }, previousProjection: { value: new T.Matrix4() },
       currentToPrevious: { value: new T.Matrix4() }, aircraftToPrevious: { value: new T.Matrix4() },
       aircraftCentre: { value: new T.Vector3() }, aircraftRadius: { value: 0 },
@@ -259,23 +290,29 @@ export class Temporal {
     });
   }
 
-  begin(camera, frame, width, height, enabled) {
+  // The world is drawn at width x height; the result has outWidth x outHeight pixels.
+  begin(camera, frame, width, height, enabled, outWidth = width, outHeight = height) {
     if (this.active) this.restore();
     this.jitterUV.set(0, 0);
     if (!enabled || !this.supported || width < 2 || height < 2 ||
-        Math.max(width, height) > this.r.capabilities.maxTextureSize) {
+        Math.max(outWidth, outHeight) > this.r.capabilities.maxTextureSize) {
       this.valid = false;
       this.sequence = 0;
       for (const target of [...this.targets, this.sharp]) target.setSize(1, 1);
       this.width = this.height = 1;
       return false;
     }
-    if (this.width !== width || this.height !== height) {
+    // The history has the size of the finished picture, so it outlasts a change of the
+    // resolution that the world is drawn at.
+    if (this.width !== outWidth || this.height !== outHeight) {
       this.valid = false;
-      this.width = width;
-      this.height = height;
-      for (const target of this.targets) target.setSize(width, height);
+      this.width = outWidth;
+      this.height = outHeight;
+      for (const target of this.targets) target.setSize(outWidth, outHeight);
     }
+    const upscale = outHeight / height;
+    this.u.upscale.value = upscale;
+    this.u.sourceTexel.value.set(1 / width, 1 / height);
     this.camera = camera;
     camera.updateMatrixWorld();
     this.currentEye.setFromMatrixPosition(camera.matrixWorld).add(frame.drift);
@@ -290,12 +327,13 @@ export class Temporal {
       111195 * Math.cos(frame.lat * Math.PI / 180);
     const teleport = Math.hypot(latDelta, lonDelta) > 300;
     if (frame.viewIndex !== this.previousViewIndex || frame.quality !== this.previousQuality ||
-        frame.scale !== this.previousScale || angularCut || fovCut || distanceCut || teleport ||
+        angularCut || fovCut || distanceCut || teleport ||
         dt < 0 || dt > .35) this.valid = false;
 
     if (!this.valid) this.sequence = 0;
     this.projection.copy(camera.projectionMatrix);
-    const sample = this.sequence++ % 16 + 1;
+    // Fewer drawn pixels need more shifts before they have covered every finished one.
+    const sample = this.sequence++ % Math.max(16, Math.ceil(12 * upscale * upscale)) + 1;
     this.jitterUV.set((halton(sample, 2) - .5) / width, (halton(sample, 3) - .5) / height);
     camera.projectionMatrix.elements[8] += this.jitterUV.x * 2;
     camera.projectionMatrix.elements[9] += this.jitterUV.y * 2;
@@ -360,7 +398,6 @@ export class Temporal {
       this.previousLon = frame.lon;
       this.previousViewIndex = frame.viewIndex;
       this.previousQuality = frame.quality;
-      this.previousScale = frame.scale;
       this.previousFov = camera.fov;
       this.previousFlash = flash;
       u.previousLogFar.value = u.logFar.value;
@@ -368,7 +405,7 @@ export class Temporal {
       // Averaging softens the picture slightly, and lower resolution more so.
       this.sharp.setSize(this.width, this.height);
       this.su.source.value = result;
-      this.su.strength.value = Math.min(0.75, 0.4 + 0.85 * (1 - (frame.scale ?? 1)));
+      this.su.strength.value = Math.min(0.75, 0.32 + 0.45 * (u.upscale.value - 1));
       r.setRenderTarget(this.sharp);
       this.mesh.material = this.sharpMaterial;
       r.render(this.mesh, this.flat);

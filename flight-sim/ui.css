@@ -544,6 +544,42 @@ input[type='checkbox']:checked:before {
 .primary:hover {
   background: #ef5121;
 }
+#resume:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 14px;
+  border: 1px solid #b9c9d8;
+  border-radius: 12px;
+  color: var(--ink);
+  font-size: 14px;
+}
+#resume:hover {
+  background: #ffffff80;
+}
+#resume b {
+  flex: none;
+}
+#resume span {
+  text-align: right;
+  color: var(--muted);
+  font-size: 12px;
+}
+#resume[hidden],
+#airportRetry[hidden] {
+  display: none;
+}
+#airportRetry {
+  margin-top: 6px;
+  color: #b3400f;
+  font-size: 13px;
+  text-align: left;
+  text-decoration: underline;
+}
 .primary i svg {
   height: 23px;
   width: 23px;
@@ -1158,6 +1194,8 @@ kbd {
     grid-column: 1/-1;
   }
   #places { max-height: 24vh; }
+  /* Keep Start flight beside the guide switch. */
+  #resume { order: 1; }
   #setup label[for] {
     position: absolute;
     clip-path: inset(50%);

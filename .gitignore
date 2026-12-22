@@ -1,6 +1,9 @@
 # Raw third-party model downloads; only the processed GLBs are committed.
 /flight-sim/models/src/
 
+# Development packages
+node_modules/
+
 # Python
 __pycache__/
 *.pyc

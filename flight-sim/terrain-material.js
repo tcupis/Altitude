@@ -1,6 +1,9 @@
 import * as THREE from 'three';
-import { airGLSL, weatherHaze } from './atmosphere.js';
+import { airGLSL } from './sky-shaders.js';
+import { weatherHaze } from './atmosphere.js';
 import { FAR_SHADOW } from './shadows.js';
+import { oceanUniforms, PATCH, REACH } from './ocean.js';
+import { groundMaps } from './ground-maps.js';
 
 // Wave slopes that tile seamlessly: a sum of sines whose wave numbers are whole
 // cycles per texture, spread around the wind direction (+u) with a falloff in
@@ -122,7 +125,18 @@ export const terrainUniforms = {
   uWetness: { value: 0 },
   uSnow: { value: 0 },
   uSunPower: { value: 2 },
+  ...oceanUniforms,
+  groundMap: { value: null },
+  uGround: { value: false },
+  uMipBias: { value: 0 }, // sharper mip levels where the picture is rebuilt from fewer pixels
 };
+
+let patterns, blank;
+function emptyArray() {
+  const t = new THREE.DataArrayTexture(new Uint8Array([128, 128, 128, 128]), 1, 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
 
 // The wave texture periods (metres) all divide this, so the drift can wrap.
 const WRAP = 4096;
@@ -134,6 +148,9 @@ export function updateTerrainUniforms(frame, settings = {}) {
   const u = terrainUniforms;
   u.waveMap.value ??= waveTexture();
   u.detailMap.value ??= detailTexture();
+  // Made when it is first of use: it takes a moment.
+  u.uGround.value = (frame.quality ?? 0) > 0;
+  if (u.uGround.value || !u.groundMap.value) u.groundMap.value = u.uGround.value ? (patterns ??= groundMaps()) : (blank ??= emptyArray());
   u.uNight.value = 1 - Math.min(1, Math.max(0, (frame.sun - 0.06) / 0.3));
   u.uTime.value = frame.time % 3600;
   u.uDrift.value.set(frame.drift.x % WRAP, frame.drift.z % WRAP);
@@ -167,6 +184,7 @@ export function updateTerrainUniforms(frame, settings = {}) {
   weatherWaveTravel.x %= WATER_WRAP;
   weatherWaveTravel.y %= WATER_WRAP;
   u.uWaveTravel.value.copy(weatherWaveTravel);
+  u.uMipBias.value = frame.pictureHeight > frame.worldHeight ? Math.max(-1.2, Math.log2(frame.worldHeight / frame.pictureHeight) - .15) : 0;
   u.uSunPower.value = frame.sun * 2.5 * (1 - (frame.sunDim ?? 0));
 }
 
@@ -185,12 +203,19 @@ uniform sampler2D dataMap, waveMap, detailMap;
 uniform sampler2D uWaterEnvironment;
 uniform sampler2D prior0, prior1, prior2, prior3;
 uniform vec4 handoff;
-uniform float uNight, uTime, uLight, uHaze, uCover, uRough, uStorm, uSunPower, uWetness, uSnow;
+uniform float uNight, uTime, uLight, uHaze, uCover, uRough, uStorm, uSunPower, uWetness, uSnow, uMipBias;
 uniform vec2 uDrift, uWaterDrift, uWind, uWaveTravel;
 uniform bool uWaterProbe;
 uniform vec3 uWaterAtlas;
 uniform vec3 uSun;
+uniform sampler2D uSlope0, uSlope1;
+uniform bool uOcean, uGround;
+uniform float uOceanPatch;
+uniform vec3 uOceanEye;
+uniform highp sampler2DArray groundMap;
 varying vec3 vSurfacePos;
+vec3 groundSlope=vec3(0.); // how the close-up pattern rises, in world directions
+float groundShine=0.;
 ${airGLSL('uSun', 'uLight', 'uHaze')}
 ${waterCubeUV}
 vec2 waveSlope(vec4 wave){return wave.rg*2.-1.;}
@@ -211,8 +236,15 @@ vec3 waterSky(vec3 direction,float roughness){
 `;
 
 // Close-range breakup of the photo texture, stronger on vegetation.
-const groundDetail = `#include <map_fragment>
+const groundDetail = `diffuseColor*=texture2D(map,vMapUv,uMipBias);
 vec4 surface0=texture2D(dataMap,vMapUv);
+#ifdef SEA_PATCH
+ if(surface0.b<.42||surface0.r<.3)discard;
+#endif
+#ifdef SEA_HOLE
+ // The moving surface of ocean.js takes over here.
+ if(uOceanPatch>0.&&surface0.b>.5&&surface0.r>.6&&vSurfacePos.y<2.5&&distance(vSurfacePos.xz,uOceanEye.xz)<uOceanPatch*.96)discard;
+#endif
 {
  if(handoff.w < 1.){
   vec2 uv = vMapUv*handoff.z+handoff.xy;
@@ -246,15 +278,85 @@ vec4 surface0=texture2D(dataMap,vMapUv);
   diffuseColor.rgb*=mix(vec3(1.),mix(vec3(1.10,1.02,.84),vec3(.90,1.01,.95),smoothstep(.35,.65,w.b)),.6*keep*step(.2,surface0.b));
   // Blades, stones and tractor rows under a low aircraft.
   float close0=1.-smoothstep(40.,700.,away);
-  if(close0>0.){
+  if(close0>0.&&!uGround){
    vec4 f=texture2D(detailMap,q/4.),g=texture2D(detailMap,q*1.6180/2.);
    diffuseColor.rgb*=1.+((f.a-.5)*.75+(g.a-.5)*.5)*close0*(1.-surface0.r);
-   float phase=dot(q,normalize(vec2(w.r-.5,w.g-.5)+.001))*2.4;
+  }
+  if(close0>0.&&field>0.){
+   // One direction for each patch of land: turning gradually would bend rows into rings.
+   float row=floor(w.r*9.)*.7;
+   float phase=dot(q,vec2(cos(row),sin(row)))*2.4;
    float resolvedRows=1.-smoothstep(1.,3.14,fwidth(phase));
-   diffuseColor.rgb*=1.+sin(phase)*.07*field*close0*resolvedRows;
+   diffuseColor.rgb*=1.+sin(phase)*.04*field*close0*resolvedRows;
   }
  }
+ float close1=uGround?1.-smoothstep(260.,1500.,away):0.;
  float land=1.-smoothstep(.08,.6,surface0.r);
+ #ifndef SEA_PATCH
+ if(close1>0.&&land>0.){
+  // What the ground is made of, from the map, the photo's colour and the slope.
+  vec3 up=normalize(inverseTransformDirection(normalize(vNormal),viewMatrix));
+  up*=sign(up.y+.0001);
+  vec3 c=diffuseColor.rgb;
+  float b=surface0.b,steep=1.-up.y,most=max(c.r,max(c.g,c.b)),pale=1.-smoothstep(.12,.30,(most-min(c.r,min(c.g,c.b)))/max(most,.001));
+  float green=smoothstep(-.004,.016,c.g-max(c.r,c.b)),built=smoothstep(.2,.23,b)*(1.-smoothstep(.29,.34,b));
+  float w[5];
+  w[2]=max(smoothstep(.2,.42,steep),smoothstep(.09,.105,b)*(1.-smoothstep(.13,.16,b)));
+  float rest=1.-w[2];
+  w[3]=rest*max(smoothstep(.5,.72,most)*pale*smoothstep(300.,900.,vSurfacePos.y),smoothstep(.25,.7,uSnow)*(1.-.5*built));
+  rest-=w[3];
+  w[4]=rest*pale*(1.-smoothstep(.03,.09,steep))*max(built,1.-smoothstep(.02,.06,b))*(1.-green);
+  rest-=w[4];
+  w[0]=rest*max(green,smoothstep(.5,.62,b));
+  w[1]=rest-w[0];
+  vec2 q=vSurfacePos.xz+uDrift;
+  vec3 view=normalize(inverseTransformDirection(vViewPosition,viewMatrix));
+  float bump=1.-smoothstep(120.,900.,away),deep=1.-smoothstep(15.,70.,away);
+  float tone=0.,total=0.,shine=0.;
+  vec3 rise=vec3(0.);
+  vec2 dx=dFdx(q),dy=dFdy(q);
+  float sharp=exp2(uMipBias);
+  dx*=sharp;dy*=sharp;
+  for(int k=0;k<5;k++){
+   if(w[k]<.03||(k==2&&steep>.12))continue;
+   float layer=float(k),scale=k==4?.25:k==3?.125:k==2?.125:.25;
+   vec2 at=q*scale;
+   // Taller blades and stones hide what is behind them.
+   if(deep>0.)at-=view.xz/max(view.y,.3)*(textureGrad(groundMap,vec3(at,layer),dx*scale,dy*scale).r-.5)*.09*scale*deep;
+   vec4 near1=textureGrad(groundMap,vec3(at,layer),dx*scale,dy*scale);
+   // A pattern much larger hides that the small one repeats. Grass borrows the soil's:
+   // blades of that size would look like streaks.
+   vec4 far1=textureGrad(groundMap,vec3(q.yx*(scale*.1484375),k==0?1.:layer),dx.yx*scale*.1484375,dy.yx*scale*.1484375);
+   // Seen from further off only the larger pattern is left, before the small one shows
+   // its repeats.
+   float fine=1.-smoothstep(.012,.05,max(length(dx),length(dy))*scale);
+   float amount=w[k]*(.35+near1.r);
+   tone+=amount*((near1.a-.5)*fine*(k==0?1.5:k==4?.55:k==3?.22:1.1)+(far1.a-.5)*(k==3?.15:.6));
+   vec2 s=(near1.gb*2.-1.)*fine*(k==0?.9:k==3?.35:k==4?.3:.8)+(far1.bg*2.-1.)*(k==4?.05:.35);
+   rise+=amount*vec3(s.x,0.,s.y);
+   shine+=amount*(k==4?.5:k==3?.35:k==2?.2:.08);
+   total+=amount;
+  }
+  if(w[2]>=.03&&steep>.12){
+   // Steep rock is patterned from the side, so that it does not smear downhill.
+   vec3 p3=vec3(q.x,vSurfacePos.y,q.y)*.125,gx=dFdx(vSurfacePos)*.125*sharp,gy=dFdy(vSurfacePos)*.125*sharp,face=pow(abs(up),vec3(3.));
+   face/=face.x+face.y+face.z;
+   vec4 a=textureGrad(groundMap,vec3(p3.zy,2.),gx.zy,gy.zy),d=textureGrad(groundMap,vec3(p3.xy,2.),gx.xy,gy.xy),e=textureGrad(groundMap,vec3(p3.xz,2.),gx.xz,gy.xz);
+   vec4 broad=textureGrad(groundMap,vec3(p3.xy*.1484375+p3.zz*.09,2.),(gx.xy+gx.zz*.6)*.1484375,(gy.xy+gy.zz*.6)*.1484375);
+   float amount=w[2]*1.2;
+   tone+=amount*(((a.a-.5)*face.x+(d.a-.5)*face.z+(e.a-.5)*face.y)*1.2+(broad.a-.5)*1.1);
+   vec2 sa=a.gb*2.-1.,sd=d.gb*2.-1.,se=e.gb*2.-1.;
+   rise+=amount*1.3*(vec3(0.,sa.y,sa.x)*face.x+vec3(sd.x,sd.y,0.)*face.z+vec3(se.x,0.,se.y)*face.y);
+   shine+=amount*.2;
+   total+=amount;
+  }
+  if(total>0.){
+   diffuseColor.rgb*=max(.25,1.+tone/total*close1*land);
+   groundSlope=rise/total*bump*land;
+   groundShine=shine/total*land*close1;
+  }
+ }
+ #endif
  if(land>0.&&uWetness>0.) diffuseColor.rgb*=1.-uWetness*land*mix(.24,.14,surface0.b);
  if(land>0.&&uSnow>0.){
   float grain=texture2D(detailMap,vSurfacePos.xz/512.+uDrift/512.).g;
@@ -334,13 +436,27 @@ float waterTrace=0.;
   float windTexture=smoothstep(.26,.72,eddy.b);
   float roughness=uRough*mix(.42,1.,ocean)*mix(.72,1.22,windTexture);
   slope*=roughness*mix(.54,1.,smoothstep(.0,.1,coastDepth)*ocean+(1.-ocean)*(1.-bank));
+  float seaVariance=0.,seaFoam=0.;
+  if(uOcean&&ocean>0.){
+   // Slopes from the wave spectrum. The mip levels average them together with their
+   // squares, which tells how rough the part is that has become too small to see.
+   vec4 s0=texture2D(uSlope0,p/${PATCH[0]}.),s1=texture2D(uSlope1,p/${PATCH[1]}.);
+   float apart=smoothstep(1.,6.,footprint);
+   if(apart>0.)s0=mix(s0,.5*(s0+texture2D(uSlope0,p*97./65536.+.37)),apart);
+   float calm=mix(.3,1.,smoothstep(.0,.35,coastDepth))*mix(.72,1.12,windTexture);
+   slope=mix(slope,(s0.rg+s1.rg)*calm,ocean);
+   seaVariance=(max(0.,s0.b-dot(s0.rg,s0.rg))+max(0.,s1.b-dot(s1.rg,s1.rg)))*calm*calm*ocean;
+   seaFoam=clamp(s0.a*.85+s1.a*.30,0.,1.)*calm;
+  }
   vec3 nW=normalize(vec3(-slope.x,1.,-slope.y));
   vec3 N=normalize((viewMatrix*vec4(nW,0.)).xyz);
   vec3 V=normalize(vViewPosition);
   vec3 L=normalize((viewMatrix*vec4(uSun,0.)).xyz);
   float NV=max(dot(N,V),.001);
-  float fresnel=.02+.98*pow(1.-NV,5.);
-  float r=clamp(roughness*.95+.045+.08*(1.-midFade)+.07*(1.-swellFade),.07,.43);
+  // A rough sea never shows its flat side: seen at a low angle, the waves facing the
+  // viewer dominate.
+  float fresnel=.02+.98*pow(1.-min(1.,NV+.45*sqrt(seaVariance)*(1.-NV)),5.);
+  float r=uOcean&&ocean>.5?clamp(sqrt(sqrt(.0004+seaVariance)),.12,.5):clamp(roughness*.95+.045+.08*(1.-midFade)+.07*(1.-swellFade),.07,.43);
   vec3 sky=waterSky(inverseTransformDirection(reflect(-V,N),viewMatrix),r);
   // Light scattered by water and suspended sediment. Irregular broad fields
   // vary seabed colour without revealing the classification grid.
@@ -360,7 +476,7 @@ float waterTrace=0.;
   float NH=max(dot(N,H),0.),NL=max(dot(N,L),0.);
   // Broaden unresolved glints using the variation of the surface normal.
   float variance=dot(slope,slope)*(1.-fineFade);
-  float a2=min(.16,r*r*r*r+.015*variance);
+  float a2=uOcean&&ocean>.5?clamp(.0012+seaVariance,.0012,.3):min(.16,r*r*r*r+.015*variance);
   float d=NH*NH*(a2-1.)+1.;
   float ggx=a2/(3.14159*d*d);
   float fh=.02+.98*pow(1.-max(dot(H,V),0.),5.);
@@ -389,7 +505,12 @@ float waterTrace=0.;
   float whitecap=smoothstep(.37,.69,crest)*smoothstep(.30,.66,windTexture)
    *smoothstep(.13,.29,uRough)*ocean*midFade*(.2+.60*uStorm)*mix(.19,flecks,fineFade);
   whitecap+=ocean*(1.-midFade)*smoothstep(.15,.33,uRough)*(.005+.025*uStorm)*windTexture;
-  float foam=min(.83,surf+whitecap);
+  if(uOcean){
+   // Breaking crests leave foam that tears into streaks and lace.
+   float lace=mix(.5,ripple.a*.55+diagonal.a*.25+eddy.a*.2,fineFade);
+   whitecap=mix(whitecap,.78*smoothstep(.12,.72,seaFoam*(.35+1.3*lace)),ocean);
+  }
+  float foam=min(.86,surf+whitecap);
   water=mix(water,vec3(.64,.76,.77)*(.075+uLight*.85),foam);
   outgoingLight=mix(outgoingLight,water,wet);
   // The HDR target can carry a small river/nearshore reflection weight in
@@ -397,6 +518,19 @@ float waterTrace=0.;
   if(uWaterProbe) waterTrace=wet*(1.-ocean*smoothstep(.22,.68,coastDepth))
     *(1.-smoothstep(650.,1600.,length(vViewPosition)))*(1.-foam);
  }
+  #if NUM_DIR_LIGHTS > 0
+ if(groundShine>.01&&wet<1.&&uSun.y>.01){
+  // Sunlight glancing off tarmac, stone, snow and wet ground, as far as it is not in shadow.
+  vec3 V=normalize(vViewPosition),L=directionalLights[0].direction,H=normalize(L+V);
+  float NL=max(dot(normal,L),0.),NV=max(dot(normal,V),.02),NH=max(dot(normal,H),0.);
+  vec3 full=diffuseColor.rgb*directionalLights[0].color*NL*RECIPROCAL_PI;
+  float lit=clamp(dot(reflectedLight.directDiffuse,vec3(1.))/max(dot(full,vec3(1.)),.0001),0.,1.);
+  float film=uWetness*(1.-surface.b),rough=mix(.62,.24,film),a2=pow(rough,4.),d=NH*NH*(a2-1.)+1.;
+  float fresnel=.04+.96*pow(1.-max(dot(H,V),0.),5.);
+  float vis=.5/max(.001,NL*sqrt(a2+(1.-a2)*NV*NV)+NV*sqrt(a2+(1.-a2)*NL*NL));
+  outgoingLight+=directionalLights[0].color*min(6.,a2/(3.14159*d*d)*vis*fresnel)*NL*lit*(1.-wet)*mix(groundShine,1.,film);
+ }
+ #endif
  // A thin film on hard surfaces increases the grazing-angle reflection.
  if(uWetness>0.&&wet<1.){
   float facing=abs(dot(normalize(normal),normalize(vViewPosition)));
@@ -409,13 +543,16 @@ gl_FragColor.a+=waterTrace*.125;`;
 
 // Terrain tile material: the painted map with water shading where the surface
 // data marks water. Every tile shares one compiled program.
-export function terrainMaterial(map, data) {
+// sea: the material of the moving surface close to the camera instead (ocean.js).
+export function terrainMaterial(map, data, sea = false) {
   const material = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide });
   material.userData.dataMap = data;
   const blend = { handoff: { value: new THREE.Vector4(0,0,1,1) } };
   for (let i=0;i<4;i++) blend['prior'+i] = { value: map };
   material.userData.blend = blend;
-  material.customProgramCacheKey = () => 'terrain-surface';
+  const shift = (material.userData.shift = { value: new THREE.Vector2() });
+  if (sea) material.defines = { SEA_PATCH: '' };
+  material.customProgramCacheKey = () => (sea ? 'sea-surface' : 'terrain-surface');
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, terrainUniforms, blend, { dataMap: { value: data } });
     shader.vertexShader = shader.vertexShader
@@ -424,9 +561,33 @@ export function terrainMaterial(map, data) {
         '#include <project_vertex>',
         '#include <project_vertex>\nvSurfacePos=(modelMatrix*vec4(transformed,1.)).xyz;',
       );
+    if (sea) {
+      shader.uniforms.uShift = shift;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+uniform sampler2D dataMap,uMove0,uMove1;
+uniform vec2 uShift,uWaterDrift;
+uniform vec3 uOceanEye;`)
+        .replace('#include <uv_vertex>', `#include <uv_vertex>
+vMapUv=vec2(.5,.5)+vec2(1.,-1.)*(position.xz/${(2 * REACH).toFixed(1)}+uShift);`)
+        .replace('#include <begin_vertex>', `
+vec3 transformed=position;
+vec2 ground=position.xz+uOceanEye.xz;
+{
+ float r=length(position.xz),gap=max(.02,r*.046);
+ float shore=textureLod(dataMap,vMapUv,0.).b;
+ float amount=(1.-smoothstep(.7,.96,r/${REACH.toFixed(1)}))*mix(.12,1.,smoothstep(.6,.76,shore))*step(.4,shore);
+ // Points further apart than the waves are long would only twitch.
+ transformed+=amount*(textureLod(uMove0,(ground+uWaterDrift)/${PATCH[0]}.,max(0.,log2(gap/${PATCH[0] / 256}.))).xyz
+  +textureLod(uMove1,(ground+uWaterDrift)/${PATCH[1]}.,max(0.,log2(gap/${PATCH[1] / 256}))).xyz);
+ transformed.y-=dot(ground,ground)/12742000.;
+}`)
+        .replace('vSurfacePos=(modelMatrix*vec4(transformed,1.)).xyz;', 'vSurfacePos=vec3(ground.x,0.,ground.y);');
+    }
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + fragmentHead)
       .replace('#include <map_fragment>', groundDetail)
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal=normalize(normal-(viewMatrix*vec4(groundSlope,0.)).xyz);')
       .replace('#include <lights_fragment_begin>', '#include <lights_fragment_begin>\n' + FAR_SHADOW)
       .replace('#include <opaque_fragment>', waterShading);
   };

@@ -184,6 +184,11 @@ export class Sound {
     u.volume = 0.8;
     window.speechSynthesis.speak(u);
   }
+  // Fade out now, for when no more frames will come.
+  hush() {
+    this.ctx && this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
+    window.speechSynthesis?.cancel();
+  }
   update(s, jet, enabled, { dt = 1 / 60, inside = false, height = 0, rain = 0, spec, wiper, thunder, heavy = 0, hail = 0, slush = 0 } = {}) {
     if (!this.ctx) return;
     const live = (this.live = Boolean(enabled && this.on) && !s.crashed);

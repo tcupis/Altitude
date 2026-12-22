@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { depthGLSL } from './depth.js';
+import { depthGLSL, landDepthGLSL, pictureSize } from './depth.js';
 
 // Rain, snow and hail in the air around the camera. Each drop has a place in the
 // world that the camera moves past, so parallax and the point they stream from
@@ -52,14 +52,14 @@ void main(){
 }`;
 
 const fragmentShader = `
-uniform sampler2D landDepth;
 ${depthGLSL}
+${landDepthGLSL}
 varying vec2 vAt; varying float vAlpha,vRange,vSoft; varying vec3 vLight;
 void main(){
  float r=mix(abs(vAt.x),length(vAt),vSoft);
  float alpha=vAlpha*(1.-smoothstep(.35,1.,r))*(1.-smoothstep(.55,1.,abs(vAt.y))*(1.-vSoft));
  if(alpha<.002)discard;
- float land=viewDepth(texelFetch(landDepth,ivec2(gl_FragCoord.xy),0).r);
+ float land=landRange();
  if(vRange>land)discard;
  gl_FragColor=vec4(vLight,alpha);
 }`;
@@ -78,7 +78,7 @@ export class Precipitation {
     this.uniforms = {
       box: { value: new T.Vector3(...BOX) }, run: vec(), centre: vec(), velocity: vec(), lampAt: vec(), lampTo: vec(), scatter: vec(),
       exposure: num(EXPOSURE), snow: num(), hail: num(), nearest: num(1), height: num(900), clock: num(), beam: num(), strength: num(),
-      lut: num(lut), landDepth: num(depth),
+      lut: num(lut), landDepth: num(depth), uPicture: pictureSize,
     };
     this.mesh = new T.Mesh(g, new T.ShaderMaterial({ uniforms: this.uniforms, vertexShader, fragmentShader, transparent: true, side: T.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false }));
     this.mesh.name = 'Precipitation';
