@@ -3,7 +3,7 @@ import * as kit from './aircraft.js';
 
 // Shapes and panel printing shared by the parts of the A380 flight deck.
 export const INK = '#eef2f3',
-  FACE = '#5d676d';
+  FACE = '#6a7f94';
 const DARK = '#15181b',
   CENTRE = new THREE.Vector3(0.55, 0, 0.2);
 
@@ -100,6 +100,29 @@ export function pad(parent, w, h, d, x, y, z, material, r = 0.03) {
   shape.lineTo(-a, b);
   const g = new THREE.ExtrudeGeometry(shape, { depth: d - 2 * r, bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: 4, curveSegments: 4 });
   g.translate(0, 0, -(d - 2 * r) / 2);
+  const m = new THREE.Mesh(g, material);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+
+/** A flat slab with rounded corners seen from above, resting on y. Its cloth pattern runs fore and aft. */
+export function tier(parent, w, d, h, x, y, z, material, corner = 0.02, edge = 0.004) {
+  const a = w / 2 - edge,
+    b = d / 2 - edge,
+    c = Math.min(corner, a - 0.001, b - 0.001),
+    shape = new THREE.Shape();
+  shape.moveTo(-a + c, -b);
+  shape.lineTo(a - c, -b);
+  shape.quadraticCurveTo(a, -b, a, -b + c);
+  shape.lineTo(a, b - c);
+  shape.quadraticCurveTo(a, b, a - c, b);
+  shape.lineTo(-a + c, b);
+  shape.quadraticCurveTo(-a, b, -a, b - c);
+  shape.lineTo(-a, -b + c);
+  shape.quadraticCurveTo(-a, -b, -a + c, -b);
+  const g = new THREE.ExtrudeGeometry(shape, { depth: h - 2 * edge, bevelEnabled: true, bevelThickness: edge, bevelSize: edge, bevelSegments: 4, curveSegments: 6 });
+  g.translate(0, 0, edge).rotateX(-Math.PI / 2);
   const m = new THREE.Mesh(g, material);
   m.position.set(x, y, z);
   parent.add(m);

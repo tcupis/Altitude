@@ -975,8 +975,27 @@ export class Flight {
     // Fixed substeps also keep external callers using a longer interval stable.
     const elapsed = Math.min(dt, 0.25);
     const count = Math.max(1, Math.ceil(elapsed / (1 / 120)));
+    const before = this.velocity;
     for (let i = 0; i < count; i++) this.substep(elapsed / count, controls, env);
+    this.feel(before, elapsed);
     return this.s;
+  }
+
+  // What loose things on board respond to, in the aircraft's own axes (ahead, right,
+  // down): the air streaming over it in m/s, and the push of gravity and of its own
+  // motion together in m/s2. Water on the glass runs by these.
+  feel(before, dt) {
+    const wind = this.lastWind,
+      sense = (this.s.sense ??= { air: [0, 0, 0], felt: [0, 0, G], wind: [0, 0], height: 0, slowest: 0 });
+    sense.air = inverseRotate(this.rotation, this.velocity.map((v, i) => wind[i] - v));
+    // A hard touchdown is one step long: spread over a tenth of a second it is still a jolt.
+    const push = this.velocity.map((v, i) => (i === 2 ? G : 0) - clamp((v - before[i]) / dt, -40, 40)),
+      body = inverseRotate(this.rotation, push),
+      k = 1 - Math.exp(-dt / 0.1);
+    for (let i = 0; i < 3; i++) sense.felt[i] += (body[i] - sense.felt[i]) * k;
+    sense.wind = [wind[0], wind[1]];
+    sense.height = Math.max(0, this.s.alt - this.lastGround - this.spec.cgHeight);
+    sense.slowest = this.speeds().min;
   }
 
   substep(dt, controls, env) {

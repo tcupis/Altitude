@@ -45,23 +45,50 @@ function placed(parent, x, y, z, rx = 0, ry = 0, rz = 0) {
   return g;
 }
 
-/** The covered seat: ribs, stitching, sheepskin, and harness with its red buckle. */
-export function dressSeat(S, back, M, x, inboard) {
-  // Cushion rolls instead of one flat block.
-  for (let i = 0; i < 6; i++) pad(back, 0.29, 0.088, 0.062, 0, 0.115 + i * 0.094, -0.036 - 0.007 * Math.sin((i / 5) * Math.PI), M.wool, 0.029);
-  for (let i = 0; i < 4; i++) pad(S, 0.3, 0.06, 0.098, x, -0.742, -0.06 + i * 0.104, M.wool, 0.028);
-  for (const s of [-1, 1]) {
-    // Piping along the bolsters.
-    cord(back, [v3(s * 0.152, 0.06, -0.066), v3(s * 0.156, 0.35, -0.082), v3(s * 0.152, 0.64, -0.066)], 0.0032, M.piping, 14);
-    cord(S, [v3(x + s * 0.158, -0.722, -0.1), v3(x + s * 0.16, -0.712, 0.12), v3(x + s * 0.158, -0.722, 0.33)], 0.0032, M.piping, 14);
-    // Straps come over the top and meet at the buckle.
-    cord(back, [v3(s * 0.1, 0.735, 0.03), v3(s * 0.092, 0.72, -0.05), v3(s * 0.075, 0.5, -0.09), v3(s * 0.035, 0.12, -0.1)], 0.006, M.strap, 22).scale.set(1, 1, 1);
-    pad(back, 0.05, 0.035, 0.012, s * 0.082, 0.56, -0.088, M.metal, 0.003);
+/** Navy cloth with a fine pale pinstripe, 24 mm apart. */
+export function cloth() {
+  const t = kit.canvas(128, 128),
+    { ctx, texture } = t;
+  ctx.fillStyle = '#1e2638';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 128; i += 4) {
+    ctx.fillStyle = i % 8 ? 'rgba(255,255,255,.035)' : 'rgba(0,0,0,.09)';
+    ctx.fillRect(0, i, 128, 2);
   }
-  const head = pad(back, 0.27, 0.155, 0.035, 0, 0.82, -0.036, M.wool, 0.016);
-  head.rotation.x = -0.05;
-  kit.cylinder(S, 0.034, 0.036, 0.018, x, -0.692, 0.13, M.metal, 28);
-  kit.cylinder(S, 0.02, 0.02, 0.008, x, -0.68, 0.13, M.buckle, 24);
+  ctx.fillStyle = '#6f7f95';
+  for (let y = 0; y < 128; y += 8) ctx.fillRect(62, y, 4, 6);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(1 / 0.024, 1 / 0.024);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = 8;
+  texture.needsUpdate = true;
+  return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.94 });
+}
+
+/** Seams, harness and the handles under the seat. */
+export function dressSeat(S, back, M, x, inboard) {
+  for (const s of [-1, 1]) {
+    // Double stitching where the wings meet the backrest, and round the headrest.
+    for (const o of [0, 0.006]) cord(back, [v3(s * (0.15 + o), 0.06, -0.042), v3(s * (0.153 + o), 0.35, -0.052), v3(s * (0.148 + o), 0.63, -0.044)], 0.0009, M.stitch, 14);
+    cord(back, [v3(s * 0.112, 0.765, -0.042), v3(s * 0.116, 0.845, -0.046), v3(s * 0.112, 0.925, -0.042)], 0.0009, M.stitch, 10);
+    // Shoulder straps lie down the backrest to the buckle.
+    const belt = [v3(s * 0.095, 0.735, 0.0), v3(s * 0.088, 0.69, -0.046), v3(s * 0.07, 0.45, -0.052), v3(s * 0.036, 0.11, -0.054)];
+    for (let i = 0; i < 3; i++) {
+      const a = belt[i], b = belt[i + 1], m = kit.box(back, 0.042, a.distanceTo(b) + 0.004, 0.003, 0, 0, 0, M.strap);
+      m.position.copy(a).add(b).multiplyScalar(0.5);
+      m.quaternion.setFromUnitVectors(v3(0, -1, 0), b.clone().sub(a).normalize());
+    }
+    pad(back, 0.05, 0.03, 0.009, s * 0.078, 0.55, -0.054, M.metal, 0.003);
+    // Lap belt over the cushion.
+    pad(S, 0.13, 0.004, 0.044, x + s * 0.11, -0.7175, 0.2, M.strap, 0.0015).rotation.y = s * 0.2;
+  }
+  // The crotch strap comes up through a slot at the front of the cushion.
+  pad(S, 0.046, 0.005, 0.2, x, -0.717, 0.08, M.strap, 0.002);
+  pad(S, 0.06, 0.006, 0.022, x, -0.7185, -0.02, M.navy, 0.002);
+  const buckle = kit.cylinder(S, 0.032, 0.034, 0.016, x, -0.709, 0.185, M.cap, 28);
+  buckle.name = 'buckle';
+  kit.cylinder(S, 0.0225, 0.0225, 0.006, x, -0.6985, 0.185, M.metal, 26);
   // Handles that move the seat, on the side away from the pedestal.
   for (const [z, h] of [[-0.02, 0.05], [0.05, 0.04]]) pad(S, 0.016, h, 0.05, x - inboard * 0.268, -0.83, z, M.knob, 0.007);
 }
@@ -133,19 +160,19 @@ export function dress(S, M, { C, FLOOR, REAR, CEIL, wall, sill, head, faces }) {
       const half = i === 1 ? 0.049 : 0.031;
       for (const u of [-half, half]) post(S, p(0.02, u, 0.0265 - (i - 1) * 0.005), p(0.98, u, 0.0265 - (i - 1) * 0.005), 0.0022, 0.0024, M.bezel);
       for (const t of [0.06, 0.94]) for (const u of [-half * 0.72, half * 0.72]) screw(p(t, u, 0.031 - (i - 1) * 0.005), out);
+      // A small catch on the light pillar.
       if (i === 1) {
-        cord(S, [p(0.56, 0, 0.028), p(0.575, 0, 0.056), p(0.61, 0, 0.066), p(0.75, 0, 0.068), p(0.89, 0, 0.066), p(0.925, 0, 0.056), p(0.94, 0, 0.028)], 0.0105, M.padded, 34);
-        for (const t of [0.56, 0.94]) {
-          const foot = p(t, 0, 0.031);
-          cylinder(S, 0.02, 0.022, 0.006, foot.x, foot.y, foot.z, M.trim, 20).quaternion.setFromUnitVectors(v3(0, 1, 0), out);
-        }
+        const c = p(0.3, 0.012, 0.034);
+        pad(S, 0.016, 0.036, 0.014, c.x, c.y, c.z, M.trim, 0.004);
       }
     }
-    // The opening window: a frame inside the glass, a crank and its lock.
-    const s1 = sill(side, 1), s2 = sill(side, 2), crank = s1.clone().lerp(s2, 0.7).add(v3(-side * 0.03, 0.012, 0));
-    cylinder(S, 0.02, 0.024, 0.014, crank.x, crank.y, crank.z, M.trim, 22);
-    rod(S, crank.clone().add(v3(0, 0.012, 0)), crank.clone().add(v3(-side * 0.012, 0.018, -0.07)), 0.006, M.metal);
-    sphere(S, 0.0115, 0.012, 0.0115, crank.x - side * 0.012, crank.y + 0.026, crank.z - 0.072, M.knob, 16);
+    // The opening window: a black D-shaped handle on a pale bracket, pulled aft to slide it.
+    const s1 = sill(side, 1), s2 = sill(side, 2), base = s1.clone().lerp(s2, 0.86).add(v3(-side * 0.055, 0.0, 0)),
+      run = s2.clone().sub(s1).normalize(), D = (a, h) => base.clone().addScaledVector(run, a).add(v3(-side * 0.012, h, 0));
+    pad(S, 0.045, 0.03, 0.17, base.x + side * 0.016, base.y + 0.002, base.z, M.gaiter, 0.012).rotation.y = Math.atan2(run.x, run.z);
+    cord(S, [D(0.055, 0.01), D(0.062, 0.06), D(0.05, 0.088), D(0, 0.094), D(-0.05, 0.08), D(-0.07, 0.045), D(-0.066, 0.01)], 0.0105, M.cap, 44);
+    const catcher = D(0.052, 0.1);
+    cylinder(S, 0.008, 0.009, 0.014, catcher.x, catcher.y, catcher.z, M.metal, 16);
     // Sunblind rolled up above the side windows, with its pull tab.
     for (const i of [1, 2]) {
       const a = head(side, i), b = head(side, i + 1), d = b.clone().sub(a).multiplyScalar(0.07), o = v3(-side * 0.035, -0.004, 0.0);
@@ -272,8 +299,21 @@ export const trimMaterials = (kit2 = kit) => {
     sleeve: satin(0x7b5232, 0.9, 0),
     steel: satin(0x3b5668, 0.32, 0.7),
     fire: satin(0xa81812, 0.3, 0.05),
+    navy: satin(0x2a3546, 0.66, 0.04),
+    metalDark: satin(0x596068, 0.5, 0.55),
+    cowl: satin(0x7f93a8, 0.5, 0.04),
+    surround: satin(0x4a5763, 0.7, 0.12),
     lamp: new THREE.MeshStandardMaterial({ color: 0xd8d6cc, roughness: 0.5, emissive: 0xffe2b8, emissiveIntensity: 0 }),
     flightPlan: card(0.138, 0.172, 3400, (c, w, h) => lines(c, w, h, 3)),
+    compassCard: card(0.052, 0.062, 3600, (c, w, h) => {
+      c.fillStyle = '#1b1d20';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.font = `bold ${h * 0.085}px sans-serif`;
+      c.fillText('STBY COMPASS', w / 2, h * 0.09);
+      c.font = `${h * 0.072}px monospace`;
+      ['FOR   STEER', 'N    001', '030  031', '060  059', 'E    089', '120  121', '150  150', 'S    181', '210  209', '240  240', 'W    271', '300  301', '330  329'].forEach((l, i) => c.fillText(l, w / 2, h * (0.18 + i * 0.064)));
+    }),
     exLabel: card(0.07, 0.1, 2400, label('#f0efe9', '#a81812', ['FIRE', 'HALON 1211', 'PULL PIN', 'AIM LOW'])),
     hoodLabel: card(0.15, 0.05, 2000, label('#1f7a45', '#ffffff', ['SMOKE HOOD'])),
   };

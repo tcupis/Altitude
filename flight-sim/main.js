@@ -497,6 +497,9 @@ class Game {
         s.toWaypoint = this.nav.info.name;
         s.toDistance = this.nav.info.distance / 1852;
         s.toHeading = this.nav.info.heading;
+        // The route ahead, for the map and flight plan displays.
+        const place = ({ id, lat, lon, level = null, speed = null, elev = 0, course = 0, length = 0 }) => ({ id, lat, lon, level, speed, elev, course, length });
+        s.plan = { route: this.nav.route.slice(0, 12).map(place), dest: place(this.nav.dest), glide: this.nav.info.glide, cross: this.nav.info.cross, along: this.nav.info.along };
         if (s.grounded && this.wasAir && !this.touched) this.input.throttle = 0;
         if (!s.grounded) this.wasAir = true;
         else if (this.wasAir && !this.touched) {

@@ -70,3 +70,9 @@ node shrink-cessna.mjs c172-full.glb c172.glb
 
 `node flight-sim/models/inspect.mjs <file>` prints a file's node tree, bounds
 and materials.
+
+## Cockpit display typeface
+
+`vendor/b612-mono.woff2` is B612 Mono (regular), the typeface family that Airbus commissioned for cockpit displays, by PolarSys / Intactile Design. Licensed under the SIL Open Font License 1.1 (`vendor/b612.LICENSE`). Packaged by Fontsource.
+
+The A380 flight deck's shapes, panel layout and display formats were checked against the FlyByWire A380X documentation (https://docs.flybywiresim.com/pilots-corner/a380x/a380x-briefing/flight-deck/) and the Wikimedia Commons photograph "Airbus A380 cockpit.jpg". No artwork from either is included.
