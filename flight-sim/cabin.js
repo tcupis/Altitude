@@ -1,6 +1,8 @@
 // The life behind the A380's windows. Every window has a passenger with their own
 // habits: some like the blind open, some shut it at once, some read through the
-// night. Cabin crew set the lighting and the rules for each part of the flight.
+// night. What each of them does is in cabin-people.js. Cabin crew set the lighting and the rules for each part of the flight.
+import { CabinPeople, FlightCrew } from './cabin-people.js';
+
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mix = (a, b, k) => a + (b - a) * k;
 const approach = (a, b, step) => (a < b ? Math.min(b, a + step) : Math.max(b, a - step));
@@ -40,7 +42,9 @@ const LIGHT = {
 };
 
 export class Cabin {
-  constructor(counts = [53, 44], random = Math.random) {
+  // places: where each window is along its deck, in metres from the front, for both decks.
+  constructor(places = [53, 44].map((n) => Array.from({ length: n }, (_, i) => i * 0.65)), random = Math.random) {
+    const counts = places.map((p) => p.length);
     this.random = random;
     this.windows = [];
     for (let row = 0; row < 4; row++)
@@ -50,10 +54,11 @@ export class Cabin {
         this.windows.push({
           row, i,
           deck: row % 2,
-          side: row < 2 ? 0 : 1,
+          side: row < 2 ? 1 : 0, // the paint's upper half is the starboard side
           zone: Math.floor((i / counts[row % 2]) * 4),
           likesView: share ? share.likesView : random(),
           likesDark: share ? share.likesDark : random(),
+          pair: null,
           owl: random(), // how late they stay up
           empty: random() < 0.14,
           head: (random() - 0.5) * 0.9,
@@ -61,9 +66,13 @@ export class Cabin {
           flicker: random() * 100,
           tone: 0.7 + 0.45 * random(), // nearness to a ceiling lamp
         });
+        if (share) [share.pair, this.windows[this.windows.length - 1].pair] = [this.windows[this.windows.length - 1], share];
       }
     this.zones = Array.from({ length: 4 }, () => [0, 0, 0]);
-    this.lights = new Uint8Array(COLUMNS * 8 * 4);
+    this.lights = new Uint8Array(COLUMNS * 4 * 4);
+    this.glow = new Uint8Array(COLUMNS * 4 * 4);
+    this.people = new CabinPeople(this.windows, places, COLUMNS, random);
+    this.crew = new FlightCrew(random);
     this.reset();
   }
   reset() {
@@ -71,6 +80,8 @@ export class Cabin {
     this.aloft = 0;
     this.settled = false;
     this.clock = 0;
+    this.people.reset();
+    this.crew.reset();
   }
   /** Where this passenger wants the blind, 0 open to 1 shut. */
   choose(w, phase, see) {
@@ -152,30 +163,45 @@ export class Cabin {
       for (let c = 0; c < 3; c++) zone[c] = mix(zone[c], goal[c], s.electrical || first ? k : 1);
     });
     this.settled = true;
+    this.see = see;
+    this.daylight = daylight;
+    this.agl = agl;
     this.paint(s.electrical);
   }
-  // Rows 0-3: light in the window and how far the blind is down.
-  // Rows 4-7: the passenger's head, where it is, and the reading lamp.
+  /** Movement, which has to be smooth: call it for every picture. */
+  move(s, dt) {
+    const { phase, daylight, agl } = this, see = this.see;
+    if (!see) return;
+    this.people.update(dt, {
+      phase, aloft: this.aloft, light: daylight > 0.3, right: see.right, left: see.left,
+      // The ground is worth a look when it is close, most of all while it is rushing by.
+      near: s.grounded ? (phase === 'boarding' ? 0.35 : 0.7) : clamp(1.25 - agl / 1500, 0, 1),
+      bank: agl < 6000 ? (Number(s.roll) || 0) / 25 : 0,
+      awake: phase === 'sleep' ? 0.15 : 1, speed: (Number(s.groundSpeed) || 0) * 0.51444,
+    });
+    this.crew.update(dt, s, phase);
+  }
+  // Light in the window and how far the blind is down.
   paint(power) {
-    const out = this.lights;
+    const out = this.lights, glow = this.glow;
     const byte = (v) => Math.round(255 * clamp(v, 0, 1));
     for (const w of this.windows) {
       const at = (w.row * COLUMNS + w.i) * 4,
         zone = this.zones[w.zone];
       const t = this.clock * 1.7 + w.flicker;
       const scene = 0.45 + 0.3 * Math.sin(Math.floor(t * 0.9) * 12.7 + w.flicker) + 0.1 * Math.sin(t * 3.1);
-      const film = power ? w.screen * scene * 0.05 : 0;
+      const watching = w.guest?.doing === 'film' ? 1 : w.screen * 0.5;
+      const film = power ? watching * scene * 0.05 : 0;
       const lamp = power ? w.lamp * 0.3 : 0;
       // Square root keeps dim night levels from banding in 8 bits.
-      out[at] = byte(Math.sqrt(zone[0] * w.tone * 0.85 + lamp + film * 0.55));
-      out[at + 1] = byte(Math.sqrt(zone[1] * w.tone * 0.85 + lamp * 0.72 + film * 0.8));
-      out[at + 2] = byte(Math.sqrt(zone[2] * w.tone * 0.85 + lamp * 0.4 + film * 1.5));
+      out[at] = byte(Math.sqrt(zone[0] * w.tone * 0.85 + lamp * 0.5 + film * 0.3));
+      out[at + 1] = byte(Math.sqrt(zone[1] * w.tone * 0.85 + lamp * 0.36 + film * 0.42));
+      out[at + 2] = byte(Math.sqrt(zone[2] * w.tone * 0.85 + lamp * 0.2 + film * 0.8));
+      // What falls on the face alone: the reading lamp and the film.
+      glow[at] = byte(lamp + film * 1.3);
+      glow[at + 1] = byte(lamp * 0.72 + film * 1.9);
+      glow[at + 2] = byte(lamp * 0.4 + film * 3);
       out[at + 3] = byte(w.blind);
-      const low = at + COLUMNS * 16;
-      out[low] = w.empty ? 0 : byte(0.55 + 0.45 * w.likesView);
-      out[low + 1] = byte(0.5 + w.head * 0.5 + 0.04 * Math.sin(this.clock * 0.23 + w.flicker));
-      out[low + 2] = byte(lamp * 2);
-      out[low + 3] = 255;
     }
   }
 }

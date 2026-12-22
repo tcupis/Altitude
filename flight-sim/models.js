@@ -6,6 +6,7 @@ import { addFittings } from './a380-parts.js';
 import { shadeTexture, skinDetail, gearDetail, fanDetail } from './a380-skin.js';
 import { AIRFRAME, wingOffset, inRegion } from './structure.js';
 import { Cabin, COLUMNS } from './cabin.js';
+import { CABIN_PEOPLE } from './cabin-people.js';
 import { FLIGHT_DECK } from './flightdeck-glow.js';
 
 // Imported aircraft models (CC BY 4.0, see models/CREDITS.md). The files are
@@ -546,7 +547,6 @@ const GLAZING = `
   if(seat>=0){
    int row=deck+(sideOffset>.5?2:0);
    vec4 cabinLight=texelFetch(paneLight,ivec2(seat,row),0);
-   vec4 guest=texelFetch(paneLight,ivec2(seat,row+4),0);
    cabinLight.rgb*=cabinLight.rgb;
    vec2 w=vec2(own.y-64.+fract(strip.x),strip.y-(deck==1?275.:40.))/vec2(8.,14.);
    float px=max(fwidth(atlas.x),fwidth(atlas.y));
@@ -563,18 +563,21 @@ const GLAZING = `
    float close=1.-smoothstep(3.,9.,px);
    float edge=1.-2.02*cabinLight.a;
    float blind=smoothstep(edge-px/14.-.03,edge+px/14.+.03,w.y+.01)*step(.003,cabinLight.a);
-   // Looking up into the cabin shows its lit ceiling, looking down the dark seats.
-   vec2 slide=w+vec2(eView.z,-eView.y)*vec2(.75,.55);
-   vec3 room=cabinLight.rgb*(.62+.38*clamp(slide.y+.2,-1.,1.));
-   vec2 face=(slide-vec2((guest.g-.5)*1.5,-.78))/vec2(.62,.66);
-   float head=guest.r*ebb(1.12,.88,length(face))*close;
-   room*=1.-.86*head;
-   room+=vec3(1.,.72,.4)*guest.b*.4*ebb(1.,0.,length(slide-vec2((guest.g-.5),.75)))*(1.-head);
+   // Through the glass into the cabin, in metres: x towards the nose, y up.
+   vec2 lean=vec2(eView.z,-eView.y)/max(abs(eView.x),.3);
+   vec2 into=vec2(-w.x*.148,(w.y*14.-1.5)*.0118);
+   vec3 lamp=cabinLight.rgb*cabin;
+   vec3 room=seatedGuest(into,lean,texelFetch(guests,ivec2(seat,row),0),texelFetch(guests,ivec2(seat,row+4),0),
+    texelFetch(guests,ivec2(seat,row+8),0),lamp,texelFetch(paneGlow,ivec2(seat,row),0).rgb*cabin,uDeck.z,px*.0185);
+   // The moulded lining round the window hides the edges from the side.
+   vec2 wall=into+lean*.075;
+   float reveal=smoothstep(-.012,.012,length(vec2(wall.x,max(0.,abs(wall.y)-.10)*1.57))-.150)*close;
+   room=mix(room,vec3(.62,.61,.58)*(lamp*1.1+vec3(.12)*uDeck.z),reveal);
    vec3 shade=vec3(.50,.485,.45)*(1.-.10*close*ebb(.10,.0,abs(w.y-edge-.12)));
    diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.018),shade,blind),pane);
    // A shut blind still leaks a thread of light round its edge.
    float leak=.035+.25*close*smoothstep(.80,.98,max(abs(w.x),abs(w.y)*.97));
-   totalEmissiveRadiance+=room*mix(1.,leak,blind)*pane*cabin;
+   totalEmissiveRadiance+=mix(room,lamp*leak,blind)*pane;
   }
  }
  if(windshield>.02){
@@ -606,14 +609,19 @@ function finishAirbus(scene, shade) {
   });
   skin.map.anisotropy = 16;
   const uniforms = airframeUniforms(true);
-  const life = new Cabin(PANES.map((p) => p.length));
-  const lightMap = new THREE.DataTexture(life.lights, COLUMNS, 8, THREE.RGBAFormat);
+  const life = new Cabin(PANES.map((p) => p.map((x) => x * 0.0185)));
+  const lightMap = new THREE.DataTexture(life.lights, COLUMNS, 4, THREE.RGBAFormat),
+    glowMap = new THREE.DataTexture(life.glow, COLUMNS, 4, THREE.RGBAFormat),
+    guestMap = new THREE.DataTexture(life.people.poses, COLUMNS, 12, THREE.RGBAFormat, THREE.FloatType);
   const { mask, owner } = windowMask();
   const glass = {
     cabin: { value: 0 },
     panes: { value: mask },
     paneOwner: { value: owner },
     paneLight: { value: lightMap },
+    paneGlow: { value: glowMap },
+    guests: { value: guestMap },
+    uCrew: { value: life.crew.out },
     uDeck: { value: new THREE.Vector4() },
     uAlert: { value: new THREE.Vector3() },
     uBlade: { value: new THREE.Vector4() },
@@ -626,13 +634,13 @@ function finishAirbus(scene, shade) {
     extra(shader) {
       polish(shader);
       Object.assign(shader.uniforms, glass);
-      shader.fragmentShader = `uniform float cabin; uniform sampler2D panes, paneOwner, paneLight;\n${FLIGHT_DECK}\n` + shader.fragmentShader
+      shader.fragmentShader = `uniform float cabin; uniform sampler2D panes, paneOwner, paneLight, paneGlow; uniform highp sampler2D guests;\n${FLIGHT_DECK}\n${CABIN_PEOPLE}\n` + shader.fragmentShader
         .replace('#include <map_fragment>', '#include <map_fragment>\n vec3 livery=diffuseColor.rgb;')
         .replace('#include <lights_physical_fragment>', GLAZING);
       skinDetail(shader, frame, shade);
     },
   });
-  return { uniforms, glass, life, lightMap, textures: [mask, owner, lightMap, shade], depth: bentDepth(uniforms), inner: lining(uniforms, true) };
+  return { uniforms, glass, life, lightMap, glowMap, guestMap, textures: [mask, owner, lightMap, glowMap, guestMap, shade], depth: bentDepth(uniforms), inner: lining(uniforms, true) };
 }
 
 // The Cessna's paint outside, and again on the copy seen from its own cockpit.
@@ -894,9 +902,11 @@ export async function loadModel(type) {
       cabinTick += step;
       if (cabinTick >= 0.1) {
         life.update(s, { ...env, daylight }, cabinTick);
-        skin.lightMap.needsUpdate = true;
+        skin.lightMap.needsUpdate = skin.glowMap.needsUpdate = true;
         cabinTick = 0;
       }
+      life.move(s, step);
+      skin.guestMap.needsUpdate = true;
       glass.cabin.value = 0.95 - 0.8 * daylight;
       // Crews work in a dark flight deck. The dome is for the gate, and for
       // storms, when bright light protects their eyes from lightning.

@@ -142,6 +142,9 @@ const SKIN = `
    skinLean+=far*(up*sin(r.y*9.+skinNoise(r.yz*.7)*4.)+aft*sin(r.z*8.+skinNoise(r.zy)*4.))*.0022;
   }
  }else if(pylon||fairing){
+  // The picture has hard dark squares here; keep only a hint of them.
+  float dull=dot(diffuseColor.rgb,vec3(.33));
+  if(pylon)diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.60,.60,.59),.8*smoothstep(.03,.10,dull));
   skinCoat=.35;roughnessFactor=.4;
   float heat=pylon?smoothstep(2.,5.,e.z)*smoothstep(3.6,1.6,e.y):0.;
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.12,.10,.085),clamp(heat*.55*(.5+streak)+(fairing?.12*streak:0.),0.,.7));
