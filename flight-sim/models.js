@@ -968,7 +968,7 @@ export async function loadModel(type) {
     for (const l of lights) {
       const kind = l.light.kind;
       let on = s.lights ? 1 : 0;
-      if (kind === 'landing') on = s.landingLights && s.gear > .85 ? 1 : 0;
+      if (kind === 'landing') on = s.landingLights && s.gear > .85 && !(jet && lost.includes('gearNose')) ? 1 : 0;
       if (kind === 'beacon') on = s.beacon && (running || s.lights) ? Math.max(0, Math.sin(time * Math.PI * 2 * .95)) ** 8 : 0;
       if (kind === 'strobe') on = s.strobes && (!s.grounded || s.groundSpeed > 35) && (t < .065 || (t > .14 && t < .205)) ? 1 : 0;
       if (!s.electrical || (torn.length && !intact(l.place.x, l.place.y, l.place.z))) on = 0;

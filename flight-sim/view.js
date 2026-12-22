@@ -378,6 +378,8 @@ export class View {
     for (const scene of [this.model,this.deck]) {
       scene.sun.color.copy(direct);
       scene.sun.intensity *= sunPower*(scene===this.model ? 1.52 : 1.06);
+      // The A380 flight deck has its own sun, which its walls and pillars shade.
+      if (scene===this.deck && this.jet) scene.sun.intensity = 0;
       scene.sky.color.setRGB(.64+.28*diffuse,.79+.15*diffuse,1);
       scene.sky.groundColor.setRGB(.36+.13*diffuse,.35+.13*diffuse,.29+.18*diffuse);
       scene.sky.intensity *= 1+diffuse*.43;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { deckLight } from './deck-light.js';
 import { cockpitA380 } from './cockpit-a380.js';
 import { drawRadar } from './radar.js';
 
@@ -662,7 +663,7 @@ if(gSeen>0.){
 }
 const DECK_GRAIN = {
   wall: [0.0016, 0.5], panel: [0.0011, 0.35, 0.8], console: [0.0012, 0.4], plate: [0.0011, 0.3, 0.7], glare: [0.0022, 0.8],
-  seat: [0.0028, 0.9], seatPad: [0.0035, 1.1], floor: [0.004, 1.2, 1.4], pillar: [0.0014, 0.4], frame: [0.0012, 0.35], door: [0.0016, 0.5],
+  wool: [0.0034, 0.45, 1.5], seat: [0.0028, 0.9], seatPad: [0.0035, 1.1], floor: [0.004, 1.2, 1.4], pillar: [0.0014, 0.4], frame: [0.0012, 0.35], door: [0.0016, 0.5],
 };
 const deckMaterials = () => {
   const set = plainDeckMaterials();
@@ -682,6 +683,7 @@ const plainDeckMaterials = () => ({
   seat: satin(0x2c3845, 0.93, 0.0),
   seatPad: satin(0x3a4856, 0.9, 0.0),
   seatFrame: satin(0x3d454d, 0.55, 0.35),
+  wool: satin(0x6f6a60, 0.97, 0.0),
   floor: lining(0x262c33, 0.97, 0.0),
   pillar: lining(0x4d5963, 0.62, 0.06),
   frame: lining(0x1d2226, 0.55, 0.15),
@@ -1658,7 +1660,11 @@ function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase 
 function buildCockpit(jet) {
   // The Cessna deck is fitted directly to the downloaded airframe.
   if (!jet) return { cockpit: new THREE.Group(), controls: [], instruments: [], handles: [] };
-  const c = cockpitA380();
+  const c = cockpitA380(),
+    soft = deckLight();
+  c.cockpit.traverse((o) => o.isMesh && soft.apply(o.material));
+  soft.load().catch((e) => console.warn(e.message));
+  c.dispose = soft.dispose;
   const sky = new THREE.HemisphereLight(0xdceeff, 0x8a989c, 2.3);
   c.cockpit.add(sky);
   const illumination = new THREE.DirectionalLight(0xe6f0ff, 1.5);
@@ -1670,7 +1676,7 @@ function buildCockpit(jet) {
   Object.assign(shadow.camera, { left: -1.9, right: 1.9, top: 1.9, bottom: -1.9, near: 0.5, far: 6 });
   shadow.camera.updateProjectionMatrix();
   shadow.bias = -0.0006;
-  shadow.normalBias = 0.004;
+  shadow.normalBias = 0.007;
   shadow.radius = 2;
   shadow.autoUpdate = false;
   const drawn = new THREE.Vector3();
@@ -1678,6 +1684,8 @@ function buildCockpit(jet) {
   // sun in deck axes and `beam` says how much of it comes through the cloud.
   c.brightness = (v, sun, beam = 0) => {
     c.cockpit.userData.daylight = v;
+    const day = clamp((v - 0.12) / 0.7, 0, 1);
+    soft.uniforms.uDeckMix.value.set(day, (c.cockpit.userData.screens ?? 1) * (1 - 0.6 * day) * 0.5, sun ? beam : 0, soft.uniforms.uDeckMix.value.w);
     for (const instrument of c.instruments) {
       if (instrument.displayLight) instrument.displayLight.value = v * (.45 + .55 * beam);
     }
@@ -1690,7 +1698,8 @@ function buildCockpit(jet) {
     illumination.intensity = 5.2 * beam;
     illumination.castShadow = beam > 0.02;
     illumination.position.copy(illumination.target.position).addScaledVector(sun, 3);
-    if (beam > 0.02 && drawn.distanceToSquared(sun) > 4e-6) {
+    if (beam > 0.02 && (c.cockpit.userData.moved || drawn.distanceToSquared(sun) > 4e-6)) {
+      c.cockpit.userData.moved = false;
       drawn.copy(sun);
       illumination.shadow.needsUpdate = true;
     }
@@ -1739,7 +1748,9 @@ export function createAircraft(type) {
       displayTick++;
     }
   }
+  const release = flightdeck.dispose;
   function dispose() {
+    release?.();
     const geometries = new Set(),
       materials = new Set(),
       textures = new Set();

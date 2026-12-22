@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as kit from './aircraft.js';
 import { Pen, pad, post, FACE, INK } from './deck-parts.js';
 import { overhead } from './cockpit-a380-overhead.js';
+import { dress, dressSeat, trimMaterials } from './deck-trim.js';
 
 // A380 flight deck, laid out after the real one: two windscreen panes with a centre
 // post and two side windows each side, eight identical displays, stacked standby
@@ -32,9 +33,10 @@ export const A380_SCREEN = {
   reach: 1.35,
 };
 
+const inward = (p, d) => p.clone().add(v3(C, 0, 0.1).sub(p).setY(0).normalize().multiplyScalar(d));
+
 function shell(S, M) {
   const { quad, slab, rod, box } = kit;
-  const inward = (p, d) => p.clone().add(v3(C, 0, 0.1).sub(p).setY(0).normalize().multiplyScalar(d));
   for (const side of [-1, 1]) {
     const B = SILL.map((p) => at(p, side)),
       T = HEAD.map((p) => at(p, side));
@@ -126,12 +128,12 @@ function seat(S, M, x) {
   back.rotation.x = 0.16;
   S.add(back);
   pad(back, 0.5, 0.74, 0.07, 0, 0.36, 0.06, M.seatFrame, 0.03);
-  pad(back, 0.32, 0.62, 0.09, 0, 0.35, 0, M.seat, 0.035);
+  pad(back, 0.32, 0.62, 0.07, 0, 0.35, 0.01, M.seat, 0.035);
+  dressSeat(S, back, M, x, Math.sign(C - x));
   for (const s of [-1, 1]) pad(back, 0.11, 0.6, 0.12, s * 0.2, 0.34, -0.015, M.seatPad, 0.05);
   pad(back, 0.3, 0.19, 0.1, 0, 0.82, 0.02, M.seatPad, 0.045);
   // Harness over the shoulders, buckle, armrests.
   for (const s of [-1, 1]) {
-    slab(back, s * 0.075 - 0.022, s * 0.075 + 0.022, 0.1, 0.7, -0.052, -0.046, M.strap);
     if (s * (C - x) > 0) {
       // Beside the pedestal it is folded up along the backrest: lowered, it would
       // lie across the parking brake and the speedbrake lever.
@@ -141,7 +143,6 @@ function seat(S, M, x) {
     pad(S, 0.07, 0.06, 0.34, x + s * 0.3, -0.57, 0.22, M.seatFrame, 0.027);
     pad(S, 0.03, 0.2, 0.05, x + s * 0.3, -0.68, 0.36, M.seatFrame, 0.012);
   }
-  pad(S, 0.05, 0.05, 0.02, x, -0.71, -0.02, M.metal, 0.009);
 }
 
 export function cockpitA380() {
@@ -174,6 +175,8 @@ export function cockpitA380() {
     grey: satin(0x868d92, 0.5, 0.1),
     red: satin(0x7c1c18, 0.5),
     strap: satin(0x20242a, 0.8),
+    ...trimMaterials(),
+    wool: base.wool,
   };
   for (const m of [M.wall, M.lower, M.trim, M.glare]) m.side = THREE.DoubleSide;
   // The panels' own colour, for the flat bodies that painted faces sit on.
@@ -251,6 +254,19 @@ export function cockpitA380() {
   };
 
   shell(S, M);
+  dress(S, M, {
+    C, FLOOR, REAR, CEIL,
+    sill: (side, i) => at(SILL[i], side),
+    head: (side, i) => at(HEAD[i], side),
+    // The room side of a pillar, foot and top.
+    faces: (side, i) => [SILL, HEAD].map((p) => inward(at(p[i], side), i === 1 ? 0.035 : 0.03)),
+    // A point on the lining under the windows: t runs aft from the first pillar, dy down from the sill.
+    wall(side, t, dy, off) {
+      const i = Math.min(1, Math.floor(t)),
+        [a, b] = [i + 1, i + 2].map((k) => inward(at(SILL[k], side), 0.1 + off));
+      return a.lerp(b, t - i).add(v3(0, -0.03 - dy, 0));
+    },
+  });
   seat(S, M, 0);
   seat(S, M, 2 * C);
 
@@ -470,6 +486,17 @@ export function cockpitA380() {
   stripes.texture.needsUpdate = true;
   kit.flatPlane(MIP.s, 0.036, 0.011, mx(606), my(307), 0.0143, new THREE.MeshStandardMaterial({ map: stripes.texture, roughness: 0.6 }));
 
+  // Loudspeaker cover: a disc drilled in rings.
+  const holes = kit.canvas(256, 256);
+  for (let r = 1; r < 13; r++)
+    for (let i = 0; i < r * 6; i++) {
+      const a = (i / (r * 6)) * Math.PI * 2 + r * 0.2;
+      kit.circle(holes.ctx, 128 + Math.cos(a) * r * 9.8, 128 + Math.sin(a) * r * 9.8, 3.1, null, 1, '#050607');
+    }
+  holes.texture.needsUpdate = true;
+  holes.texture.anisotropy = 8;
+  const speaker = new THREE.MeshStandardMaterial({ map: holes.texture, transparent: true, depthWrite: false, roughness: 0.9 });
+
   // Landing gear lights: wing, body, body, wing.
   const gearLamps = [-1.5, -0.5, 0.5, 1.5].map((i) => {
     const mat = new THREE.MeshBasicMaterial({ map: kit.legendTexture('▼', 1), toneMapped: false, transparent: true, color: LIT.dim.clone() });
@@ -551,6 +578,7 @@ export function cockpitA380() {
     for (const y of [184, 212]) round(MIP, 0.0052, 0.007, X(169), my(y), M.cap, 16);
     // Loudspeaker.
     round(MIP, 0.037, 0.003, X(168), my(271), M.seatPad, 40);
+    kit.flatPlane(MIP.s, 0.07, 0.07, X(168), my(271), 0.0034, speaker);
     const rim = new THREE.Mesh(new THREE.TorusGeometry(0.037, 0.0018, 8, 40), M.panel);
     rim.position.set(X(168), my(271), 0.003);
     MIP.s.add(rim);
@@ -1044,9 +1072,10 @@ export function cockpitA380() {
     if (o.material === M.pick) o.visible = false;
     const solid = !o.material.transparent && !o.material.isMeshBasicMaterial;
     o.receiveShadow = solid;
-    o.castShadow = solid && o.name === 'flight deck structure';
+    o.castShadow = solid && (o.name === 'flight deck structure' || Boolean(o.userData.lever));
   });
   cockpit.userData.screen = A380_SCREEN;
+  let lastPose = null;
 
   return {
     cockpit,
@@ -1059,12 +1088,17 @@ export function cockpitA380() {
       const pitch = clamp(Number(s.elevator) || 0, -1, 1),
         roll = clamp(Number(s.aileron) || 0, -1, 1),
         rudder = clamp(Number(s.rudder) || 0, -1, 1);
+      // The sun's shadows are drawn again only when something in the room has moved.
+      const pose = Math.round(throttle * 40) + Math.round(pitch * 12) * 100 + Math.round(roll * 12) * 1e4;
+      if (pose !== lastPose) cockpit.userData.moved = true;
+      lastPose = pose;
       for (const stick of sticks) stick.rotation.set(pitch * 0.26, 0, roll * -0.28);
       for (const { g, side } of pedals) g.position.z = -0.74 + side * rudder * 0.04;
       // Legends are backlit at night, as bright as the dimmer says.
       const night = 1 - (cockpit.userData.daylight ?? 1),
         glow = s.electrical ? night * [0, 0.28, 0.6, 1.15][s.panelLights ?? 2] : 0;
       for (const m of plates) m.emissiveIntensity = glow;
+      cockpit.userData.screens = kit.displayPower(s) ? 1 : 0;
       for (const a of animators) a(s, pulse, blink);
     },
   };

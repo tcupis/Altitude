@@ -30,6 +30,9 @@ Required notices from the downloads:
   simulator cuts the merged airframe and gear meshes along hinge planes, to
   make separate flaps, ailerons, spoilers, elevators, rudder and gear legs
   (see `RIGS` in `flight-sim/models.js`).
+- **a380-shade.webp:** made from the shape of `a380.glb` by `build-shade.mjs`:
+  how much of the sky each point of the aircraft sees. The simulator also adds
+  panel joints, metal, wear and small fittings to the model when it draws it.
 - **a380-parked.glb:** light copies of `a380.glb` for aircraft parked at
   airports, about 9,000 triangles near and 1,400 far instead of 67,580. Small
   parts are removed, the texture is 1024 px, and the livery is recoloured for
