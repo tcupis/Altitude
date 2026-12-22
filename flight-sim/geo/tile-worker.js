@@ -9,6 +9,8 @@ import { terrainPhoto } from './imagery.js';
 import { airfieldGround } from './airfield-ground.js';
 import { buildAirfield } from './airfield.js';
 import { waterMask } from './water.js';
+import { compressPicture } from './compress.js';
+import { terrainArrays, boundingSphere } from './terrain-mesh.js';
 import {
   seededRandom,
   tileSpace,
@@ -285,10 +287,10 @@ function runwayWidth(line, space, runways) {
   return width;
 }
 
-function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, aerial, runways = []) {
+function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, aerial, runways = [], compress = false) {
   const size = z === 14 ? 1024 : z >= 10 ? 512 : 256;
   const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d');
+    ctx = canvas.getContext('2d', { willReadFrequently: compress });
   const baseSize = 128;
   const base = new OffscreenCanvas(baseSize, baseSize),
     baseCtx = base.getContext('2d');
@@ -431,6 +433,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
   ctx.fillStyle = ctx.createPattern(noiseCanvas, 'repeat');
   ctx.fillRect(0, 0, size, size);
   const data = paintData(z, x, y, space, size >> 1, layers, seaPixels ? sea : null, lamps);
+  if (compress) return { levels: compressPicture(ctx.getImageData(0, 0, size, size).data, size, size), data };
   return { texture: canvas.transferToImageBitmap(), data };
 }
 
@@ -709,7 +712,7 @@ const spanDeck = (z) => ({ lat, lon, heading, half, width, mid, end, base }) => 
   };
 };
 
-async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], imagery = 'enhanced', solid = false }) {
+async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], imagery = 'enhanced', solid = false, compress = false }) {
   const dZoom = Math.min(12, z),
     dShift = 2 ** (z - dZoom);
   const dx = Math.floor(x / dShift),
@@ -790,7 +793,12 @@ async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], ima
     await lidar;
   }
   const { photo: graded, aerial } = await photoRequest;
-  const { texture, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem), graded, plan?.lamps, aerial, runways);
+  const { texture, levels, data } = paintTerrain(z, x, y, space, rawHeights, layers, Boolean(dem), graded, plan?.lamps, aerial, runways, compress);
+  const side = size - 1;
+  const mesh = terrainArrays(space, size, (u, v) =>
+    u > -1e-6 && v > -1e-6 && u < 1 + 1e-6 && v < 1 + 1e-6
+      ? heights[Math.round(v * side) * size + Math.round(u * side)]
+      : flattenHeight(...space.geo(u, v), Math.max(0, rawHeights(u, v))));
   const details = buildDetails(
     z,
     x,
@@ -804,8 +812,11 @@ async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], ima
     plan,
     solid
   );
-  const transfers = [heights.buffer, texture, data];
-  if (details) transfers.push(...new Set([details.positions, details.normals, details.tint, details.facade, details.index, details.place, details.look, details.leaf, details.lamps, ...(details.route ? [details.route, details.cars] : [])].map((a) => a.buffer)));
+  if (details?.trees) details.treeBounds = boundingSphere(Float32Array.from(details.place.filter((_, i) => i % 4 < 3)));
+  const transfers = [heights.buffer, data, mesh.positions.buffer, mesh.normals.buffer, mesh.uv.buffer, mesh.index.buffer];
+  if (texture) transfers.push(texture);
+  if (levels) transfers.push(...levels.map((l) => l.data.buffer));
+  if (details) transfers.push(...new Set([details.positions, details.normals, details.tint, details.facade, details.index, details.farIndex, details.place, details.look, details.leaf, details.lamps, ...(details.route ? [details.route, details.cars] : [])].map((a) => a.buffer)));
   if (details?.solids) transfers.push(...solidBuffers(details.solids));
   self.postMessage(
     {
@@ -815,7 +826,9 @@ async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], ima
       id,
       heights,
       size,
+      mesh,
       texture,
+      levels,
       data,
       details,
       dem: Boolean(dem),

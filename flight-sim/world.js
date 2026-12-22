@@ -1,5 +1,7 @@
 import { readyCoverage } from './geo/coverage.js';
 import { sceneryDetails } from './geo/streaming.js';
+import { terrainArrays } from './geo/terrain-mesh.js';
+import { decodeLevel } from './geo/compress.js';
 import * as THREE from 'three';
 import { LAYER } from './depth.js';
 import {
@@ -24,61 +26,22 @@ export const SCENERY_ATTRIBUTION =
   'Aerial photos: USGS/USDA NAIP, IGN France, PNOA scne.es, swisstopo, Beeldmateriaal.nl/PDOK';
 const CACHE_LIMIT = 156;
 
-function makeTerrainGeometry(tile, heights, size) {
-  const { space } = tile;
-  const positions = [],
-    uv = [],
-    indices = [],
-    skirtNormals = [];
-  const side = size - 1;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = x / side,
-        v = y / side;
-      positions.push(...space.point(u, v, heights[y * size + x]));
-      uv.push(u, v);
-      if (x < side && y < side) {
-        const a = y * size + x,
-          b = a + 1,
-          c = a + size,
-          d = c + 1;
-        indices.push(a, c, b, b, c, d);
-      }
-    }
-  }
-  // Drop skirts below neighbouring tiles to close differences in LOD sampling.
-  const depth = clamp(space.span * 0.009, 14, 900);
-  const edges = [(i) => [i, 0], (i) => [side, i], (i) => [side - i, side], (i) => [0, side - i]];
-  for (const edge of edges) {
-    let last = -1;
-    for (let i = 0; i < size; i++) {
-      const [x, y] = edge(i),
-        u = x / side,
-        v = y / side,
-        h = heights[y * size + x];
-      const start = positions.length / 3;
-      positions.push(...space.point(u, v, h), ...space.point(u, v, h - depth));
-      uv.push(u, v, u, v);
-      skirtNormals.push([start, y * size + x]);
-      if (last >= 0) indices.push(last, start, last + 1, start, start + 1, last + 1);
-      last = start;
-    }
-  }
+function terrainGeometry({ positions, normals, uv, index, sphere }) {
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  // Shade skirts consistently with the attached landscape. This removes dark
-  // outlines across steep slopes when two different terrain resolutions meet.
-  const normals = geometry.getAttribute('normal');
-  for (const [start, source] of skirtNormals) {
-    for (let i = start; i <= start + 1; i++)
-      normals.setXYZ(i, normals.getX(source), normals.getY(source), normals.getZ(source));
-  }
-  geometry.computeBoundingSphere();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(sphere[0], sphere[1], sphere[2]), sphere[3]);
   return geometry;
 }
+// Stands in until a tile is first shown.
+const nothing = new THREE.BufferGeometry();
+
+const discard = (result) => {
+  result.texture?.close();
+  result.data?.close();
+};
 
 function makeFallbackMaterial() {
   const size = 64,
@@ -135,8 +98,10 @@ function placeTile(tile, frame, cf, sf) {
 }
 
 export class World {
-  constructor(scene) {
+  // compress: whether the graphics card reads block-compressed colour pictures.
+  constructor(scene, compress = false) {
     this.scene = scene;
+    this.compress = compress;
     this.root = new THREE.Group();
     this.root.name = 'Streamed world scenery';
     scene.add(this.root);
@@ -173,8 +138,7 @@ export class World {
           worker.tasks.delete(data.id);
           if (!this.disposed) this.results.push(data);
           else {
-            data.texture?.close();
-            data.data?.close();
+            discard(data);
           }
         };
         worker.onerror = e => {
@@ -230,7 +194,7 @@ export class World {
         ix = Math.floor(x),
         iy = Math.min(2 ** z - 1, Math.floor(y));
       const tile = this.tiles.get(tileKey(z, ix, iy));
-      if (tile && (tile.dem || this.visible.has(tile.key))) {
+      if (tile?.heights && (tile.dem || this.visible.has(tile.key))) {
         const surface = sampleSurface(tile.heights, tile.size, x - ix, y - iy);
         if (this.visible.has(tile.key)) return surface;
         cached ??= surface;
@@ -261,21 +225,24 @@ export class World {
       size: 9,
       group: new THREE.Group(),
     };
-    tile.heights = new Float32Array(tile.size * tile.size);
-    for (let j = 0; j < tile.size; j++) {
-      for (let i = 0; i < tile.size; i++) {
-        tile.heights[j * tile.size + i] = this.ground(...space.geo(i / (tile.size - 1), j / (tile.size - 1)));
-      }
-    }
     tile.group.matrixAutoUpdate = false;
     tile.group.name = `Scenery ${tile.key}`;
-    tile.mesh = new THREE.Mesh(makeTerrainGeometry(tile, tile.heights, tile.size), this.fallbackMaterial);
+    tile.mesh = new THREE.Mesh(nothing, this.fallbackMaterial);
     tile.mesh.matrixAutoUpdate = false; // The parent tile supplies the transform.
     tile.mesh.receiveShadow = tile.mesh.castShadow = true;
     tile.mesh.userData.layer = LAYER.terrain;
     tile.group.add(tile.mesh);
     this.tiles.set(tile.key, tile);
     return tile;
+  }
+
+  // A coarse surface for a tile that has to be shown before its own data has arrived.
+  // Most tiles never need one, because the wider tile below them stays until then.
+  placeholder(tile) {
+    if (tile.heights) return;
+    const mesh = terrainArrays(tile.space, tile.size, (u, v) => this.ground(...tile.space.geo(u, v)));
+    tile.heights = mesh.heights;
+    tile.mesh.geometry = terrainGeometry(mesh);
   }
 
   select(frame, quality) {
@@ -362,7 +329,7 @@ export class World {
     if (!this.blending.delete(tile)) return;
     if (tile.previousMap) {
       tile.previousMap.dispose();
-      tile.previousMap.image?.close();
+      tile.previousMap.image?.close?.();
       tile.previousMap = null;
     }
     const blend = tile.material.userData.blend;
@@ -388,6 +355,7 @@ export class World {
     for (const key of next) {
       if (this.visible.has(key)) continue;
       const tile = this.tiles.get(key);
+      this.placeholder(tile);
       this.retiring.delete(tile);
       const parent = tileKey(tile.z-1,tile.x>>1,tile.y>>1);
       if (this.visible.has(parent)) {
@@ -425,6 +393,7 @@ export class World {
         x: tile.x,
         y: tile.y,
         imagery: this.imagery,
+        compress: this.compress,
         // Collision shapes are only needed on the finest tiles, close to the aircraft.
         solid: tile.z === 14 || this.selectionQuality === 0,
         runways: tile.z < 12 ? [] : this.runwaysNear?.(tile) || [],
@@ -435,8 +404,29 @@ export class World {
     }
   }
 
+  // The mirror image that lights the aircraft and the water is small and blurred: draw
+  // only large buildings, trees as cards and nothing smaller for it.
+  // Returns a function that puts everything back.
+  simplify() {
+    const undo = [];
+    for (const key of this.visible) {
+      const tile = this.tiles.get(key), group = tile.details;
+      if (!group?.visible) continue;
+      group.userData.detail(0, false, 11, true);
+      for (const mesh of group.children) {
+        if (!mesh.visible || mesh === group.userData.crowns || mesh.geometry === group.userData.mesh) continue;
+        mesh.visible = false;
+        undo.push(mesh);
+      }
+    }
+    return () => {
+      for (const mesh of undo) mesh.visible = true;
+      for (const tile of this.tiles.values()) tile.details && tile.redetail?.();
+    };
+  }
+
+  // Shadows are drawn in a pass of their own, for which nothing may be left out.
   castScenery(on) {
-    this.drawingShadows = true;
     for (const tile of this.tiles.values())
       if (tile.details) for (const mesh of tile.details.children) mesh.castShadow = on && !mesh.userData.plain;
   }
@@ -444,7 +434,6 @@ export class World {
   // Reject whole groups before Three walks individual buildings, trees and
   // traffic. The main camera cannot decide what casts a shadow or reflects.
   cullDetails(camera) {
-    if (this.drawingShadows) return;
     this.frustum.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     for (const key of this.visible) {
       const tile = this.tiles.get(key), group = tile.details;
@@ -466,22 +455,19 @@ export class World {
     const tile = this.jobs.get(result.id);
     this.jobs.delete(result.id);
     if (!tile || tile.job !== result.id || this.tiles.get(tile.key) !== tile) {
-      result.texture?.close();
-      result.data?.close();
+      discard(result);
       return;
     }
     tile.pending = false;
     if (!this.wanted.has(tile.key) && !this.visible.has(tile.key) && !this.retiring.has(tile)) {
-      result.texture?.close();
-      result.data?.close();
+      discard(result);
       tile.attempted = false;
       return;
     }
     if (tile.jobImagery !== this.imagery) {
       // The settings changed while the worker was loading this tile. Keep its
       // previous visible map and schedule a replacement in the new mode.
-      result.texture?.close();
-      result.data?.close();
+      discard(result);
       tile.attempted = false;
       this.selectionTime = -Infinity;
       return;
@@ -494,8 +480,8 @@ export class World {
     if (!tile.dem || result.dem) {
       tile.heights = result.heights;
       tile.size = result.size;
-      tile.mesh.geometry.dispose();
-      tile.mesh.geometry = makeTerrainGeometry(tile, result.heights, result.size);
+      if (tile.mesh.geometry !== nothing) tile.mesh.geometry.dispose();
+      tile.mesh.geometry = terrainGeometry(result.mesh);
     }
     const keepPhoto = tile.photo && tile.vector && !result.photo;
     if ((!tile.vector || result.vector) && !keepPhoto) {
@@ -504,12 +490,15 @@ export class World {
       // Hold just the old colour texture while an imagery upgrade fades in.
       const previous = visible && result.data && tile.material?.map;
       this.disposeTexture(tile, Boolean(previous));
-      const texture = new THREE.Texture(result.texture);
+      const { levels } = result;
+      const texture = levels
+        ? new THREE.CompressedTexture(levels, levels[0].width, levels[0].height, THREE.RGB_S3TC_DXT1_Format)
+        : new THREE.Texture(result.texture);
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.flipY = false;
       texture.magFilter = THREE.LinearFilter;
       texture.minFilter = THREE.LinearMipmapLinearFilter;
-      texture.generateMipmaps = true;
+      texture.generateMipmaps = !levels;
       texture.anisotropy = 16;
       texture.needsUpdate = true;
       tile.material = result.data
@@ -524,17 +513,29 @@ export class World {
         tile.previousMap = previous;
       }
     } else {
-      result.texture.close();
-      result.data?.close();
+      discard(result);
     }
-    if (result.vector && (result.dem || !tile.dem)) {
+    // Buildings and trees follow in the next frame, so that one frame never has to take
+    // in all of a tile.
+    if (result.vector && (result.dem || !tile.dem)) this.unfinished = { tile, details: result.details };
+    this.changed = true;
+    tile.dem ||= result.dem;
+    tile.vector ||= result.vector;
+    if (tile.vector && !this.visible.has(tile.key) && this.wanted.has(tile.key)) this.updateCoverage();
+    if (!result.dem || !result.vector || !result.photo) {
+      tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
+    } else tile.retryCount = 0;
+  }
+
+  applyDetails({ tile, details }) {
+    if (this.tiles.get(tile.key) !== tile) return;
+    {
       const previous = tile.details?.userData.transition;
       if (tile.details) {
         tile.group.remove(tile.details);
         tile.details.userData.dispose();
         tile.details = null;
       }
-      const details = result.details;
       if (details?.positions.length || details?.trees || details?.cars?.length || details?.lamps?.length) {
         tile.details = sceneryDetails(details);
         if (previous) tile.details.userData.transition.copy(previous);
@@ -545,12 +546,20 @@ export class World {
       tile.trees = details?.trees || 0;
     }
     this.changed = true;
-    tile.dem ||= result.dem;
-    tile.vector ||= result.vector;
-    if (tile.vector && !this.visible.has(tile.key) && this.wanted.has(tile.key)) this.updateCoverage();
-    if (!result.dem || !result.vector || !result.photo) {
-      tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
-    } else tile.retryCount = 0;
+  }
+
+  // The tile's colour picture as something a plain canvas can draw.
+  picture(tile) {
+    const map = tile.material?.map;
+    if (!map) return null;
+    if (!map.isCompressedTexture) return map.image?.width ? map.image : null;
+    if (map.userData.picture) return map.userData.picture;
+    const level = map.mipmaps[Math.min(1, map.mipmaps.length - 1)],
+      canvas = document.createElement('canvas');
+    canvas.width = level.width;
+    canvas.height = level.height;
+    canvas.getContext('2d').putImageData(new ImageData(decodeLevel(level), level.width, level.height), 0, 0);
+    return (map.userData.picture = canvas);
   }
 
   disposeTexture(tile, keepMap = false) {
@@ -560,7 +569,7 @@ export class World {
     const texture = tile.material.map;
     if (!keepMap) {
       texture.dispose();
-      texture.image?.close();
+      texture.image?.close?.();
     }
     const data = tile.material.userData.dataMap;
     if (data) {
@@ -573,7 +582,7 @@ export class World {
 
   // Approximate bytes of the terrain map and surface textures held by cached tiles.
   textureBytes() {
-    const bytes = (t) => (t?.image ? t.image.width * t.image.height * 4 * (4 / 3) : 0);
+    const bytes = (t) => (t?.image ? t.image.width * t.image.height * (t.isCompressedTexture ? 0.5 : 4) * (4 / 3) : 0);
     let sum = 0;
     for (const tile of this.tiles.values()) sum += bytes(tile.material?.map) + bytes(tile.material?.userData.dataMap);
     return sum;
@@ -581,7 +590,7 @@ export class World {
 
   disposeTile(tile) {
     this.root.remove(tile.group);
-    tile.mesh.geometry.dispose();
+    if (tile.mesh.geometry !== nothing) tile.mesh.geometry.dispose();
     tile.details?.userData.dispose();
     this.disposeTexture(tile);
     this.tiles.delete(tile.key);
@@ -590,7 +599,6 @@ export class World {
   update(frame, dt) {
     if (this.disposed || !Number.isFinite(frame.lat) || !Number.isFinite(frame.lon)) return;
     this.tick++;
-    this.drawingShadows = false;
     const imagery = frame.imagery === 'classic' ? 'classic' : 'enhanced';
     if (imagery !== this.imagery) {
       this.imagery = imagery;
@@ -616,7 +624,11 @@ export class World {
     )
       this.select(frame, quality);
     // Integrate one finished mesh per frame so streamed tiles do not stall rendering.
-    if (this.results.length) this.applyResult(this.results.shift());
+    if (this.unfinished) {
+      const rest = this.unfinished;
+      this.unfinished = null;
+      this.applyDetails(rest);
+    } else if (this.results.length) this.applyResult(this.results.shift());
     this.pump();
     this.range += (this.targetRange-this.range) * (1-Math.exp(-dt * 1.7));
     for (const tile of this.blending.keys()) {
@@ -641,11 +653,13 @@ export class World {
         // A little slack stops a tile on the boundary from switching back and forth.
         const m = tile.group.matrix.elements,
           away = Math.hypot(m[12], m[13], m[14]);
-        if (away < reach) tile.sharp = true;
-        else if (away > reach * 1.12) tile.sharp = false;
+        const edgeTo = (level, at) => tile.lod === level ? away < at * 1.12 : away < at;
+        tile.lod = edgeTo(2, reach * .55) ? 2 : (tile.lod === 2 ? away < reach : edgeTo(1, reach)) ? 1 : 0;
         // Buildings under about two pixels are left out.
         const edge = Math.max(0, away - tile.space.span * 0.6);
-        tile.details.userData.detail(tile.sharp, edge < trim, edge * least);
+        tile.boxes = tile.boxes ? edge > reach * .62 : edge > reach * .7;
+        tile.redetail = () => tile.details.userData.detail(tile.lod, edge < trim, edge * least, tile.boxes);
+        tile.redetail();
         tile.details.userData.streets(edge, terrainUniforms.uNight.value);
       }
       if (tile.dem) terrain++;
@@ -682,8 +696,7 @@ export class World {
     this.retiring.clear();
     this.wanted.clear();
     for (const result of this.results) {
-      result.texture?.close();
-      result.data?.close();
+      discard(result);
     }
     this.jobs.clear();
     this.queue.length = this.results.length = 0;

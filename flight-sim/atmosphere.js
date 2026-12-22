@@ -1,5 +1,7 @@
 import { cloudMask, MASK_FRAMES, MASK_SIZE } from './cloud-sampling.js';
 import { cloudForm } from './sky-map.js';
+import { CloudLight } from './cloud-light.js';
+import { pictureSize } from './depth.js';
 import * as T from 'three';
 import { Precipitation } from './precipitation.js';
 import { meterShader } from './exposure.js';
@@ -9,7 +11,7 @@ import { utcFromSun, RAD, moonDirection, celestialMatrix } from './celestial.js'
 import {
   vertexShader, skyViewShader, apShader, lutShader, clouds, opticsPass,
   compose, resolve, envSky, envVertex, noiseShader, down,
-  up, output,
+  up, output, cloudVertex, cloudShadowShader, cloudVolumeShader,
 } from './sky-shaders.js';
 // Log depth must be interpolated inside the covered part of a multisampled pixel.
 // Extrapolated past the edge of a distant sliver it can come out near zero, which
@@ -143,9 +145,15 @@ export class Atmosphere {
       prevOrientation: new T.Matrix3(),
       prevFov: new T.Vector2(),
       rawTexel: new T.Vector2(),
-      blend: 1,
+      fullTexel: new T.Vector2(),
+      cloudShift: new T.Vector2(),
+      cloudAge: 1,
       frameIndex: 0,
       sampleRanks: ranks,
+      cloudShadow: null, cloudVolume: null, cloudLit: false,
+      cloudShadowAt: new T.Vector4(), cloudShadowSun: new T.Vector3(0, 1, 0), cloudVolumeAt: new T.Vector4(),
+      nextShadowAt: new T.Vector4(), nextShadowSun: new T.Vector3(0, 1, 0), nextVolumeAt: new T.Vector4(),
+      opticsTurn: 0,
       field: noise.field,
       weatherMap: noise.weather,
       lut: this.lut.texture,
@@ -220,9 +228,15 @@ export class Atmosphere {
     this.lutPass = quad(lutShader);
     this.skyViewPass = quad(skyViewShader);
     this.apPass = quad(apShader);
-    this.sky = quad(clouds);
+    this.sky = quad(clouds, this.u, { vertexShader: cloudVertex });
     this.opticsPass = quad(opticsPass);
     this.resolve = quad(resolve);
+    this.shadowPass = quad(cloudShadowShader);
+    this.volumePass = quad(cloudVolumeShader);
+    this.cloudLight = new CloudLight(this.u, this.shadowPass, this.volumePass, (mesh, target) => {
+      renderer.setRenderTarget(target);
+      renderer.render(mesh, this.flat);
+    });
     this.history = [hdrTarget(), hdrTarget()];
     this.historyKey = '';
     this.lastEye = new T.Vector3();
@@ -300,7 +314,7 @@ export class Atmosphere {
     // Compile the heavy programs in parallel where the browser supports it;
     // the first draw waits only for whatever is still compiling.
     this.compiled = Promise.all(
-      [this.noiseMesh, this.lutPass, this.skyViewPass, this.apPass, this.sky, this.resolve, this.opticsPass,
+      [this.noiseMesh, this.lutPass, this.skyViewPass, this.apPass, this.sky, this.resolve, this.opticsPass, this.shadowPass, this.volumePass,
         this.final, this.meterPass, this.resolvedCopy, this.copy, this.down, this.up, this.out, this.envScene,
         this.temporal.mesh, new T.Mesh(this.temporal.geometry, this.temporal.sharpMaterial)].map((o) =>
         renderer.compileAsync ? renderer.compileAsync(o, this.flat) : null,
@@ -373,6 +387,7 @@ export class Atmosphere {
     this.nextFace = 0;
     this.frames = 0;
     this.meterPreview = null;
+    this.cloudLight.restored();
     this.temporal.valid = false;
   }
   get environment() {
@@ -384,9 +399,11 @@ export class Atmosphere {
     const age = frame.time - this.envTime;
     const distanceSq = local && key === this.envKey
       ? this.probePosition(frame).sub(this.probeOffset.set(0,frame.alt,0)).lengthSq() : Infinity;
-    if (this.nextFace && age >= 0 && distanceSq < 500 ** 2) return this.captureFace(frame);
+    // One face of the cube every other frame.
+    if (this.nextFace && age >= 0 && distanceSq < 500 ** 2) return this.frames % (frame.trims?.reflections ? 3 : 2) ? undefined : this.captureFace(frame);
     this.nextFace = 0;
-    const moved = local ? age > .55 && distanceSq > Math.max(35,frame.alt*.16) ** 2
+    const patience = [1.1, 2, 3.5][frame.trims?.reflections ?? 0]; // by the frame-rate guard
+    const moved = local ? age > patience && distanceSq > Math.max(35,frame.alt*.16) ** 2
       : this.envEye.distanceToSquared(this.u.eye.value) >= 250 ** 2;
     const u = this.u;
     const clearSky = !local && !u.deckMost.value && !u.midMost.value && !u.highMost.value &&
@@ -439,7 +456,12 @@ export class Atmosphere {
     this.r.setRenderTarget(this.cube,face);
     this.r.clear();
     this.r.render(this.envScene,this.cubeCam.children[face]);
-    this.r.render(frame.reflectScene,this.cubeCam.children[face]);
+    const restore = frame.scenery?.simplify();
+    try {
+      this.r.render(frame.reflectScene,this.cubeCam.children[face]);
+    } finally {
+      restore?.();
+    }
     this.r.setRenderTarget(null);
     if (this.nextFace < 6) return;
     this.nextFace = 0;
@@ -576,20 +598,24 @@ export class Atmosphere {
     if (this.noiseStale) this.generateNoise();
     const { width: outputWidth, height: outputHeight } = r.domElement;
     const w = frame.worldWidth, h = frame.worldHeight;
-    const samples = frame.multisampling && frame.profile.msaa ? 4 : 0;
-    if (land.samples !== samples) {
-      land.dispose();
-      hdr.dispose();
-      land.samples = hdr.samples = samples;
+    // The temporal filter smooths the world's edges by itself. The cockpit is drawn over
+    // its result, and still needs samples of its own.
+    const steady = !preview && frame.temporal && this.temporal.supported;
+    const msaa = frame.multisampling && frame.profile.msaa ? 4 : 0, samples = steady ? 0 : msaa;
+    for (const [t, n] of [[land, samples], [hdr, msaa]]) {
+      if (t.samples === n) continue;
+      t.dispose();
+      t.samples = n;
     }
     land.setSize(w, h);
     this.composed.setSize(w, h);
     if (overlay) hdr.setSize(outputWidth, outputHeight);
-    const factor = frame.profile.clouds;
-    const cw = Math.ceil(w * factor),
-      ch = Math.ceil(h * factor);
-    cloud.setSize(cw, ch);
-    const opticsScale = Math.min(.18, 420 / Math.max(w, h));
+    const cut = frame.trims?.clouds ?? 0; // by the frame-rate guard
+    const factor = frame.profile.clouds * [1, .85, .7][cut];
+    const cw = 2 * Math.ceil(w * factor / 2),
+      ch = 2 * Math.ceil(h * factor / 2);
+    cloud.setSize(cw / 2, ch / 2);
+    const opticsScale = Math.min(.25, 480 / Math.max(w, h));
     this.optics.setSize(Math.ceil(w * opticsScale), Math.ceil(h * opticsScale));
     for (const t of this.history) t.setSize(cw, ch);
     const f = Math.tan((camera.fov * Math.PI) / 360);
@@ -620,7 +646,7 @@ export class Atmosphere {
     u.clock.value = frame.time;
     u.lightLevel.value = frame.sun;
     u.clearing.value = frame.clearing || 0;
-    u.steps.value = frame.profile.steps;
+    u.steps.value = Math.round(frame.profile.steps * [1, .75, .55][cut]);
     const weather = CLOUDS[frame.weather] ? frame.weather : 'scattered';
     const wx = frame.wx;
     const c = wx ? continuousClouds(wx) : CLOUDS[weather];
@@ -635,11 +661,11 @@ export class Atmosphere {
     u.shade.value = c.shade;
     u.coverVar.value = c.vary;
     const dt = clamp(frame.time - this.weatherTime, 0, 1);
-    const cut = preview || !wx || !this.hadWeather || frame.time<this.weatherTime;
+    const abrupt = preview || !wx || !this.hadWeather || frame.time<this.weatherTime;
     this.hadWeather = !!wx;
     const sky = preview ? null : wx?.sky;
     if (sky) this.followMap(sky);
-    else this.morph(wx && forms[ambientKind(wx)] ? ambientKind(wx) : 0, cut ? Infinity : dt/(wx.morph || 20));
+    else this.morph(wx && forms[ambientKind(wx)] ? ambientKind(wx) : 0, abrupt ? Infinity : dt/(wx.morph || 20));
     if (!wx) u.profile.value.fromArray(c.profile);
     u.skyMix.value = sky ? sky.mix : 0;
     u.fogLevel.value = c.fog ?? 0;
@@ -705,13 +731,16 @@ export class Atmosphere {
       moonDirection(frame.lat, frame.lon, utc, u.moon.value, frame.day, frame.year);
       celestialMatrix(frame.lat, frame.lon, utc, u.celestial.value, frame.day, frame.year);
     }
+    frame.scenery = scenery;
+    frame.timer?.mark('reflections');
     this.updateAtmosphereTables();
     this.refreshEnvironment(frame, preview);
-    this.temporal.begin(camera,frame,w,h,!preview && frame.temporal && frame.quality>0);
+    this.temporal.begin(camera,frame,w,h,steady,outputWidth,outputHeight);
     u.jitterUV.value.copy(this.temporal.jitterUV);
     u.groundMSL.value=frame.groundMSL??0;
     u.surfaceQuality.value=frame.quality;
     u.surfaceWetness.value=frame.reflections ? (wx?.wetness??0)*(1-(wx?.surfaceSnow??0)) : 0;
+    frame.timer?.mark('world');
     r.setClearColor(0, 0);
     r.setRenderTarget(land);
     r.clear();
@@ -750,19 +779,31 @@ export class Atmosphere {
     this.lastWind.copy(u.windOffset.value);
     this.lastEye.copy(u.eye.value);
     this.lastSun.copy(frame.sunDir);
-    u.frameIndex.value = this.frames++ % 4096;
+    frame.timer?.mark('clouds');
+    const ceilings = cells.map(c => c.top), floors = cells.map(c => c.base);
+    this.cloudLight.update({
+      dt: frame.dt ?? .016,
+      key: weatherCut || regionalCut ? `cut${this.frames}` : this.cloudLight.maps[0].key || 'first',
+      low: Math.max(0, Math.min(u.deckReach.value.x, u.midMost.value > .001 ? u.midBase.value : 1e6, ...floors)),
+      high: Math.max(u.deckReach.value.y, u.midMost.value > .001 ? u.midBase.value + u.midDepth.value : 0, ...ceilings),
+      plane: u.groundMSL.value,
+      active: !preview && u.sun.value.y > .02 && (u.deckMost.value > 0 || u.midMost.value > 0 || u.cellCount.value > 0),
+    });
+    const quarter = this.frames % 4;
+    u.fullTexel.value.set(1 / cw, 1 / ch);
+    u.cloudShift.value.set((quarter % 2 ? .5 : -.5) / cw, (quarter === 1 || quarter === 2 ? .5 : -.5) / ch);
+    u.opticsTurn.value = this.frames * .618034 % 1;
+    u.frameIndex.value = (this.frames++ >> 2) % 4096;
     r.setRenderTarget(cloud);
     r.clear();
     r.render(this.sky, this.flat);
     const [previous, next] = this.frames % 2 ? this.history : [this.history[1], this.history[0]];
     u.history.value = previous.texture;
-    // Average the first samples evenly after cuts instead of keeping
-    // almost all the first frame's jitter for several more frames.
     this.cloudAge = reset || u.flash.value>.04 || this.previousFlash>.04
-      ? 1 : Math.min(8, this.cloudAge + 1);
-    u.blend.value = 1 / this.cloudAge;
+      ? 1 : Math.min(32, this.cloudAge + 1);
+    u.cloudAge.value = this.cloudAge;
     this.previousFlash = u.flash.value;
-    u.rawTexel.value.set(1 / cw, 1 / ch);
+    u.rawTexel.value.set(2 / cw, 2 / ch);
     r.setRenderTarget(next);
     r.render(this.resolve, this.flat);
     u.cloudTex.value = next.texture;
@@ -773,21 +814,25 @@ export class Atmosphere {
     u.prevOrientation.value.copy(u.orientation.value);
     u.prevFov.value.copy(u.fov.value);
     u.prevJitter.value.copy(u.jitterUV.value);
+    frame.timer?.mark('compose');
     r.setRenderTarget(this.composed);
     r.render(this.final, this.flat);
     const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value);
     let picture = stable === this.composed.texture ? this.composed : this.temporal.sharp;
+    const pw = picture.width, ph = picture.height;
+    pictureSize.value.set(pw, ph);
+    frame.timer?.mark('finish');
     r.setRenderTarget(picture);
     // Blend translucent trails over the resolved sky without replacing terrain depth.
     if (!preview) {
       const fall = u.precipFade.value;
-      this.precipitation.update(camera, frame, u.rain.value * fall, u.snow.value * fall, frame.dt ?? .016, h);
+      this.precipitation.update(camera, frame, u.rain.value * fall, u.snow.value * fall, frame.dt ?? .016, ph);
       r.render(this.vapour, camera);
     }
     if (overlay) {
       const glass = overlay[2];
       if (glass?.active) {
-        this.behind.setSize(Math.ceil(w / 2), Math.ceil(h / 2));
+        this.behind.setSize(Math.ceil(pw / 2), Math.ceil(ph / 2));
         this.copy.material.uniforms.src.value = picture.texture;
         r.setRenderTarget(this.behind);
         r.render(this.copy, this.flat);
@@ -820,7 +865,7 @@ export class Atmosphere {
     this.meters.reverse();
     this.ou.meter.value=this.meters[0].texture;
     const bloom = frame.bloom && frame.quality > 0;
-    if (bloom) this.bloom(picture.texture, w, h);
+    if (bloom) this.bloom(picture.texture, picture.width, picture.height);
     this.ou.strength.value = bloom ? 0.045 : 0;
     r.setRenderTarget(null);
     r.clear();

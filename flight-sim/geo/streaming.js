@@ -40,6 +40,7 @@ export function buildingMaterial(transition) {
       uLight: terrainUniforms.uLight,
       uSnow: terrainUniforms.uSnow,
       uWetness: terrainUniforms.uWetness,
+      uMipBias: terrainUniforms.uMipBias,
     });
     shader.vertexShader =
       `attribute float arrival; attribute vec4 tint; attribute vec2 facade;
@@ -54,7 +55,7 @@ export function buildingMaterial(transition) {
         float tower=1.-smoothstep(0.,.08,arrival);
         coverage+=tower*coverage*(1.-coverage)*.75;`);
     shader.fragmentShader =
-      `uniform float uNight,uLight,uSnow,uWetness; varying float coverage; varying vec2 vFacade; varying vec3 vTint; varying float vUp;
+      `uniform float uNight,uLight,uSnow,uWetness,uMipBias; varying float coverage; varying vec2 vFacade; varying vec3 vTint; varying float vUp;
        flat varying float vStyle;\n${HASH}\n` +
       shader.fragmentShader
         .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
@@ -64,7 +65,7 @@ export function buildingMaterial(transition) {
           vec3 glow = vec3(0.);
           float glaze = 0.;
           vec2 cell = floor(vFacade), bay = fract(vFacade);
-          vec2 px = max(fwidth(vFacade),vec2(.0001));
+          vec2 px = max(fwidth(vFacade)*exp2(uMipBias),vec2(.0001));
           if(vStyle > .5 && vStyle < 4.5 && vFacade.y > 0.){
             // Window opening inside each bay: half-size and centre.
             vec2 size = vStyle<1.5 ? vec2(.19,.23) : vStyle<2.5 ? vec2(.27,.27) : vStyle<3.5 ? vec2(.46,.41) : vec2(.40,.10);
@@ -172,14 +173,21 @@ function crownGeometry() {
   crown.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
   crown.setIndex(index);
   crown.computeVertexNormals();
-  // Far crowns keep only the widest ring: 12 triangles instead of 36.
+  // From far away a crown is one square that faces the viewer, marked by a normal of zero.
+  // Its corners hold -1..1 across and up.
+  const card = position.length / 3;
+  position.push(-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0);
+  const facing = [...crown.getAttribute('normal').array, ...new Array(12).fill(0)];
+  crown.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  crown.setAttribute('normal', new THREE.Float32BufferAttribute(facing, 3));
+  // Closer ones keep only the widest ring: 12 triangles instead of 36.
   const far = [];
   for (let i = 0; i < sides; i++) far.push(0, at(1, i), at(1, i + 1), at(1, i), top, at(1, i + 1));
-  crown.userData.far = new THREE.Uint16BufferAttribute(far, 1);
+  crown.userData.index = [new THREE.Uint16BufferAttribute([card, card + 1, card + 2, card + 2, card + 1, card + 3], 1), new THREE.Uint16BufferAttribute(far, 1), crown.index];
   return crown;
 }
 const TREE_VERTEX = `
-  attribute vec4 place, look; attribute vec4 leaf; varying vec3 vLeaf; varying vec3 vTree; varying vec3 vCrown;`;
+  attribute vec4 place, look; attribute vec4 leaf; varying vec3 vLeaf; varying vec3 vTree; varying vec3 vCrown; varying vec3 vCard;`;
 const TREE_SHAPE = `
   float turn = look.y*40.+place.x;
   mat2 spin = mat2(cos(turn),sin(turn),-sin(turn),cos(turn));
@@ -187,7 +195,30 @@ const TREE_SHAPE = `
   float taper = mix(1.,clamp(1.25*(1.-position.y)+.06,0.,1.2)/max(.35,1.-abs(position.y-.46)*1.1),cone);
   vec3 shaped = position;
   shaped.xz = spin*(position.xz*vec2(1.,.82+.3*look.y))*taper*look.x*place.w;
-  shaped.y = position.y*place.w;`;
+  shaped.y = position.y*place.w;
+  float up = position.y;
+  bool card = dot(normal,normal)<.25;
+  vCard = vec3(0.);
+  vec3 cardNormal = vec3(0.,1.,0.);
+  if(card){
+    // toEye: towards the viewer in the tile's own directions.
+    vec3 side = normalize(cross(vec3(.0001,1.,0.),toEye)), rise = cross(toEye,side);
+    float steep = abs(toEye.y), high = length(vec2(.5*sqrt(max(0.,1.-steep*steep)),look.x*.9*steep));
+    shaped = place.w*(vec3(0.,.5,0.)+side*position.x*look.x*mix(.92,.8,cone)+rise*position.y*high);
+    up = clamp(shaped.y/place.w,0.,1.);
+    vCard = vec3(position.xy,1.+cone*(1.-steep));
+    cardNormal = normalize(side*position.x*.8+rise*position.y*.6+toEye*.55+vec3(0.,.3,0.));
+  }`;
+const TO_EYE = `vec3 toEye = normalize(transpose(mat3(modelMatrix))*(cameraPosition-(modelMatrix*vec4(place.xyz,1.)).xyz));`;
+const TO_LIGHT = `vec3 toEye = normalize(transpose(mat3(modelMatrix))*vec3(viewMatrix[0][2],viewMatrix[1][2],viewMatrix[2][2]));`;
+// Round for broadleaved trees, pointed for conifers.
+const CARD_CUT = `
+        if(vCard.z>.5){
+          float narrow=vCard.z-1.,y=vCard.y;
+          float edge=mix(sqrt(max(0.,1.-y*y)),max(0.,(1.-y)*.5),narrow);
+          if(abs(vCard.x)>edge) discard;
+        }`;
+
 
 function treeMaterials(transition) {
   const material = new THREE.MeshLambertMaterial();
@@ -196,11 +227,13 @@ function treeMaterials(transition) {
     vertexDepth(shader);
     Object.assign(shader.uniforms, { transition, uSnow: terrainUniforms.uSnow, detailMap: terrainUniforms.detailMap });
     shader.vertexShader = `uniform vec3 transition; varying float coverage;${TREE_VERTEX}\n` + shader.vertexShader
-      .replace('#include <beginnormal_vertex>', `float turned = look.y*40.+place.x;
+      .replace('#include <beginnormal_vertex>', `${TO_EYE}
+${TREE_SHAPE}
+        float turned = look.y*40.+place.x;
         vec2 flatNormal = mat2(cos(turned),sin(turned),-sin(turned),cos(turned))*normal.xz;
         // Lean normals upwards: light scatters through a crown from above.
-        vec3 objectNormal = normalize(vec3(flatNormal.x,normal.y*.8+.35,flatNormal.y));`)
-      .replace('#include <begin_vertex>', `${TREE_SHAPE}\nvec3 transformed = shaped+place.xyz;`)
+        vec3 objectNormal = card ? cardNormal : normalize(vec3(flatNormal.x,normal.y*.8+.35,flatNormal.y));`)
+      .replace('#include <begin_vertex>', 'vec3 transformed = shaped+place.xyz;')
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec3 scenePoint = (modelMatrix * vec4(transformed,1.)).xyz;
         float sceneRange = length(vec3(scenePoint.xz,1.15*(scenePoint.y-transition.z)));
@@ -211,12 +244,12 @@ function treeMaterials(transition) {
         vec3 own = mix(broad,vec3(.028,.052,.026)*(.8+.5*look.y),look.z);
         // Take the ground photo's colour so crowns belong to their surroundings.
         float lush = clamp((leaf.g-max(leaf.r,leaf.b)*.96)*14.,0.,1.);
-        vLeaf = mix(own,pow(leaf.rgb,vec3(2.2))*(.75+.5*look.y),mix(.6,.3,look.z)*lush)*mix(.45,1.2,position.y);
-        vCrown = position-vec3(0.,.45,0.);
+        vLeaf = mix(own,pow(leaf.rgb,vec3(2.2))*(.75+.5*look.y),mix(.6,.3,look.z)*lush)*mix(.45,1.2,up);
+        vCrown = card ? cardNormal : position-vec3(0.,.45,0.);
         vTree = vec3(position.x*look.x,position.y,position.z*look.x)*place.w+look.y*31.;`);
-    shader.fragmentShader = `uniform float uSnow; uniform sampler2D detailMap; varying float coverage; varying vec3 vLeaf, vTree, vCrown;\n` + shader.fragmentShader
+    shader.fragmentShader = `uniform float uSnow; uniform sampler2D detailMap; varying float coverage; varying vec3 vLeaf, vTree, vCrown, vCard;\n` + shader.fragmentShader
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        if(coverage < .999 && coverage <= ${DITHER}) discard;
+        if(coverage < .999 && coverage <= ${DITHER}) discard;${CARD_CUT}
         vec3 side = pow(abs(normalize(vCrown))+.001,vec3(3.));
         side /= side.x+side.y+side.z;
         vec4 leaf = texture2D(detailMap,vTree.zy*.11)*side.x+texture2D(detailMap,vTree.xz*.11)*side.y+texture2D(detailMap,vTree.xy*.11)*side.z;
@@ -234,7 +267,9 @@ function treeMaterials(transition) {
   depth.customProgramCacheKey = () => 'woodland-depth';
   depth.onBeforeCompile = (shader) => {
     shader.vertexShader = `${TREE_VERTEX}\n` + shader.vertexShader
-      .replace('#include <begin_vertex>', `${TREE_SHAPE}\nvec3 transformed = shaped+place.xyz;`);
+      .replace('#include <begin_vertex>', `${TO_LIGHT}\n${TREE_SHAPE}\nvec3 transformed = shaped+place.xyz;`);
+    shader.fragmentShader = `varying vec3 vCard;\n` + shader.fragmentShader
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>${CARD_CUT}`);
   };
   return { material, depth };
 }
@@ -245,7 +280,8 @@ export function sceneryDetails(data) {
     owned = [];
   const [cx, cy, cz, extent, reach] = data.frame;
   let buildings = null,
-    crowns = null;
+    crowns = null,
+    indices = null;
   if (data.positions.length) {
     const geometry = new THREE.BufferGeometry();
     const packed = new THREE.InterleavedBuffer(data.positions, 4);
@@ -254,7 +290,8 @@ export function sceneryDetails(data) {
     geometry.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(data.normals, 4), 3, 0, true));
     geometry.setAttribute('tint', new THREE.BufferAttribute(data.tint, 4, true));
     geometry.setAttribute('facade', new THREE.BufferAttribute(data.facade, 2));
-    geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+    indices = [new THREE.BufferAttribute(data.farIndex, 1), new THREE.BufferAttribute(data.index, 1)];
+    geometry.setIndex(indices[1]);
     geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), reach);
     const material = buildingMaterial(transition),
       mesh = new THREE.Mesh(geometry, material);
@@ -278,11 +315,8 @@ export function sceneryDetails(data) {
     geometry.setAttribute('leaf', new THREE.InstancedBufferAttribute(data.leaf, 4, true));
     geometry.instanceCount = data.trees;
     crowns = geometry;
-    const box = new THREE.Box3(),
-      p = new THREE.Vector3();
-    for (let i = 0; i < data.place.length; i += 4) box.expandByPoint(p.fromArray(data.place, i));
-    geometry.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-    geometry.boundingSphere.radius += 30;
+    const [x, y, z, r] = data.treeBounds;
+    geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, y, z), r + 30);
     const { material, depth } = treeMaterials(transition),
       mesh = new THREE.Mesh(geometry, material);
     mesh.customDepthMaterial = depth;
@@ -290,21 +324,25 @@ export function sceneryDetails(data) {
     mesh.castShadow = mesh.receiveShadow = true;
     group.add(mesh);
     owned.push(geometry, material, depth);
+    group.userData.crowns = mesh;
   }
-  // Distant tiles drop parapets, roof plant and most of each tree crown, then
-  // whole buildings smaller than `least` metres, one after another.
-  let close = true,
-    level = data.levels.length;
-  group.userData.detail = (near, trim, least) => {
-    if (near !== close) {
-      close = near;
-      crowns?.setIndex(near ? crown.index : crown.userData.far);
-    }
+  // Distant tiles drop parapets and roof plant, then whole buildings smaller than `least`
+  // metres, one after another. trees: 2 whole crowns, 1 simple ones, 0 flat cards.
+  // boxes: plain boxes for small buildings.
+  let crownLevel = 2,
+    level = data.levels.length,
+    range = NaN;
+  group.userData.detail = (trees, trim, least, boxes) => {
+    if (crowns && trees !== crownLevel) crowns.setIndex(crown.userData.index[(crownLevel = trees)]);
     if (!buildings) return;
-    while (level > 2 && data.levels[level - 2] < least) level -= 2;
-    while (level < data.levels.length && data.levels[level] >= least) level += 2;
-    buildings.setDrawRange(0, trim ? Infinity : data.levels[level - 1]);
+    while (level > 3 && data.levels[level - 3] < least) level -= 3;
+    while (level < data.levels.length && data.levels[level] >= least) level += 3;
+    const index = indices[boxes ? 0 : 1];
+    if (buildings.index !== index) buildings.setIndex(index);
+    const count = boxes ? data.levels[level - 1] : trim ? Infinity : data.levels[level - 2];
+    if (count !== range) buildings.setDrawRange(0, (range = count));
   };
+  group.userData.mesh = buildings;
   group.userData.streets = streetDetails(data, group, transition, owned);
   // The tile moves with the local origin. Within it, traffic and trees
   // animate in shaders and all local transforms stay fixed.

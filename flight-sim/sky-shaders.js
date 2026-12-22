@@ -5,6 +5,7 @@ import { depthGLSL } from './depth.js';
 import { surfaceFx } from './surface-fx.js';
 import { lensShader } from './exposure.js';
 import { cubicHistoryGLSL } from './temporal.js';
+import { cloudLightGLSL } from './cloud-light.js';
 
 // Physically based sky: single scattering by air molecules (Rayleigh), aerosol
 // (Mie) and ozone absorption over a spherical planet, after Bruneton (2008) and
@@ -108,6 +109,10 @@ vec3 air(vec3 d){
  return c+atmDisc(d,tr);
 }
 `;
+// Clouds are marched for one pixel in four, a different one each frame.
+export const cloudVertex = `varying vec2 uv0;
+uniform vec2 cloudShift;
+void main(){uv0=uv+cloudShift;gl_Position=vec4(position.xy,0.,1.);}`;
 export const vertexShader = `varying vec2 uv0;
 void main(){uv0=uv;gl_Position=vec4(position.xy,0.,1.);}`;
 const common = `
@@ -501,6 +506,16 @@ float cloudShape(vec3 p,float h,float lod,vec4 m){
  float c=clamp(m.x+(w.x-.5+.27*bank)*spreadAt(m)+form.w*smoothstep(.72,.95,h),0.,1.);
  return clamp((s-1.+c)/max(c,.0001)*3.,0.,1.);
 }
+${cloudLightGLSL}
+// The low deck where the sunlight on its way to p comes through it.
+vec4 deckTowardsSun(vec3 p){
+ vec4 m=skyAt(p.xz);
+ return skyMix>0.?skyAt(p.xz+sun.xz*max(0.,m.y+m.z*.4-p.y)/max(sun.y,.035)):m;
+}
+// The share of each layer that is above p.
+float deckAbove(vec3 p,vec4 m){return 1.-smoothstep(m.y+.05*m.z,m.y+.75*m.z,p.y);}
+float midAbove(vec3 p){return 1.-smoothstep(midBase+.15*midDepth,midBase+.7*midDepth,p.y);}
+float towersAbove(vec3 p,float km){return 1.-smoothstep(km*1000.-1500.,km*1000.+1500.,p.y);}
 // A second, optically thin ice layer. Sample three heights through sheared
 // filaments rather than moving a cloud texture with the camera.
 vec4 cirrus(vec3 d,float limit){
@@ -689,12 +704,21 @@ void main(){
     float ext=(dd*v.w+rainExt)*(clearing>0.?mix(.035,1.,smoothstep(clearing*1.15,clearing*3.,t)):1.);
     // Optical depth towards the sun.
     float od=0.,prev=0.;
-    if(dd>.001)for(int k=0;k<5;k++){
+    // Two taps catch what is close; the kept volume holds the rest of the way.
+    if(dd>.001){
+    for(int k=0;k<2;k++){
      float l=35.*exp2(float(k)*1.25);
      vec3 q=p+sun*l;
      vec4 shadow=volumeShape(q,lod+float(k)*.5,false,m);
      od+=shadow.x*shadow.w*(l-prev);
      prev=l;
+    }
+    float beyond=cloudVolumeDepth(p);
+    if(beyond<0.){
+     vec4 shadow=volumeShape(p+sun*560.,lod+1.5,false,m);
+     beyond=shadow.x*shadow.w*850.;
+    }
+    od+=beyond;
     }
     // Self-occlusion over the near half of the first 35 m segment.
     // The coarse shadow march alone misses small creases near the sample.
@@ -755,43 +779,80 @@ void main(){
  }
  gl_FragColor=vec4(acc,alpha);
 }`;
+// The two pictures of cloud-light.js. Drawn in strips over several frames, for the place
+// and the sun direction that the refresh began with.
+export const cloudShadowShader = cloudField + `
+uniform vec4 nextShadowAt;
+uniform vec3 nextShadowSun;
+void main(){
+ bool wide=uv0.x>.5;
+ vec2 q=vec2(fract(uv0.x*2.),uv0.y)*2.-1.;
+ vec3 hit=vec3(nextShadowAt.xy+q*(wide?SHADOW_FAR:SHADOW_NEAR),nextShadowAt.z).xzy;
+ vec3 s=nextShadowSun;
+ s.y=max(s.y,.03);
+ float lod=wide?1.5:.9;
+ vec4 sum=vec4(0.);
+ // Read the map where the sunlight comes through the deck, not at the ground.
+ vec4 m=skyAt(hit.xz);
+ if(skyMix>0.)m=skyAt(hit.xz+s.xz*(m.y+m.z*.4-hit.y)/s.y);
+ if(m.x>.001)for(int k=0;k<3;k++){
+  float h=.15+.25*float(k);
+  sum.r+=cloudShape(hit+s*(m.y+m.z*h-hit.y)/s.y,h,lod,m);
+ }
+ if(midMost>.001)for(int k=0;k<2;k++)
+  sum.g+=middleShape(hit+s*(midBase+midDepth*(.26+.32*float(k))-hit.y)/s.y,lod);
+ // Towers and anvils at two representative heights cast broad shadows.
+ float weight=0.;
+ for(int i=0;i<12;i++){
+  if(i>=cellCount)break;
+  vec4 foot=cellFoot[i],wx=cellWeather[i];
+  for(int k=0;k<2;k++){
+   float h=k==0?.36:.82,y=mix(foot.w,wx.x,h);
+   float d=towerEnvelope((hit.xz+s.xz*(y-hit.y)/s.y-foot.xy)/foot.z,h,wx.z)*1.7;
+   sum.b+=d;
+   sum.a+=d*y*.001;
+   weight+=d;
+  }
+ }
+ sum.a/=max(weight,.0001);
+ gl_FragColor=sum;
+}`;
+export const cloudVolumeShader = cloudField + `
+uniform vec4 nextVolumeAt;
+uniform vec3 nextShadowSun;
+void main(){
+ vec2 at=uv0*VOLUME_TILES,tile=floor(at);
+ float slice=(tile.x+tile.y*VOLUME_TILES.x+.5)/(VOLUME_TILES.x*VOLUME_TILES.y);
+ vec2 d=volumeGather(fract(at)*2.-1.)*VOLUME_HALF;
+ vec3 p=vec3(nextVolumeAt.x+d.x,mix(nextVolumeAt.z,nextVolumeAt.w,slice),nextVolumeAt.y+d.y);
+ float od=0.,prev=35.*exp2(1.25);
+ for(int k=2;k<5;k++){
+  float l=35.*exp2(float(k)*1.25);
+  vec3 q=p+nextShadowSun*l;
+  vec4 v=volumeShape(q,float(k)*.5,false,skyAt(q.xz));
+  od+=v.x*v.w*(l-prev);
+  prev=l;
+ }
+ gl_FragColor=vec4(od,0.,0.,1.);
+}`;
 // Local direct sunlight for optical phenomena. Integrate the same broad cloud
 // shapes used by the world shadows, including independently placed towers.
 // This pass operates at a fraction of screen resolution and never samples
 // a second detailed cloud march.
 export const opticsPass = cloudField + `
-uniform float optics,backgroundRain,liquidTop;
+uniform float optics,backgroundRain,liquidTop,opticsTurn;
 float sunVisibility(vec3 p){
- float od=0.;
- vec4 m=skyAt(p.xz);
- if(skyMix>0.)m=skyAt(p.xz+sun.xz*max(0.,m.y+m.z*.4-p.y)/max(sun.y,.035));
- if(m.x>.001)for(int k=0;k<3;k++){
-  float h=.16+.26*float(k),y=m.y+m.z*h;
-  float distance=(y-p.y)/max(sun.y,.035);
-  if(distance>0.){
-   vec3 q=p+sun*distance;
-   od+=cloudShape(q,h,1.5,m)*min(6.,sigmaAt(m)*m.z*.10);
-  }
- }
- if(midMost>.001)for(int k=0;k<2;k++){
-  float y=midBase+midDepth*(.26+.32*float(k));
-  float distance=(y-p.y)/max(sun.y,.035);
-  if(distance>0.)od+=middleShape(p+sun*distance,1.5)*4.;
- }
- for(int i=0;i<12;i++){
-  if(i>=cellCount)break;
-  vec4 foot=cellFoot[i],wx=cellWeather[i];
-  for(int k=0;k<2;k++){
-   float h=k==0?.36:.82;
-   float distance=(mix(foot.w,wx.x,h)-p.y)/max(sun.y,.035);
-   if(distance>0.)od+=towerEnvelope((p.xz+sun.xz*distance-foot.xy)/foot.z,h,wx.z)*5.;
-  }
- }
- return exp(-od);
+ vec4 c=cloudColumn(p);
+ vec4 m=deckTowardsSun(p);
+ return exp(-(c.r*deckAbove(p,m)*min(6.,sigmaAt(m)*m.z*.10)+c.g*midAbove(p)*4.+c.b*towersAbove(p,c.a)*2.94));
+}
+// Whether there can be any cloud or shower at this height.
+bool cloudyHeight(float y){
+ return cellCount>0||(y>deckReach.x&&y<deckReach.y&&deckMost>0.)||(midMost>0.&&y>midBase&&y<midBase+midDepth);
 }
 void main(){
  vec3 d=direction();
- float mu=dot(d,sun),r=min(rangeToLand(),22000.);
+ float mu=dot(d,sun),r=min(rangeToLand(),36000.);
  float day=smoothstep(.015,.12,sun.y);
  if(optics<=0.||day<=0.||r<350.){gl_FragColor=vec4(0.);return;}
  float angle=acos(clamp(-mu,-1.,1.))*57.29578;
@@ -811,12 +872,16 @@ void main(){
  float miePhase=.1193662*(1.-.78*.78)*(1.+mu*mu)/(2.+.78*.78)/pow(1.+.78*.78-2.*.78*mu,1.5);
  vec3 correction=vec3(0.),trans=vec3(1.);
  float last=0.,rainLight=0.,rainTrans=1.;
- for(int k=0;k<5;k++){
-  float f=(float(k)+1.)/5.,end=r*f*f,t=.5*(last+end),stepKm=(end-last)*.001;
+ // Each pixel starts at its own depth, which turns bands into fine grain that compose
+ // and the temporal filter average away.
+ float shift=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+opticsTurn);
+ for(int k=0;k<18;k++){
+  float f=(float(k)+shift)/17.5,end=r*min(1.,f*f),t=.5*(last+end),stepKm=(end-last)*.001;
+  if(end<=last)continue;
   last=end;
   vec3 p=eye+windOffset+d*t;
   float h=max(p.y*.001,0.);
-  vec4 m=skyAt(p.xz),cloud=volumeShape(p,1.6,bow,m);
+  vec4 m=skyAt(p.xz),cloud=bow||cloudyHeight(p.y)?volumeShape(p,1.6,bow,m):vec4(0.);
   float cloudExt=cloud.x*cloud.w*1000.;
   float wet=bow?(cloud.z+(p.y<m.y?backgroundRain:0.))*(1.-smoothstep(liquidTop-150.,liquidTop+150.,p.y)):0.;
   float wetExt=wet*.42;
@@ -918,7 +983,9 @@ vec3 spectralBand(float angle,vec3 centre,float width){
 vec3 opticalColour(vec3 d,float r,float layer,vec4 ice,vec4 clouds,vec4 surface){
  if(optics<=0.||sun.y<.015||r<350.)return vec3(0.);
  float day=smoothstep(.015,.12,sun.y);
- vec4 local=texture2D(opticsTex,uv0);
+ vec2 grain=1./vec2(textureSize(opticsTex,0));
+ vec4 local=.25*(texture2D(opticsTex,uv0+grain*vec2(.75,.25))+texture2D(opticsTex,uv0+grain*vec2(-.25,.75))
+                +texture2D(opticsTex,uv0+grain*vec2(-.75,-.25))+texture2D(opticsTex,uv0+grain*vec2(.25,-.75)));
  // Fade the coarse volume signal where a nearer surface blocks the ray.
  float nearby=smoothstep(350.,1500.,r);
  vec3 result=local.rgb*nearby;
@@ -1006,32 +1073,11 @@ void main(){
    }
    if(!preview&&(deckMost>0.||midMost>0.||cellCount>0)&&sun.y>.02&&r<60000.){
     vec3 hit=eye+d*r+windOffset;
-    float od=0.;
-    // Read the map where the sunlight comes through the deck, not at the ground.
-    vec4 m=skyAt(hit.xz);
-    if(skyMix>0.)m=skyAt(hit.xz+sun.xz*max(0.,m.y+m.z*.4-hit.y)/sun.y);
-    if(m.x>.001)for(int k=0;k<3;k++){
-     float y=m.y+m.z*(.15+.25*float(k));
-     float ray=(y-hit.y)/sun.y;
-     if(ray>0.)od+=cloudShape(hit+sun*ray,(y-m.y)/m.z,1.5,m);
-    }
-    if(midMost>.001)for(int k=0;k<2;k++){
-     float y=midBase+midDepth*(.26+.32*float(k));
-     float ray=(y-hit.y)/sun.y;
-     if(ray>0.)od+=middleShape(hit+sun*ray,1.5);
-    }
-    // Project the regional tower and anvil at representative heights onto
-    // the visible surface, including the aircraft. No additional volumes or
-    // full-resolution noise marches are needed for the broad storm shadows.
-    for(int i=0;i<12;i++){
-     if(i>=cellCount)break;
-     vec4 foot=cellFoot[i],wx=cellWeather[i];
-     for(int k=0;k<2;k++){
-      float h=k==0?.36:.82;
-      float ray=(mix(foot.w,wx.x,h)-hit.y)/sun.y;
-      if(ray>0.)od+=towerEnvelope((hit.xz+sun.xz*ray-foot.xy)/foot.z,h,wx.z)*1.7;
-     }
-    }
+    vec4 above=cloudColumn(hit);
+    float od=above.r+above.g+above.b;
+    // Hills and aircraft can stand in the layers or over them.
+    if(od>0.&&hit.y>min(deckReach.x,midBase))
+     od=above.r*deckAbove(hit,deckTowardsSun(hit))+above.g*midAbove(hit)+above.b*towersAbove(hit,above.a);
     // Weaker under thick cover (diffuse light) and with a low, soft sun.
     shadeK=mix(1.,exp(-od*2.4),(.82-.4*smoothstep(.6,.95,cover))*smoothstep(.03,.25,sun.y));
     ground.rgb*=shadeK;
@@ -1137,28 +1183,34 @@ uniform int surfaceQuality;
 ${cubicHistoryGLSL}
 uniform vec3 cloudMotion;
 uniform mat3 prevOrientation;
-uniform vec2 prevFov,rawTexel,prevJitter;
-uniform float blend;
+uniform vec2 prevFov,rawTexel,fullTexel,cloudShift,prevJitter;
+uniform float cloudAge;
 void main(){
- vec4 c=texture2D(rawClouds,uv0);
- float rangeM=texture2D(rangeClouds,uv0).r*1000.;
+ // Raw pixels lie cloudShift away from their place in the raw picture.
+ vec2 here=uv0-cloudShift,cell=(floor(here/rawTexel)+.5)*rawTexel,off=abs(here-cell)/fullTexel;
+ bool own=max(off.x,off.y)<.5;
+ vec4 c=texture2D(rawClouds,own?cell:here);
+ float rangeM=texture2D(rangeClouds,cell).r*1000.;
+ // Average the first samples evenly after a cut instead of keeping almost all of the
+ // first frame's jitter for several more frames.
+ float blend=own?max(.2,1./(floor((cloudAge-1.)/4.)+1.)):cloudAge<1.5?1.:.03;
  vec3 ray=direction();
  if(rangeM>1.)ray+=cloudMotion/rangeM;
  vec3 v=transpose(prevOrientation)*ray;
  if(blend>=1.||v.z>=-.0001){gl_FragColor=c;return;}
  vec2 q=v.xy/(-v.z)/prevFov*.5+.5-prevJitter;
- if(any(lessThan(q,rawTexel*.5))||any(greaterThan(q,1.-rawTexel*.5))){gl_FragColor=c;return;}
- vec4 m1=c,m2=c*c;
+ if(any(lessThan(q,fullTexel*.5))||any(greaterThan(q,1.-fullTexel*.5))){gl_FragColor=c;return;}
+ vec4 m1=texture2D(rawClouds,cell),m2=m1*m1;
  for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++){
   if(i==0&&j==0)continue;
-  vec4 s=texture2D(rawClouds,uv0+vec2(i,j)*rawTexel);
+  vec4 s=texture2D(rawClouds,cell+vec2(i,j)*rawTexel);
   m1+=s;m2+=s*s;
  }
  m1/=9.;
  vec4 sd=sqrt(max(m2/9.-m1*m1,0.));
  // The variance bounds below also suppress cubic ringing. Protect
  // transparent silhouettes from negative radiance or opacity overshoot.
- vec4 old=surfaceQuality==2&&m1.a>.02?cubicHistory(q,rawTexel):texture2D(history,q);
+ vec4 old=surfaceQuality==2&&m1.a>.02?cubicHistory(q,fullTexel):texture2D(history,q);
  old=max(old,vec4(0.));
  old.a=min(old.a,1.);
  vec4 h=clamp(old,m1-sd*1.4,m1+sd*1.4);

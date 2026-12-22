@@ -207,6 +207,76 @@ export class Builder {
   begin(size) {
     this.groups.push({ size, from: this.ni, fine: this.fine.length, vertex: this.n });
   }
+  // A plain box in place of a small building with many faces: as long and wide as the
+  // building, less what its corners leave empty. Far away nobody can tell.
+  // g: the building's group; returns the first index and the count in this.box.
+  simplify(g) {
+    if (g.to - g.from <= 36 || g.size > 60) return;
+    const at = (i) => [this.position[i * 3], this.position[i * 3 + 1], this.position[i * 3 + 2]];
+    let low = Infinity, high = -Infinity, floor = Infinity, floors = -Infinity, wall = -1, roof = -1, plan = 0, longest = 0;
+    let ax = 1, az = 0;
+    const points = [];
+    for (let k = g.from; k < g.to; k += 3) {
+      const [a, b, c] = [this.index[k], this.index[k + 1], this.index[k + 2]];
+      if (a === b) continue;
+      const p = at(a), q = at(b), r = at(c);
+      const up = this.normal[a * 4 + 1];
+      if (up > 30) {
+        plan += Math.abs((q[0] - p[0]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[0] - p[0])) / 2;
+        roof = a;
+      } else if (Math.abs(up) < 30) {
+        const dx = q[0] - p[0], dz = q[2] - p[2], l = Math.hypot(dx, dz);
+        if (wall < 0) wall = a;
+        if (l > longest) {
+          longest = l;
+          ax = dx / l;
+          az = dz / l;
+          wall = a;
+        }
+        for (const v of [a, b, c]) {
+          floor = Math.min(floor, this.facade[v * 2 + 1]);
+          floors = Math.max(floors, this.facade[v * 2 + 1]);
+        }
+      }
+      for (const v of [p, q, r]) {
+        points.push(v);
+        low = Math.min(low, v[1]);
+        high = Math.max(high, v[1]);
+      }
+    }
+    if (wall < 0 || roof < 0 || plan <= 0) return;
+    let s0 = Infinity, s1 = -Infinity, t0 = Infinity, t1 = -Infinity;
+    for (const [x, , z] of points) {
+      const s = x * ax + z * az, t = z * ax - x * az;
+      s0 = Math.min(s0, s);
+      s1 = Math.max(s1, s);
+      t0 = Math.min(t0, t);
+      t1 = Math.max(t1, t);
+    }
+    const area = (s1 - s0) * (t1 - t0), share = plan / Math.max(area, 0.01);
+    // Courtyards and long bent terraces keep their real shape.
+    if (share < 0.55) return;
+    const k = Math.min(1, Math.sqrt(share)), ms = (s0 + s1) / 2, mt = (t0 + t1) / 2,
+      hs = ((s1 - s0) / 2) * k, ht = ((t1 - t0) / 2) * k;
+    // Pitched roofs: a flat top a little below the ridge fills the same outline.
+    const pitched = Math.abs(this.normal[roof * 4 + 1]) < 120, top = pitched ? high - Math.min(2, (high - low) * 0.15) : high;
+    const corner = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => {
+      const s = ms + i * hs, t = mt + j * ht;
+      return [s * ax - t * az, s * az + t * ax];
+    });
+    const colour = (i) => [...this.tint.subarray(i * 4, i * 4 + 3)],
+      wallTint = colour(wall), wallStyle = this.tint[wall * 4 + 3], roofTint = colour(roof), roofStyle = this.tint[roof * 4 + 3];
+    const bay = GRID[wallStyle]?.[1] ?? 3.3, from = this.ni;
+    this.delay = this.delays[g.vertex];
+    for (let i = 0; i < 4; i++) {
+      const p = corner[i], q = corner[(i + 1) % 4], w = Math.max(1, Math.round((i % 2 ? ht : hs) * 2 / bay));
+      this.face([[p[0], low, p[1]], [q[0], low, q[1]], [q[0], top, q[1]], [p[0], top, p[1]]],
+        [[0, floor / 16], [w, floor / 16], [w, floors / 16], [0, floors / 16]],
+        [p[0] + q[0] - 2 * (ms * ax - mt * az), 0, p[1] + q[1] - 2 * (ms * az + mt * ax)], wallTint, wallStyle);
+    }
+    this.face(corner.map(([x, z]) => [x, top, z]), corner.map(([x, z]) => [(x % 512) / 2, (z % 512) / 2]), [0, 1, 0], roofTint, roofStyle);
+    g.box = [from, this.ni];
+  }
   // Takes back triangles that a later building turned out to hide.
   erase(from, to) {
     for (let i = from; i < to; i++) this.index[i] = this.index[from];
@@ -241,33 +311,47 @@ export class Builder {
     for (let i = 1; i + 1 < ids.length; i++) this.tri(ids[0], ids[i], ids[i + 1]);
   }
   arrays() {
-    const index = new Uint32Array(this.ni + this.fine.length),
-      groups = this.groups,
+    let index;
+    const groups = this.groups,
       levels = [];
     groups.forEach((g, i) => {
       g.to = groups[i + 1]?.from ?? this.ni;
       g.fineTo = groups[i + 1]?.fine ?? this.fine.length;
       g.vertexTo = groups[i + 1]?.vertex ?? this.n;
     });
+    // The boxes' own vertices follow all others.
+    const real = this.n, ends = this.ni;
+    this.detail = false;
+    for (const g of groups) this.simplify(g);
     groups.sort((a, b) => b.size - a.size);
     // Vertices go in the same order, so the GPU reads memory straight through.
+    index = new Uint32Array(ends + this.fine.length);
     const order = new Uint32Array(this.n);
     let next = 0;
     for (const g of groups) {
       g.shift = next - g.vertex;
       for (let i = g.vertex; i < g.vertexTo; i++) order[next++] = i;
     }
-    // Index lengths for about 128 sizes: [size, length, size, length...].
+    for (let i = real; i < this.n; i++) order[next++] = i;
+    // Index lengths for about 128 sizes: [size, length, far length, size...]. The far
+    // index has the boxes in place of the buildings that have one.
     let at = 0,
       noted = 0;
-    const every = this.ni / 128;
+    const every = ends / 128,
+      far = new Uint32Array(this.ni);
+    let farAt = 0;
     groups.forEach((g, i) => {
       for (let k = g.from; k < g.to; k += 3) {
         if (this.index[k] === this.index[k + 1]) continue;
         for (let j = 0; j < 3; j++) index[at++] = this.index[k + j] + g.shift;
       }
+      const [boxFrom, boxTo] = g.box ?? [g.from, g.to];
+      for (let k = boxFrom; k < boxTo; k += 3) {
+        if (this.index[k] === this.index[k + 1]) continue;
+        for (let j = 0; j < 3; j++) far[farAt++] = this.index[k + j] + (g.box ? 0 : g.shift);
+      }
       if (at - noted >= every || i === groups.length - 1) {
-        levels.push(g.size, at);
+        levels.push(g.size, at, farAt);
         noted = at;
       }
     });
@@ -311,6 +395,7 @@ export class Builder {
       tint: sorted(this.tint, 4),
       facade: sorted(this.facade, 2),
       coarse,
+      farIndex: this.n < 65536 ? new Uint16Array(far.subarray(0, farAt)) : far.slice(0, farAt),
       index: this.n < 65536 ? new Uint16Array(index.subarray(0, at)) : index.slice(0, at),
     };
   }

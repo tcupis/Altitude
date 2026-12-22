@@ -19,6 +19,15 @@ float logDepth(float raw){return raw;}
 #endif
 `;
 
+// Things drawn over the finished picture, which can be larger than the depth of the world
+// below it: their fragments read that depth here. uPicture is the size of the picture.
+export const pictureSize = { value: new T.Vector2(1, 1) };
+export const landDepthGLSL = `
+uniform highp sampler2D landDepth;
+uniform vec2 uPicture;
+float landRange(){return viewDepth(textureLod(landDepth,gl_FragCoord.xy/uPicture,0.).r);}
+`;
+
 // Drawing order of scenery, for userData.layer. Anything unmarked comes first.
 export const LAYER = { buildings: 1, trees: 2, paving: 3, grounds: 4, terrain: 5 };
 
@@ -40,11 +49,13 @@ T.ShaderChunk.depth_frag = T.ShaderChunk.depth_frag.replace(
 );
 
 // ?logdepth forces the older format, for testing.
-export function createRenderer(canvas) {
+// first: called with the bare context, before the renderer takes it over.
+export function createRenderer(canvas, first) {
   // Only one full-screen picture is ever drawn to the canvas itself, so it needs
   // neither antialiasing nor depth of its own.
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
   if (!gl) throw new Error('WebGL 2 is not available');
+  first?.(gl);
   const forced = new URLSearchParams(location.search).has('logdepth'),
     reversed = !forced && Boolean(gl.getExtension('EXT_clip_control'));
   const r = new T.WebGLRenderer({ canvas, context: gl, logarithmicDepthBuffer: !reversed, reverseDepthBuffer: reversed });

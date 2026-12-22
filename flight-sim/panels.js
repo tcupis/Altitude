@@ -562,7 +562,7 @@ export class Panels {
     $('autoQuality').setAttribute('aria-pressed', auto);
     for (const key of ['shadows', 'bloom', 'temporal', 'reflections', 'multisampling']) {
       const field = this.content.querySelector('[data-key="' + key + '"]');
-      field.disabled = key === 'multisampling' ? !profile.msaa : profile.quality === 0;
+      field.disabled = key === 'multisampling' ? !profile.msaa : key !== 'temporal' && profile.quality === 0;
       field.checked = !field.disabled && this.g.cfg[key];
     }
     $('qualityHint').textContent = profile.quality === 0
@@ -889,8 +889,8 @@ export class Panels {
     ctx.globalAlpha = 0.55;
     for (const key of world.visible) {
       const tile = world.tiles.get(key),
-        bitmap = tile.material?.map?.image;
-      if (!bitmap || !bitmap.width) continue;
+        bitmap = world.picture(tile);
+      if (!bitmap) continue;
       const n = 2 ** tile.z,
         [cx, cy] = tileXY(s.lat, s.lon, tile.z);
       const width = (((40030173.6 * Math.cos(s.lat * DEG)) / n) * 280) / (this.zoom * NM);

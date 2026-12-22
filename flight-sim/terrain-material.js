@@ -123,6 +123,7 @@ export const terrainUniforms = {
   uWetness: { value: 0 },
   uSnow: { value: 0 },
   uSunPower: { value: 2 },
+  uMipBias: { value: 0 }, // sharper mip levels where the picture is rebuilt from fewer pixels
 };
 
 // The wave texture periods (metres) all divide this, so the drift can wrap.
@@ -168,6 +169,7 @@ export function updateTerrainUniforms(frame, settings = {}) {
   weatherWaveTravel.x %= WATER_WRAP;
   weatherWaveTravel.y %= WATER_WRAP;
   u.uWaveTravel.value.copy(weatherWaveTravel);
+  u.uMipBias.value = frame.pictureHeight > frame.worldHeight ? Math.max(-1.2, Math.log2(frame.worldHeight / frame.pictureHeight) - .15) : 0;
   u.uSunPower.value = frame.sun * 2.5 * (1 - (frame.sunDim ?? 0));
 }
 
@@ -186,7 +188,7 @@ uniform sampler2D dataMap, waveMap, detailMap;
 uniform sampler2D uWaterEnvironment;
 uniform sampler2D prior0, prior1, prior2, prior3;
 uniform vec4 handoff;
-uniform float uNight, uTime, uLight, uHaze, uCover, uRough, uStorm, uSunPower, uWetness, uSnow;
+uniform float uNight, uTime, uLight, uHaze, uCover, uRough, uStorm, uSunPower, uWetness, uSnow, uMipBias;
 uniform vec2 uDrift, uWaterDrift, uWind, uWaveTravel;
 uniform bool uWaterProbe;
 uniform vec3 uWaterAtlas;
@@ -212,7 +214,7 @@ vec3 waterSky(vec3 direction,float roughness){
 `;
 
 // Close-range breakup of the photo texture, stronger on vegetation.
-const groundDetail = `#include <map_fragment>
+const groundDetail = `diffuseColor*=texture2D(map,vMapUv,uMipBias);
 vec4 surface0=texture2D(dataMap,vMapUv);
 {
  if(handoff.w < 1.){

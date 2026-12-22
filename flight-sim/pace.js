@@ -3,16 +3,24 @@
 //
 // Long frames do not always mean a slow graphics card. A 50 Hz display, a browser saving
 // power or a busy processor gives them too, and there fewer pixels only blur the picture.
-// So once the resolution reaches its floor without the frames getting shorter, the old
-// resolution returns and the frame time seen becomes the one to aim for, for a while.
+// Where the browser reports the graphics card's own time, that settles it. Elsewhere, once
+// the resolution reaches its floor without the frames getting shorter, the old resolution
+// returns and the frame time seen becomes the one to aim for, for a while.
+//
+// With those times the guard also knows what is slow, and first cuts back the part that
+// takes more than its share: clouds, reflections or shadows, in steps from 0 to TRIMS.
 const FLOOR = 0.6;
 const FRAME = 1000 / 60;
 const WINDOW = 90; // frames per measurement
 const HELPED = 0.92; // frames at the floor must be this much shorter to stay there
+const BUSY = 0.72; // share of a frame the graphics card must fill to be what holds it up
+export const TRIMS = 2;
+const SHARES = { clouds: 0.34, reflections: 0.14, shadows: 0.2 };
 
 export class Pacer {
   constructor(scale = 1) {
     this.scale = scale;
+    this.trims = { clouds: 0, reflections: 0, shadows: 0 };
     this.times = [];
     this.goal = FRAME;
     this.rest = 0; // until the next try at a higher resolution
@@ -21,9 +29,11 @@ export class Pacer {
     this.descent = null; // where the current run of reductions began
     this.accepted = 0; // how long the present goal still stands
     this.patience = 60000;
+    this.spare = this.short = 0; // measurements in a row with much time left, or far too little
   }
-  // One frame took ms. Returns the resolution scale to draw at.
-  add(ms) {
+  // One frame took ms; gpu holds the graphics card's median times by section, if known.
+  // Returns the resolution scale to draw at.
+  add(ms, gpu = null) {
     if (ms > 250) return this.scale;
     this.rest -= ms;
     if (this.trial > 0 && (this.trial -= ms) <= 0) this.cooldown = 20000;
@@ -32,19 +42,46 @@ export class Pacer {
     if (this.times.length < WINDOW) return this.scale;
     const median = this.times.sort((a, b) => a - b)[WINDOW / 2];
     this.times.length = 0;
+    const full = this.scale === 1 && !this.trimmed;
+    this.spare = gpu && full && gpu.total < FRAME * 0.38 ? this.spare + 1 : 0;
+    this.short = gpu && this.scale <= FLOOR && gpu.total > FRAME * 1.1 ? this.short + 1 : 0;
     // Frames shorter than the goal show that it was not a limit after all.
     if (median < this.goal * 0.9) this.goal = Math.max(FRAME, median);
-    if (median > this.goal * 1.17) this.lower(median);
-    else {
+    if (median > this.goal * 1.17) {
+      if (gpu && gpu.total < median * BUSY) this.accept(median);
+      else this.lower(median, gpu);
+    } else {
       this.descent = null;
-      if (median < this.goal * 1.044 && this.scale < 1 && this.rest <= 0) this.raise();
+      // The card's own time shows beforehand whether a higher setting would fit.
+      const room = !gpu || gpu.total * (full ? 1 : 1.3) < this.goal * 0.95;
+      if (median < this.goal * 1.044 && !full && this.rest <= 0 && room) this.raise();
     }
     return this.scale;
   }
-  lower(median) {
+  get trimmed() {
+    return Object.values(this.trims).some(Boolean);
+  }
+  // Something else sets the pace: live with it, at the resolution there is.
+  accept(median) {
+    this.goal = median;
+    this.accepted = this.patience;
+    this.patience = Math.min(960000, this.patience * 2);
+    this.descent = null;
+  }
+  lower(median, gpu) {
     // A failed increase waits longer before the next, but recovery always stays possible.
     if (this.trial > 0) this.cooldown = Math.min(120000, this.cooldown * 2);
     this.trial = 0;
+    if (gpu) {
+      const worst = Object.keys(SHARES)
+        .filter((k) => this.trims[k] < TRIMS && gpu[k] > gpu.total * SHARES[k])
+        .sort((a, b) => gpu[b] / SHARES[b] - gpu[a] / SHARES[a])[0];
+      if (worst) {
+        this.trims[worst]++;
+        this.rest = this.cooldown;
+        return;
+      }
+    }
     this.descent ??= { scale: this.scale, median };
     if (this.scale > FLOOR) {
       this.scale = Math.max(FLOOR, Math.round((this.scale - (median > this.goal * 1.62 ? 0.2 : 0.1)) * 10) / 10);
@@ -54,14 +91,20 @@ export class Pacer {
     if (median <= this.descent.median * HELPED) return;
     // Fewer pixels bought nothing.
     this.scale = Math.max(this.scale, this.descent.scale);
-    this.goal = median;
-    this.accepted = this.patience;
-    this.patience = Math.min(960000, this.patience * 2);
-    this.descent = null;
+    this.accept(median);
   }
   raise() {
-    this.scale = Math.min(1, Math.round(this.scale * 10 + 1) / 10);
+    if (this.scale < 1) this.scale = Math.min(1, Math.round(this.scale * 10 + 1) / 10);
+    else {
+      const k = Object.keys(this.trims).sort((a, b) => this.trims[b] - this.trims[a])[0];
+      this.trims[k]--;
+    }
     this.trial = 10000;
     this.rest = 3000;
+  }
+  // Whether the whole profile suits this hardware, after about a minute's evidence:
+  // 1 to try the next one up on another visit, -1 for the next one down, 0 to stay.
+  get verdict() {
+    return this.spare >= 40 ? 1 : this.short >= 20 ? -1 : 0;
   }
 }

@@ -1,4 +1,4 @@
-import { readGraphics, saveGraphics } from './graphics.js';
+import { readGraphics, rememberProfile, saveGraphics } from './graphics.js';
 import { readSettings, saveSettings } from './settings.js';
 import { readFlight, writeFlight, clearFlight, snapshot, intact } from './saved-flight.js';
 import { View, views } from './view.js';
@@ -405,9 +405,16 @@ class Game {
   pace(ms) {
     const { view, pacer } = this;
     if (view.autoScale === false || document.hidden) return;
-    const next = pacer.add(ms);
+    const next = pacer.add(ms, view.timer.reading);
+    view.trims = pacer.trims;
+    // What a whole flight showed decides where Automatic starts next time.
+    if (pacer.verdict && !this.judged && this.cfg.graphicsMode === 'auto') {
+      this.judged = true;
+      rememberProfile(view.r.getContext(), view.frame.profile, pacer.verdict);
+    }
     if (Math.abs(next - view.scale) < 0.01) return;
     view.scale = next;
+    view.timer.clear();
     view.resize();
   }
   // One bad frame is skipped. A run of them stops the flight and says so, because the
