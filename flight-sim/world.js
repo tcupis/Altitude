@@ -506,6 +506,7 @@ export class World {
         : new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide });
       tile.mesh.material = tile.material;
       tile.photo = result.photo;
+      tile.sea = Boolean(result.data) && result.sea;
       tile.imagery = this.imagery;
       if (initial) this.blendFrom(tile,[{material:this.fallbackMaterial}],5);
       if (previous) {
@@ -546,6 +547,11 @@ export class World {
       tile.trees = details?.trees || 0;
     }
     this.changed = true;
+  }
+
+  // Visible tiles with open sea.
+  get sea() {
+    return [...this.visible].map((key) => this.tiles.get(key)).filter((t) => t.sea && t.material);
   }
 
   // The tile's colour picture as something a plain canvas can draw.

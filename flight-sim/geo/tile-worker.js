@@ -832,6 +832,7 @@ async function makeTile({ z, x, y, id, exclusions, spans = [], runways = [], ima
       data,
       details,
       dem: Boolean(dem),
+      sea: Boolean(layers.water?.some((f) => f.properties.class === 'ocean')),
       vector: vectorResult.status === 'fulfilled',
       photo: Boolean(graded),
     },

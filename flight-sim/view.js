@@ -1,6 +1,9 @@
 import * as T from 'three';
 import { detectGraphicsQuality, profiles } from './graphics.js';
 import { GpuTimer } from './gpu-timer.js';
+import { Ocean, NearSea } from './ocean.js';
+import { NearTrees } from './near-trees.js';
+import { terrainMaterial, terrainUniforms } from './terrain-material.js';
 import { Atmosphere } from './atmosphere.js';
 import { sunDirection, sunlight } from './celestial.js';
 import { NEAR, FAR, createRenderer } from './depth.js';
@@ -180,12 +183,15 @@ export class View {
       this.atmos.restored();
       this.worldShadows?.restored();
       this.shadowKept.stale = true;
+      this.ocean?.restored();
+      this.nearSea?.restored();
       this.onRestored?.();
     });
   }
   initWorld() {
     if (this.world) return;
     this.world = new World(this.scene, this.r.extensions.has('WEBGL_compressed_texture_s3tc') && this.r.extensions.has('WEBGL_compressed_texture_s3tc_srgb'));
+    this.nearTrees = new NearTrees(this.scene);
     this.worldShadows = new WorldShadows(this.scene);
     // Low sun reddens the ground as it does the clouds, and shade turns blue.
     this.scene.light = (f) => {
@@ -447,6 +453,7 @@ export class View {
       const ground = nav.ground(s, this.world),
         agl = s.alt - ground;
       f.groundMSL = ground;
+      if (this.nearTrees.update(f, ground, this.world, this.world.changed)) this.world.changed = true;
       // Drawn by a camera that sees nothing, apart from the picture that uses them.
       if (this.worldShadows.update(f, ground, this.world.changed, dt, (on) => this.world.castScenery(on))) {
         this.r.setRenderTarget(this.speck);
@@ -508,6 +515,7 @@ export class View {
         c.lookAt(0, s.alt + distance * 0.059, 0);
       }
     }
+    if (!preview) this.updateSea(f, s, dt);
     // Outside views keep the aircraft in sight when it flies through cloud.
     const away = c.position.distanceTo(plane.position);
     f.clearing = this.active.imported && this.index !== 1 && away < 900 ? away : 0;
@@ -688,6 +696,23 @@ export class View {
       this.wreckage.wet = wx ? Math.max(wx.wetness || 0, wx.surfaceSnow || 0) : 0;
       this.wreckage.update(s, jet, this.active.exterior, model, this.moving, this.air, f, (lat, lon) => this.world.ground(lat, lon), s.alt - agl, daylight, f.pictureHeight, dt, this.near);
     }
+  }
+  // Waves, where any sea is in view and close enough to show them.
+  updateSea(f, s, dt) {
+    const tiles = f.quality > 0 && s.alt < 9000 ? this.world.sea : [];
+    if (tiles.length) this.ocean ??= new Ocean(this.r);
+    if (!this.ocean) return;
+    this.ocean.update(tiles.length > 0, dt, terrainUniforms.uWind.value, (f.wx?.surfaceSpeed ?? f.windSpeed ?? 8) * 0.514, s.alt < 1200 ? 1 : 3);
+    if (!this.nearSea && tiles.length && this.ocean.supported && s.alt < 1500) {
+      const sea = (this.nearSea = new NearSea(this.r, this.scene, (map, own) => terrainMaterial(map, map, own)));
+      const saved = this.r.getRenderTarget();
+      this.r.setRenderTarget(this.atmos.land);
+      const group = new T.Group().add(sea.sample);
+      Promise.all([this.r.compileAsync(sea.mesh, this.camera, this.scene), this.r.compileAsync(group, this.camera, this.scene)])
+        .catch(() => {}).then(() => (sea.ready = true));
+      this.r.setRenderTarget(saved);
+    }
+    this.nearSea?.update(tiles.length > 0, this.camera.position, f, tiles, dt);
   }
   // Everything on the aircraft that moves and is large enough to change its shadow.
   shadowPose(s) {

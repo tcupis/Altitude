@@ -3,6 +3,7 @@ import { LAYER, VERTEX_DEPTH } from '../depth.js';
 import { terrainUniforms } from '../terrain-material.js';
 import { FAR_SHADOW } from '../shadows.js';
 import { streetDetails } from '../traffic.js';
+import { nearTrees } from '../near-trees.js';
 
 // Opaque screen-door coverage retains depth writes and doesn't require sorting
 // thousands of transparent faces. Each object carries one stable timing offset.
@@ -187,7 +188,11 @@ function crownGeometry() {
   return crown;
 }
 const TREE_VERTEX = `
-  attribute vec4 place, look; attribute vec4 leaf; varying vec3 vLeaf; varying vec3 vTree; varying vec3 vCrown; varying vec3 vCard;`;
+  attribute vec4 place, look; attribute vec4 leaf; varying vec3 vLeaf; varying vec3 vTree; varying vec3 vCrown; varying vec3 vCard; varying float vNear; uniform float uNearTrees;`;
+// Close to the aircraft the detailed trees of near-trees.js take over.
+const GIVE_WAY = `
+  vec3 spot = (modelMatrix*vec4(place.xyz,1.)).xyz;
+  vNear = uNearTrees>0. ? 1.-smoothstep(uNearTrees*.84,uNearTrees,length(vec3(spot.xz,1.15*(spot.y-transition.z)))) : 0.;`;
 const TREE_SHAPE = `
   float turn = look.y*40.+place.x;
   mat2 spin = mat2(cos(turn),sin(turn),-sin(turn),cos(turn));
@@ -225,7 +230,7 @@ function treeMaterials(transition) {
   material.customProgramCacheKey = () => 'woodland';
   material.onBeforeCompile = (shader) => {
     vertexDepth(shader);
-    Object.assign(shader.uniforms, { transition, uSnow: terrainUniforms.uSnow, detailMap: terrainUniforms.detailMap });
+    Object.assign(shader.uniforms, { transition, uSnow: terrainUniforms.uSnow, detailMap: terrainUniforms.detailMap, uNearTrees: nearTrees });
     shader.vertexShader = `uniform vec3 transition; varying float coverage;${TREE_VERTEX}\n` + shader.vertexShader
       .replace('#include <beginnormal_vertex>', `${TO_EYE}
 ${TREE_SHAPE}
@@ -239,6 +244,7 @@ ${TREE_SHAPE}
         float sceneRange = length(vec3(scenePoint.xz,1.15*(scenePoint.y-transition.z)));
         float arrival = look.w;
         ${COVERAGE}
+        ${GIVE_WAY}
         // Deep green to olive, darker for conifers.
         vec3 broad = mix(vec3(.052,.088,.026),vec3(.135,.158,.048),look.y);
         vec3 own = mix(broad,vec3(.028,.052,.026)*(.8+.5*look.y),look.z);
@@ -247,9 +253,10 @@ ${TREE_SHAPE}
         vLeaf = mix(own,pow(leaf.rgb,vec3(2.2))*(.75+.5*look.y),mix(.6,.3,look.z)*lush)*mix(.45,1.2,up);
         vCrown = card ? cardNormal : position-vec3(0.,.45,0.);
         vTree = vec3(position.x*look.x,position.y,position.z*look.x)*place.w+look.y*31.;`);
-    shader.fragmentShader = `uniform float uSnow; uniform sampler2D detailMap; varying float coverage; varying vec3 vLeaf, vTree, vCrown, vCard;\n` + shader.fragmentShader
+    shader.fragmentShader = `uniform float uSnow; uniform sampler2D detailMap; varying float coverage; varying vec3 vLeaf, vTree, vCrown, vCard; varying float vNear;\n` + shader.fragmentShader
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         if(coverage < .999 && coverage <= ${DITHER}) discard;${CARD_CUT}
+        if(vNear > 0. && vNear > ${DITHER}) discard;
         vec3 side = pow(abs(normalize(vCrown))+.001,vec3(3.));
         side /= side.x+side.y+side.z;
         vec4 leaf = texture2D(detailMap,vTree.zy*.11)*side.x+texture2D(detailMap,vTree.xz*.11)*side.y+texture2D(detailMap,vTree.xy*.11)*side.z;
@@ -266,10 +273,12 @@ ${TREE_SHAPE}
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   depth.customProgramCacheKey = () => 'woodland-depth';
   depth.onBeforeCompile = (shader) => {
-    shader.vertexShader = `${TREE_VERTEX}\n` + shader.vertexShader
-      .replace('#include <begin_vertex>', `${TO_LIGHT}\n${TREE_SHAPE}\nvec3 transformed = shaped+place.xyz;`);
-    shader.fragmentShader = `varying vec3 vCard;\n` + shader.fragmentShader
-      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>${CARD_CUT}`);
+    Object.assign(shader.uniforms, { transition, uNearTrees: nearTrees });
+    shader.vertexShader = `uniform vec3 transition;${TREE_VERTEX}\n` + shader.vertexShader
+      .replace('#include <begin_vertex>', `${TO_LIGHT}\n${TREE_SHAPE}\n${GIVE_WAY}\nvec3 transformed = shaped+place.xyz;`);
+    shader.fragmentShader = `varying float vNear; varying vec3 vCard;\n` + shader.fragmentShader
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+        if(vNear >= .5) discard;${CARD_CUT}`);
   };
   return { material, depth };
 }
