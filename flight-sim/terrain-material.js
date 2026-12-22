@@ -287,7 +287,7 @@ vec4 surface0=texture2D(dataMap,vMapUv);
    float row=floor(w.r*9.)*.7;
    float phase=dot(q,vec2(cos(row),sin(row)))*2.4;
    float resolvedRows=1.-smoothstep(1.,3.14,fwidth(phase));
-   diffuseColor.rgb*=1.+sin(phase)*.07*field*close0*resolvedRows;
+   diffuseColor.rgb*=1.+sin(phase)*.04*field*close0*resolvedRows;
   }
  }
  float close1=uGround?1.-smoothstep(260.,1500.,away):0.;
@@ -324,8 +324,9 @@ vec4 surface0=texture2D(dataMap,vMapUv);
    // Taller blades and stones hide what is behind them.
    if(deep>0.)at-=view.xz/max(view.y,.3)*(textureGrad(groundMap,vec3(at,layer),dx*scale,dy*scale).r-.5)*.09*scale*deep;
    vec4 near1=textureGrad(groundMap,vec3(at,layer),dx*scale,dy*scale);
-   // The same pattern much larger hides that the small one repeats.
-   vec4 far1=textureGrad(groundMap,vec3(q.yx*(scale*.1484375),layer),dx.yx*scale*.1484375,dy.yx*scale*.1484375);
+   // A pattern much larger hides that the small one repeats. Grass borrows the soil's:
+   // blades of that size would look like streaks.
+   vec4 far1=textureGrad(groundMap,vec3(q.yx*(scale*.1484375),k==0?1.:layer),dx.yx*scale*.1484375,dy.yx*scale*.1484375);
    // Seen from further off only the larger pattern is left, before the small one shows
    // its repeats.
    float fine=1.-smoothstep(.012,.05,max(length(dx),length(dy))*scale);

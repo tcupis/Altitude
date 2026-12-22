@@ -113,7 +113,7 @@ void main(){
     vec3 sum=vec3(0.);
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
       vec2 c=cell+vec2(float(x),float(y))+.5,off=grid-c;
-      float near=dot(off,off),w=exp(-near*1.9);
+      float near=dot(off,off),w=exp(-near*1.4);
       vec2 t=clamp(c*sourceTexel,sourceTexel*.5,1.-sourceTexel*.5);
       sum+=encodeColour(max(texture2D(source,t).rgb,vec3(0.)))*w;
       total+=w;
@@ -165,7 +165,9 @@ void main(){
   vec3 mean=sum/9.;
   vec3 sigma=sqrt(max(sum2/9.-mean*mean,vec3(0.)));
   // The drawn pixels blur what the history has built up, so give it more room.
-  float room=upscale>1.01?2.1:1.65;
+  // In motion the history is resampled every frame, and small errors would add up.
+  float motion=length((historyUV-uv0)/texel),moving=smoothstep(.3,4.,motion);
+  float room=upscale>1.01?mix(2.1,1.4,moving):1.65;
   lo=min(centre,max(lo,mean-room*sigma));
   hi=max(centre,min(hi,mean+room*sigma));
   // Clip along the colour vector to preserve its hue instead of clipping
@@ -177,7 +179,6 @@ void main(){
   vec3 clipped=box+v/max(1.,max(unit.x,max(unit.y,unit.z)));
   clipped=clamp(clipped,lo,hi);
 
-  float motion=length((historyUV-uv0)/texel);
   float discontinuity=smoothstep(.0015,.012,maxDepth-minDepth);
   float difference=length(old.rgb-centre);
   float reactive=smoothstep(.025,.16,max(0.,difference-1.25*length(sigma)));
@@ -187,7 +188,7 @@ void main(){
   weight*=1.-.55*discontinuity*smoothstep(.25,5.,motion);
   weight*=1.-.92*reactive;
   // A frame whose samples fell elsewhere has little to say about this pixel.
-  if(upscale>1.01)weight=mix(min(weight+.075*old.a,.985),weight,max(known,reactive));
+  if(upscale>1.01)weight=mix(min(weight+mix(.075,.02,moving)*old.a,.985),weight,max(known,reactive));
   gl_FragColor=vec4(decodeColour(mix(centre,clipped,weight)),alpha);
 }
 `;
