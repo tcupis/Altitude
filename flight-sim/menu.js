@@ -27,54 +27,57 @@ export class StartMenu {
     this.code = 'EGLL';
     this.spots = {};
     const input = $('placeSearch'), box = $('places');
+    $('planes').onclick = e => {
+      const type = e.target.closest('[data-plane]')?.dataset.plane;
+      if (type && type !== game.type) game.choose(type);
+    };
+    // The region only narrows what is listed while browsing. A search covers the world.
     $('continent').onchange = () => {
-      const name = $('continent').value;
-      const airports = this.groups.get(name);
-      this.pick(this.sight ? this.sights().find(p => p.continent === name) :
-        airports.find(a => a.ends.some(e => e.length >= LENGTHS[this.g.type].ground)) || airports[0]);
-      input.focus();
+      this.region = $('continent').value;
+      input.value = '';
+      this.results();
     };
     $('startMode').onclick = e => {
-      const mode = e.target.closest('[data-mode]')?.dataset.mode;
-      if (!mode) return;
-      this.mode = mode;
-      if (mode === 'ground') this.sight = null;
-      this.render();
-    };
-    $('airMode').onclick = e => {
-      const kind = e.target.closest('[data-air]')?.dataset.air;
+      const kind = e.target.closest('[data-mode]')?.dataset.mode;
       if (!kind) return;
+      this.mode = kind === 'ground' ? 'ground' : 'air';
       if (kind === 'sight') {
-        const continent = $('continent').value;
-        const sights = this.sights();
-        this.sight = sights.find(p => p === this.lastSight && p.continent === continent)
-          || sights.find(p => p.continent === continent) || sights[0];
+        const near = region(this.g.nav.airports.get(this.code)), sights = this.sights();
+        this.sight = sights.find(p => p === this.lastSight) || sights.find(p => p.continent === near) || sights[0];
       } else this.sight = null;
       this.render();
     };
     input.onfocus = () => {
+      if (!$('picker').hidden) return;
       input.value = '';
+      this.region = this.here;
       this.results();
     };
     input.oninput = () => this.results();
     input.onkeydown = e => {
       if (e.key === 'Enter') box.querySelector('button')?.click();
-      if (e.key === 'Escape') input.blur();
+      if (e.key === 'Escape') this.dismiss();
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         box.querySelector('button')?.focus();
       }
     };
     box.onkeydown = e => {
-      if (e.key === 'Escape') e.target.blur();
+      if (e.key === 'Escape') this.dismiss();
       if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
         (e.key === 'ArrowUp' ? e.target.previousElementSibling || input : e.target.nextElementSibling)?.focus();
       }
     };
+    $('placeDone').onclick = () => this.dismiss();
     $('placeBox').onfocusout = e => {
-      if (!$('placeBox').contains(e.relatedTarget)) this.close();
+      // On a phone the list fills the screen and stays when the keyboard is put away.
+      if (!$('placeBox').contains(e.relatedTarget) && !this.sheet) this.close();
     };
+    // Clicking beside the list does not always move the focus.
+    document.addEventListener('pointerdown', e => {
+      if (!$('picker').hidden && !this.sheet && !$('placeBox').contains(e.target)) this.dismiss();
+    });
     box.onmousedown = e => e.preventDefault();
     box.onclick = e => {
       const b = e.target.closest('button');
@@ -89,6 +92,17 @@ export class StartMenu {
       }
     };
   }
+  // The list covers the screen on touch devices (see #placeBox.open in ui.css).
+  get sheet() {
+    return matchMedia('(pointer: coarse)').matches;
+  }
+  get here() {
+    return this.sight?.continent || region(this.g.nav.airports.get(this.code));
+  }
+  dismiss() {
+    document.activeElement?.blur();
+    this.close();
+  }
   sights() {
     return AIR_STARTS.filter(p => !p.code && p[this.g.type]);
   }
@@ -99,7 +113,7 @@ export class StartMenu {
       this.mode = 'air';
       this.lastSight = p;
     }
-    document.activeElement?.blur();
+    this.dismiss();
     this.render();
   }
   get place() {
@@ -124,24 +138,33 @@ export class StartMenu {
   }
   close() {
     const input = $('placeSearch'), a = this.g.nav.airports.get(this.code);
-    input.placeholder = this.sight ? 'Search scenic flights' : 'Search city, airport or code';
+    input.placeholder = this.sight ? 'Landmark, city or landscape' : 'City, airport or code';
     input.value = this.sight?.name || (a.iata || a.code) + ' · ' + this.place.name;
     input.setAttribute('aria-expanded', 'false');
-    $('places').hidden = true;
+    $('picker').hidden = $('placeDone').hidden = true;
+    $('placeBox').classList.remove('open');
   }
   results() {
     const input = $('placeSearch'), box = $('places'), text = input.value.trim();
-    const group = $('continent').value;
     // Keep short strips available by explicit search, but lead with fields
     // that can accommodate the selected aircraft when browsing.
     const query = plain(text);
-    const items = this.sight ? this.sights().filter(p => query
+    const sights = this.sights();
+    const names = Object.keys(countries).filter(name => this.sight
+      ? sights.some(p => p.continent === name) : this.groups.get(name).length);
+    if (!names.includes(this.region)) this.region = this.here;
+    $('continent').replaceChildren(...names.map(name => new Option(name, name)));
+    $('continent').value = this.region;
+    $('regionRow').hidden = !!query;
+    const items = this.sight ? sights.filter(p => query
       ? plain([p.name, p.note, p.group, p.continent].join(' ')).includes(query)
-      : p.continent === group) :
-      text ? this.g.nav.search(text, 50, a => region(a) === group) :
-        this.groups.get(group).filter(a => a.code === this.code || a.ends.some(e => e.length >= LENGTHS[this.g.type].air));
+      : p.continent === this.region) :
+      query ? this.g.nav.search(text, 50) :
+        this.groups.get(this.region).filter(a => a.code === this.code || a.ends.some(e => e.length >= LENGTHS[this.g.type].air));
     box.replaceChildren();
-    box.hidden = false;
+    $('picker').hidden = false;
+    $('placeDone').hidden = !this.sheet;
+    $('placeBox').classList.add('open');
     input.setAttribute('aria-expanded', 'true');
     let count = 0;
     const more = () => {
@@ -183,15 +206,8 @@ export class StartMenu {
     if (this.sight && !this.sight[this.g.type]) {
       this.sight = sights.find(p => p.continent === this.sight.continent) || sights[0];
     }
-    const names = Object.keys(countries).filter(name => this.sight
-      ? sights.some(p => p.continent === name) : this.groups.get(name).length);
-    $('continent').replaceChildren(...names.map(name => new Option(name, name)));
-    $('continent').value = this.sight?.continent || region(airports.get(this.code));
-    $('placeBox').querySelector('label').textContent = this.sight ? 'Flyover' : 'Airport';
-    $('airMode').hidden = this.mode !== 'air';
-    for (const b of $('airMode').children) {
-      b.setAttribute('aria-pressed', b.dataset.air === (this.sight ? 'sight' : 'approach'));
-    }
+    $('placeBox').querySelector('label').textContent = this.sight ? 'Place' : 'Airport';
+    for (const b of $('planes').children) b.setAttribute('aria-pressed', b.dataset.plane === this.g.type);
     $('flyover').hidden = !this.sight;
     if (this.sight) {
       const [alt] = this.sight[this.g.type];
@@ -199,11 +215,9 @@ export class StartMenu {
       $('sightInfo').textContent = [this.sight.group, metres(alt), String(this.sight.heading).padStart(3, '0') + '\u00b0'].join(' \u00b7 ');
     }
     for (const b of $('startMode').children) {
-      const on = b.dataset.mode === this.mode;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-pressed', on);
+      b.setAttribute('aria-pressed', b.dataset.mode === (this.sight ? 'sight' : this.mode === 'air' ? 'approach' : 'ground'));
     }
-    if (document.activeElement === $('placeSearch')) this.results();
+    if (!$('picker').hidden) this.results();
     else this.close();
     this.renderSpot();
   }
@@ -213,10 +227,10 @@ export class StartMenu {
     const air = this.mode === 'air', a = this.g.nav.airports.get(this.code);
     const parking = !air && (a.size > 0 ? 'Gate' : this.g.type === 'c172' && 'Parking');
     const key = this.mode + this.code;
-    const options = this.ends().map(e => new Option((air ? 'Approach ' : 'Runway ') + e.end + ' · ' + metres(e.length), e.end));
+    const options = this.ends().map(e => new Option('Runway ' + e.end + ' · ' + metres(e.length), e.end));
     if (parking) options.push(new Option(parking + ' · Engines running', 'stand'), new Option(parking + ' · Cold and dark', 'gate'));
     if (!options.some(o => o.value === this.spots[key])) delete this.spots[key];
-    $('spotField').querySelector('label').textContent = air ? 'Final approach' : 'Runway or parking';
+    $('spotField').querySelector('label').textContent = air ? 'Landing runway' : 'Runway or parking';
     $('spot').replaceChildren(...options);
     $('spot').value = this.spots[key] || this.choice().end.end;
   }

@@ -134,6 +134,51 @@ const server = http.createServer((req, res) => {
       const now = await page.evaluate(() => ({ type: sim.type, dest: sim.nav.dest.id }));
       assert.deepEqual(now, left);
     });
+    await step('a phone flies by thumb and by tilt', async () => {
+      await page.close();
+      const phone = await browser.newContext({ viewport: { width: 740, height: 360 }, hasTouch: true, isMobile: true });
+      await phone.route('**/*', (route) => (new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort()));
+      page = await phone.newPage();
+      page.setDefaultTimeout(60000);
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(base);
+      await page.waitForFunction(() => window.sim?.view.active?.imported && sim.frames > 2);
+      await page.evaluate(() => { sim.view.autoScale = false; sim.view.scale = 0.3; sim.view.resize(); });
+      await page.tap('#launch');
+      await page.waitForFunction(() => sim.playing && !sim.staging);
+      // Every control is on the screen, and none covers another.
+      const clash = await page.evaluate(() => {
+        const boxes = ['#where', '#hud', '#tools', '#hints', '#stick', '#rudder', '#levers', '#power'].map((q) => [q, document.querySelector(q).getBoundingClientRect()]);
+        return boxes.flatMap(([a, r], i) => [
+          ...(r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight || !r.width ? [a + ' is cut off'] : []),
+          ...boxes.slice(i + 1).filter(([, q]) => r.left < q.right - 1 && q.left < r.right - 1 && r.top < q.bottom - 1 && q.top < r.bottom - 1).map(([b]) => a + ' covers ' + b),
+        ]);
+      });
+      assert.deepEqual(clash, []);
+      // Two thumbs at once: stick and power.
+      const at = (q, x, y) => page.evaluate(([q, x, y]) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + r.width * x, y: r.y + r.height * y }; }, [q, x, y]);
+      const hands = await phone.newCDPSession(page);
+      const stick = { ...(await at('#stick', 0.95, 0.5)), id: 1 }, power = { ...(await at('#power', 0.5, 0.02)), id: 2 };
+      await hands.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [stick, power] });
+      await page.waitForFunction(() => sim.input.analog.roll > 0.5 && sim.input.throttle === 1);
+      await hands.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForFunction(() => Math.abs(sim.input.analog.roll) < 0.1);
+      assert.equal(await page.evaluate(() => sim.input.throttle), 1, 'power stays where it was put');
+      // The sensor answers, so tilt takes over from the stick.
+      const tilt = (beta, gamma) => page.evaluate(([beta, gamma]) => {
+        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }));
+      }, [beta, gamma]);
+      const grip = await page.evaluate(() => (screen.orientation.angle === 90 ? [0, -45] : screen.orientation.angle === 270 ? [0, 45] : [45, 0]));
+      await tilt(...grip);
+      await page.waitForFunction(() => sim.touch.tilting && sim.touch.level.lean !== null);
+      assert.ok(Math.abs(await page.evaluate(() => sim.touch.read(sim.s).roll)) < 0.01, 'the first grip counts as level');
+      await tilt(grip[0] + (grip[1] ? 25 : 0), grip[1] || 25);
+      const banked = await page.evaluate(() => sim.touch.read(sim.s));
+      assert.ok(Math.abs(banked.roll) > 0.3, 'tilting banks');
+      assert.deepEqual(await page.evaluate(() => { const { pitch, roll } = sim.touch.read({ ap: true }); return [pitch, roll]; }), [0, 0], 'the autopilot is not disturbed');
+      if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'phone.png') });
+      await phone.close();
+    });
     assert.deepEqual(errors, []);
     console.log('Browser checks passed.');
   } finally {
