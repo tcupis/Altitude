@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { canvas, text, path, circle, attitude, halo } from './aircraft.js';
 import { finishCessna } from './models.js';
+import { canvases, finished } from './pictures.js';
+import { shadowTarget } from './shadows.js';
 
 // C172 flight deck built from the interior of the imported model. The model
 // supplies the panel, switches, yokes and trim; this file lays live instruments
@@ -97,7 +99,8 @@ export function fitCessna(root, controls, skin) {
 
   // --- Dials -----------------------------------------------------------------
   const faces = [];
-  const disc = (x, y, z, r, paint) => {
+  // kept: the face is painted again and again.
+  const disc = (x, y, z, r, paint, kept = false) => {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.x = TILT;
@@ -107,7 +110,7 @@ export function fitCessna(root, controls, skin) {
     t.ctx.fillRect(0, 0, 512, 512);
     paint?.(t.ctx);
     t.texture.anisotropy = 16;
-    t.texture.needsUpdate = true;
+    if (!kept) finished(t.texture);
     const m = flat(t.texture);
     faces.push(m);
     const face = new THREE.Mesh(new THREE.CircleGeometry(r, 64), m);
@@ -205,7 +208,7 @@ export function fitCessna(root, controls, skin) {
   moving.push((s) => (asiHand.rotation.z = -speed(Math.max(0, s.ias || 0)) * DEG));
 
   // Attitude: redrawn horizon behind a fixed aircraft symbol.
-  const ai = disc(-0.2243, 0.2367, -0.5965, 0.0379);
+  const ai = disc(-0.2243, 0.2367, -0.5965, 0.0379, null, true);
   instruments.push({
     phase: 0,
     draw: (s) => {
@@ -236,17 +239,17 @@ export function fitCessna(root, controls, skin) {
     window0.position.set(0.0172, 0, 0.0008);
     dial.g.add(window0);
     faces.push(window0.material);
-    let shown = '';
+    let shown;
     moving.push((s) => {
       const ft = (s.alt || 0) / 0.3048;
       hundred.rotation.z = (-(ft % 1000) / 1000) * 2 * Math.PI;
       thousand.rotation.z = (-(ft % 10000) / 10000) * 2 * Math.PI;
       ten.rotation.z = (-ft / 100000) * 2 * Math.PI;
-      if (shown === '29.92') return;
-      shown = '29.92';
+      if (shown === canvases.epoch) return;
+      shown = canvases.epoch;
       baro.ctx.fillStyle = '#050607';
       baro.ctx.fillRect(0, 0, 96, 40);
-      text(baro.ctx, shown, 48, 21, 30, INK, 'center', 'bold');
+      text(baro.ctx, '29.92', 48, 21, 30, INK, 'center', 'bold');
       baro.texture.needsUpdate = true;
     });
   };
@@ -268,8 +271,7 @@ export function fitCessna(root, controls, skin) {
     t.ctx.fillStyle = '#c3281e';
     t.ctx.fillRect(0, 0, 96, 48);
     text(t.ctx, 'NAV', 48, 26, 36, INK, 'center', 'bold');
-    t.texture.needsUpdate = true;
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(dial.r * 0.26, dial.r * 0.13), flat(t.texture));
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(dial.r * 0.26, dial.r * 0.13), flat(finished(t.texture)));
     flag.position.set(dial.r * -0.26, dial.r * -0.24, 0.001);
     faces.push(flag.material);
     dial.g.add(flag);
@@ -333,8 +335,7 @@ export function fitCessna(root, controls, skin) {
     card.ctx.restore();
   }
   card.texture.anisotropy = 8;
-  card.texture.needsUpdate = true;
-  hi.face.material.map = card.texture;
+  hi.face.material.map = finished(card.texture);
   const bug = new THREE.Mesh(new THREE.PlaneGeometry(hi.r * 0.16, hi.r * 0.08), new THREE.MeshBasicMaterial({ color: 0xe8692c }));
   const bugArm = new THREE.Group();
   bug.position.set(0, hi.r * 0.93, 0.0012);
@@ -579,8 +580,7 @@ export function fitCessna(root, controls, skin) {
     t.ctx.fillStyle = '#1b1a19';
     t.ctx.fillRect(0, 0, 4096, 48);
     text(t.ctx, value, t.texture.image.width / 2, 26, 36, INK, 'center', 'bold');
-    t.texture.needsUpdate = true;
-    const m = new THREE.MeshStandardMaterial({ map: t.texture, roughness: 0.8 });
+    const m = new THREE.MeshStandardMaterial({ map: finished(t.texture), roughness: 0.8 });
     lit.push(m);
     const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
     p.position.set(x, y, z);
@@ -699,9 +699,11 @@ export function fitCessna(root, controls, skin) {
     m.rotation.x = TILT;
     m.userData.action = action;
     deck.add(m);
-    let was = false;
+    let was = false, painted = canvases.epoch;
     control(action, hit(action, x, 0.0433, -0.573, 0.0172, 0.0125, 0.006), (on) => {
-      if (on !== was) paint((was = on));
+      if (on === was && painted === canvases.epoch) return;
+      painted = canvases.epoch;
+      paint((was = on));
     });
   });
   hit('fms', 0.1006, 0.1858, -0.585, 0.077, 0.05, 0.006);
@@ -745,8 +747,7 @@ export function fitCessna(root, controls, skin) {
   }
   strip.texture.wrapS = THREE.RepeatWrapping;
   strip.texture.anisotropy = 8;
-  strip.texture.needsUpdate = true;
-  const cardFace = flat(strip.texture);
+  const cardFace = flat(finished(strip.texture));
   faces.push(cardFace);
   const rose = new THREE.Mesh(new THREE.CylinderGeometry(0.0235, 0.0235, 0.03, 48, 1, true), cardFace);
   compass.add(rose);
@@ -769,6 +770,7 @@ export function fitCessna(root, controls, skin) {
   const sunlight = new THREE.DirectionalLight(0xfff1dc, 0);
   sunlight.target.position.set(0, 0.2, -0.1);
   sunlight.shadow.mapSize.set(2048, 2048);
+  sunlight.castShadow = true; // always, as in aircraft.js
   Object.assign(sunlight.shadow.camera, { left: -1.5, right: 1.5, top: 1.5, bottom: -1.5, near: 0.2, far: 12 });
   sunlight.shadow.bias = -0.0008;
   sunlight.shadow.normalBias = 0.006;
@@ -776,6 +778,7 @@ export function fitCessna(root, controls, skin) {
   sunlight.shadow.autoUpdate = false;
   deck.add(sunlight, sunlight.target);
   const drawn = new THREE.Vector3();
+  let epoch;
 
   // Interior light: daylight through the windows, or red-white panel flood at night.
   const sky = new THREE.HemisphereLight(0xdceeff, 0x8a7a66, 1.1),
@@ -796,11 +799,14 @@ export function fitCessna(root, controls, skin) {
       const { sun, beam = 0 } = deck.userData;
       sky.intensity = 0.03 + (3.1 - 0.9 * beam) * day;
       sunlight.intensity = 4.4 * beam;
-      sunlight.castShadow = beam > 0.02;
+      sunlight.shadow.intensity = beam > 0.02 ? 1 : 0;
       if (sun && beam > 0.02) {
         sunlight.position.copy(sunlight.target.position).addScaledVector(sun, 8);
-        if (drawn.distanceToSquared(sun) > 4e-6) {
+        if (deck.userData.moved || drawn.distanceToSquared(sun) > 4e-6 || !sunlight.shadow.map || epoch !== canvases.epoch) {
+          deck.userData.moved = false;
           drawn.copy(sun);
+          epoch = canvases.epoch;
+          if (!sunlight.shadow.map) shadowTarget(sunlight.shadow);
           sunlight.shadow.needsUpdate = true;
         }
       }

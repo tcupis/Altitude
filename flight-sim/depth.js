@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { GpuMemory } from './gpu-memory.js';
+import { Gate } from './gate.js';
 
 // Scene depth. Where the browser allows it, depth is stored reversed in floating
 // point: near the eye is 1, the far plane 0. That is precise at every range and,
@@ -51,17 +53,29 @@ T.ShaderChunk.depth_frag = T.ShaderLib.depth.fragmentShader = DEPTH_SHADER.repla
 );
 if (T.ShaderLib.depth.fragmentShader === DEPTH_SHADER) console.warn('Shadow depth is unavailable in this three.js build');
 
+// The browser gives no graphics. The message says why, in its own words.
+export class NoGraphics extends Error {}
+
 // ?logdepth forces the older format, for testing.
 // first: called with the bare context, before the renderer takes it over.
 export function createRenderer(canvas, first) {
   // Only one full-screen picture is ever drawn to the canvas itself, so it needs
   // neither antialiasing nor depth of its own.
+  let words = 'WebGL 2 is not available';
+  canvas.addEventListener('webglcontextcreationerror', (e) => (words = e.statusMessage || words), { once: true });
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
-  if (!gl) throw new Error('WebGL 2 is not available');
+  if (!gl || gl.isContextLost()) throw new NoGraphics(words);
+  const memory = new GpuMemory(gl);
+  canvas.addEventListener('webglcontextlost', () => memory.lost());
   first?.(gl);
   const forced = new URLSearchParams(location.search).has('logdepth'),
     reversed = !forced && Boolean(gl.getExtension('EXT_clip_control'));
   const r = new T.WebGLRenderer({ canvas, context: gl, logarithmicDepthBuffer: !reversed, reverseDepthBuffer: reversed });
+  r.memory = memory;
+  const gate = (r.gate = new Gate(r, memory));
+  canvas.addEventListener('webglcontextrestored', () => gate.restored());
+  // Asking after every program whether it compiled holds the page up. Tests want to know.
+  r.debug.checkShaderErrors = /[?&](test|debug)/.test(location.search);
   // three r170 asks for the wrong clip range and leaves the clear value at the near plane.
   const reverse = () => {
     const clip = gl.getExtension('EXT_clip_control'),

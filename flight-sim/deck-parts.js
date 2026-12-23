@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as kit from './aircraft.js';
+import { finished } from './pictures.js';
 
 // Shapes and panel printing shared by the parts of the A380 flight deck.
 export const INK = '#eef2f3',
@@ -16,7 +17,10 @@ export class Pen {
     this.w = w;
     this.h = h;
     this.k = ppm;
-    const size = [Math.round(w * ppm), Math.round(h * ppm)];
+    // Whole blocks of four pixels, so that the print can be compressed.
+    const size = [w, h].map((v) => Math.max(4, 4 * Math.round((v * ppm) / 4)));
+    this.kx = size[0] / w;
+    this.ky = size[1] / h;
     this.face = kit.canvas(...size);
     this.ink = kit.canvas(...size);
   }
@@ -28,15 +32,15 @@ export class Pen {
       this.ctx.fillRect(0, 0, t.ctx.canvas.width, t.ctx.canvas.height);
       draw(this);
       t.texture.anisotropy = 8;
-      t.texture.needsUpdate = true;
+      finished(t.texture);
     }
     return this;
   }
   x(v) {
-    return (v + this.w / 2) * this.k;
+    return (v + this.w / 2) * this.kx;
   }
   y(v) {
-    return (this.h / 2 - v) * this.k;
+    return (this.h / 2 - v) * this.ky;
   }
   /** Capitals `mm` high or so, one line per newline. */
   text(value, x, y, mm = 4, align = 'center') {

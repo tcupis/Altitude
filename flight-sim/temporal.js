@@ -342,6 +342,12 @@ export class Temporal {
     return true;
   }
 
+  // The picture being drawn will not be shown, and must not be built upon.
+  skip() {
+    if (this.active) this.restore();
+    this.valid = false;
+  }
+
   restore() {
     this.camera.projectionMatrix.copy(this.projection);
     this.camera.projectionMatrixInverse.copy(this.projection).invert();

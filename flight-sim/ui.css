@@ -1866,6 +1866,21 @@ summary::marker {
   color: #fff;
   font-weight: 600;
 }
+.news {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border-radius: var(--r);
+  background: var(--raised);
+}
+#content textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #66727c;
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--text);
+  font: 12px/1.45 monospace;
+}
 .pause-tools,
 .pause-exit {
   display: grid;

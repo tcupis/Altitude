@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as kit from './aircraft.js';
+import { finished } from './pictures.js';
 import { pad, post } from './deck-parts.js';
 
 // What makes the A380 flight deck look lived in and bolted together: seams, screws and
@@ -10,13 +11,12 @@ const TAU = Math.PI * 2;
 
 /** A printed card or placard, lit like everything else in the room. */
 export function card(w, h, ppm, draw, paper = '#e9e6dc') {
-  const t = kit.canvas(Math.round(w * ppm), Math.round(h * ppm));
+  const t = kit.canvas(4 * Math.round((w * ppm) / 4), 4 * Math.round((h * ppm) / 4));
   t.ctx.fillStyle = paper;
   t.ctx.fillRect(0, 0, t.ctx.canvas.width, t.ctx.canvas.height);
   draw(t.ctx, t.ctx.canvas.width, t.ctx.canvas.height);
   t.texture.anisotropy = 8;
-  t.texture.needsUpdate = true;
-  return new THREE.MeshStandardMaterial({ map: t.texture, roughness: 0.82, side: THREE.DoubleSide });
+  return new THREE.MeshStandardMaterial({ map: finished(t.texture), roughness: 0.82, side: THREE.DoubleSide });
 }
 const cord = (parent, points, r, material, steps = 40) => {
   const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), steps, r, 7), material);
@@ -62,8 +62,7 @@ export function cloth() {
   texture.generateMipmaps = true;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.anisotropy = 8;
-  texture.needsUpdate = true;
-  return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.94 });
+  return new THREE.MeshStandardMaterial({ map: finished(texture), roughness: 0.94 });
 }
 
 /** Seams, harness and the handles under the seat. */

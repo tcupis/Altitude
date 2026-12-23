@@ -5,7 +5,7 @@ import { buildBuildings, CLASS, inRing } from './buildings.js';
 import { solidBuffers } from './solids.js';
 import { planRoads, buildBridges, lampArray, bridged } from './roads.js';
 import { decodeTile } from './mvt.js';
-import { terrainPhoto } from './imagery.js';
+import { easel, terrainPhoto } from './imagery.js';
 import { airfieldGround } from './airfield-ground.js';
 import { buildAirfield } from './airfield.js';
 import { waterMask } from './water.js';
@@ -124,8 +124,8 @@ async function fetchDEM(z, x, y) {
   }
   if (!result) result = await response(`${TERRARIUM}${key}.png`);
   const bitmap = await createImageBitmap(await result.blob());
-  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = easel(bitmap.width, bitmap.height),
+    { canvas } = ctx;
   ctx.drawImage(bitmap, 0, 0);
   bitmap.close();
   const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -289,11 +289,11 @@ function runwayWidth(line, space, runways) {
 
 function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, aerial, runways = [], compress = false) {
   const size = z === 14 ? 1024 : z >= 10 ? 512 : 256;
-  const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d', { willReadFrequently: compress });
+  const ctx = easel(size, size),
+    { canvas } = ctx;
   const baseSize = 128;
-  const base = new OffscreenCanvas(baseSize, baseSize),
-    baseCtx = base.getContext('2d');
+  const baseCtx = easel(baseSize, baseSize),
+    base = baseCtx.canvas;
   const pixels = baseCtx.createImageData(baseSize, baseSize);
   const sea = baseCtx.createImageData(baseSize, baseSize);
   let seaPixels = 0;
@@ -421,8 +421,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
   ctx.globalAlpha = 1;
   ctx.restore();
   // A fine-grained, low-contrast colour breakup removes the flat map appearance.
-  const noiseCanvas = new OffscreenCanvas(128, 128),
-    noiseCtx = noiseCanvas.getContext('2d');
+  const noiseCtx = easel(128, 128);
   const grain = noiseCtx.createImageData(128, 128);
   for (let i = 0; i < grain.data.length; i += 4) {
     const shade = random() > 0.5 ? 255 : 0;
@@ -430,7 +429,7 @@ function paintTerrain(z, x, y, space, rawHeights, layers, hasDEM, photo, lamps, 
     grain.data[i + 3] = Math.round(random() * (photo ? 7 : 22));
   }
   noiseCtx.putImageData(grain, 0, 0);
-  ctx.fillStyle = ctx.createPattern(noiseCanvas, 'repeat');
+  ctx.fillStyle = ctx.createPattern(noiseCtx.canvas, 'repeat');
   ctx.fillRect(0, 0, size, size);
   const data = paintData(z, x, y, space, size >> 1, layers, seaPixels ? sea : null, lamps);
   if (compress) return { levels: compressPicture(ctx.getImageData(0, 0, size, size).data, size, size), data };
@@ -445,8 +444,7 @@ const GLOW = { motorway: 210, trunk: 190, primary: 170, secondary: 135, tertiary
 // B vegetation on land (255 wood, 170 grass, 110 fields, 60 built-up),
 // over water B is shore distance (0-.35 inland, .60-1 ocean).
 function paintData(z, x, y, space, size, layers, sea, lamps) {
-  const canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d');
+  const ctx = easel(size, size);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, size, size);
   const blue = (v) => (v ? `rgb(0,0,${v})` : null);
@@ -472,15 +470,14 @@ function paintData(z, x, y, space, size, layers, sea, lamps) {
   if (lamps?.length) {
     const r = Math.max(2.5, (19 / space.span) * size),
       n = 32,
-      pool = new OffscreenCanvas(n, n),
-      p = pool.getContext('2d'),
+      p = easel(n, n),
       g = p.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
     for (const [at, v] of [[0, 1], [0.2, 0.86], [0.45, 0.45], [0.7, 0.15], [1, 0]]) g.addColorStop(at, `rgba(0,190,0,${v})`);
     p.fillStyle = g;
     p.fillRect(0, 0, n, n);
-    for (const l of lamps) ctx.drawImage(pool, l.road[0] * size - r, l.road[1] * size - r, r * 2, r * 2);
+    for (const l of lamps) ctx.drawImage(p.canvas, l.road[0] * size - r, l.road[1] * size - r, r * 2, r * 2);
   }
-  return canvas.transferToImageBitmap();
+  return ctx.canvas.transferToImageBitmap();
 }
 
 // Land-use raster: which class, building or road covers a point of the tile.
@@ -494,8 +491,7 @@ const CODE = {
 const COVER = { wood: USE.wood, grass: USE.park, farmland: USE.field };
 function landRaster(space, layers) {
   const size = 512,
-    canvas = new OffscreenCanvas(size, size),
-    ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx = easel(size, size);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, size, size);
   const code = (v) => (v ? `rgb(${v * 20},0,0)` : null);
@@ -549,8 +545,7 @@ function landRaster(space, layers) {
 function photoTrees(canvas) {
   const n = 256,
     read = (size) => {
-      const c = new OffscreenCanvas(size, size),
-        ctx = c.getContext('2d', { willReadFrequently: true });
+      const ctx = easel(size, size);
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(canvas, 0, 0, size, size);
       return ctx.getImageData(0, 0, size, size).data;

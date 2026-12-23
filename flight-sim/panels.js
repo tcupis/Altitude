@@ -1,6 +1,7 @@
 import { cities, leg, DEG, NM, clamp, bestEnd } from './navigation.js';
 import { icon } from './icons.js';
 import { profiles, saveGraphics } from './graphics.js';
+import { clock, REFUSED, reloading } from './recovery.js';
 import { tileXY } from './geo/geodesy.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
@@ -173,7 +174,7 @@ export class Panels {
     this.content.addEventListener('click', (e) => this.click(e.target.closest('button')));
   }
   close() {
-    if (this.name === 'graphics' && this.g.view.lost) return; // nothing to go back to yet
+    if (this.name === 'graphics' && (this.g.view.lost || this.g.view.returning)) return; // nothing to go back to yet
     if (this.name === 'fault') this.g.recover();
     if (this.backToPause) {
       this.open('pause');
@@ -192,7 +193,8 @@ export class Panels {
     this.g.touch.ready();
     if (this.g.playing) this.g.hud();
   }
-  open(name) {
+  // note: something to say above the pause menu.
+  open(name, note = '') {
     // Drawing the same panel again keeps its open parts and its place.
     const again = this.modal.open && this.name === name,
       unfolded = again ? [...this.content.querySelectorAll('details[open]')].map((d) => d.id) : [],
@@ -208,6 +210,7 @@ export class Panels {
     const close = $('close');
     close.setAttribute('aria-label', this.backToPause ? 'Back to pause menu' : 'Close');
     close.innerHTML = '<i>' + icon(this.backToPause ? 'left' : 'close') + '</i>';
+    close.hidden = name === 'graphics'; // there is nothing to go back to yet
     this.modal.classList.toggle('paused', name === 'pause');
     g.paused = !live && g.playing;
     if (g.paused) g.touch.rest();
@@ -244,7 +247,8 @@ export class Panels {
           check('temporal','Temporal anti-aliasing',c.temporal) +
           check('reflections','Scenery and wet reflections',c.reflections) +
           check('multisampling','4× multisampling',c.multisampling) +
-          '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small>') +
+          '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small>' +
+          (g.losses.list.length ? '<p>The browser has interrupted the graphics lately. The report says when, and what they were doing.</p><button class="minor" id="copyReport">Copy report</button>' : '')) +
         done;
     if (name === 'flight' || name === 'weather') {
       if (name === 'flight')
@@ -356,6 +360,7 @@ export class Panels {
         disclaimer = '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>';
       if (name === 'pause') {
         html =
+          (note && '<div class="news">' + note + '</div>') +
           '<button id="done" class="primary">Resume flight</button>' +
           '<div class="pause-tools">' + open('settings', 'Settings') + open('controls', 'Controls') + '</div>' +
           '<div class="pause-exit">' + actions + '</div>' +
@@ -381,8 +386,8 @@ export class Panels {
       html = name === 'fault'
         ? '<div class="alert">The simulator stopped after repeated errors.</div><p>Try again first. If it stops again, reload the page.' + kept + '</p>' +
           '<div class="switches"><button id="done">Try again</button><button id="reload">Reload page</button></div>'
-        : '<p>The browser has reset the graphics card connection. This usually clears by itself in a few seconds.</p><p>If it does not, reload the page. A lower graphics quality can help.' + kept + '</p>' +
-          '<button id="reload" class="primary">Reload page</button>';
+        : '<p id="news" role="status"></p>' + (kept && '<p>' + kept + '</p>') +
+          '<div class="switches"><button id="reload">Reload page</button><button id="copyReport">Copy report</button></div>';
     }
     if (name === 'systems') {
       const buttons = (items) => '<div class="switches">' + items.map(([a, b]) => cmd(a, b)).join('') + '</div>';
@@ -483,6 +488,7 @@ export class Panels {
     this.content.innerHTML = html;
     for (const id of unfolded) if ($(id)) $(id).open = true;
     if (name === 'settings') this.showQuality(g.view.frame.profile, c.graphicsMode === 'auto');
+    if (name === 'graphics') this.graphicsNews();
     this.runwayList();
     this.results();
     if ($('devices'))
@@ -501,6 +507,19 @@ export class Panels {
     this.refresh();
     this.modal.scrollTop = place;
     if (g.playing) g.hud();
+  }
+  // What is happening to the graphics, once a second until they are back.
+  graphicsNews() {
+    if (this.name !== 'graphics') return;
+    const { view } = this.g, { recovery } = view, { refused, seconds, wait } = recovery;
+    $('news').innerHTML = view.returning
+      ? 'The graphics are back. Getting the picture ready…'
+      : refused
+        ? REFUSED + ' The game goes on by itself <b>' + (wait ? 'in ' + clock(wait) + ' at the latest' : 'as soon as it can') + '</b>.<br>' + reloading()
+        : seconds < 15
+          ? 'The browser has reset its connection to the graphics card. It usually returns by itself within seconds.'
+          : 'The browser has not returned the graphics yet. The game keeps asking. If this lasts, close the browser completely and open it again.';
+    $('reload').hidden = refused; // the browser would refuse that as well
   }
   ready() {
     if (this.modal.open) this.results();
@@ -569,6 +588,21 @@ export class Panels {
     $('qualityHint').textContent = profile.quality === 0
       ? 'Shadows, bloom, reflections and anti-aliasing require Balanced or higher.'
       : profile.msaa ? '' : 'Multisampling requires Detailed or High.';
+  }
+  async copyReport(button) {
+    const text = this.g.losses.report();
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = 'Report copied';
+    } catch {
+      // Not allowed here: show it, ready to be copied by hand.
+      const box = document.createElement('textarea');
+      box.readOnly = true;
+      box.rows = 9;
+      box.value = text;
+      button.replaceWith(box);
+      box.select();
+    }
   }
   change(el) {
     const k = el.dataset.key,
@@ -667,6 +701,9 @@ export class Panels {
         g.input.calibrate();
         el.textContent = 'Centre saved';
         break;
+      case 'copyReport':
+        this.copyReport(el);
+        return;
       case 'reload':
         g.keepFlight();
         location.reload();
@@ -887,7 +924,7 @@ export class Panels {
     }
   }
   map() {
-    const ctx = $('navmap').getContext('2d'),
+    const ctx = $('navmap').getContext('2d', { willReadFrequently: true }),
       { s, nav } = this.g;
     ctx.fillStyle = '#193448';
     ctx.fillRect(0, 0, 720, 610);
@@ -905,12 +942,12 @@ export class Panels {
     ctx.globalAlpha = 0.55;
     for (const key of world.visible) {
       const tile = world.tiles.get(key),
-        bitmap = world.picture(tile);
-      if (!bitmap) continue;
-      const n = 2 ** tile.z,
+        n = 2 ** tile.z,
         [cx, cy] = tileXY(s.lat, s.lon, tile.z);
       const width = (((40030173.6 * Math.cos(s.lat * DEG)) / n) * 280) / (this.zoom * NM);
       const dx = tile.x - cx - Math.round((tile.x - cx) / n) * n;
+      const bitmap = world.picture(tile, width);
+      if (!bitmap) continue;
       ctx.drawImage(bitmap, dx * width, (tile.y - cy) * width, width + 0.5, width + 0.5);
     }
     ctx.globalAlpha = 1;

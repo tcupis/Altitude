@@ -1,3 +1,5 @@
+import { easel } from './imagery.js';
+
 // The blue channel is a shore-distance signal over water, in two disjoint bands.
 export const BANK_METRES = 30;
 export const COAST_METRES = 180;
@@ -113,16 +115,14 @@ export function waterMask(size, span, layers, sea, neighbour) {
   const reach = sea || polygons.some(ocean) ? COAST_METRES : BANK_METRES;
   const pad = Math.min(size, Math.ceil(reach / metresPerPixel) + 2);
   const width = size + pad * 2;
-  const field = new OffscreenCanvas(width, width);
-  const ctx = field.getContext('2d', { willReadFrequently: true });
+  const ctx = easel(width), field = ctx.canvas;
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, width, width);
   if (sea) {
-    const grid = new OffscreenCanvas(sea.width, sea.height);
-    const g = grid.getContext('2d');
+    const g = easel(sea.width, sea.height);
     for (let i = 0; i < sea.data.length; i += 4) sea.data[i + 1] = sea.data[i];
     g.putImageData(sea, 0, 0);
-    ctx.drawImage(grid, pad, pad, size, size);
+    ctx.drawImage(g.canvas, pad, pad, size, size);
     extend(ctx, field, size, pad, 0);
   } else {
     ctx.save();
@@ -150,8 +150,7 @@ export function waterMask(size, span, layers, sea, neighbour) {
 
   const mask = ctx.getImageData(0, 0, width, width).data;
   const distances = shoreDistances(mask, width, width);
-  const tile = new OffscreenCanvas(size, size);
-  const out = tile.getContext('2d');
+  const out = easel(size);
   const pixels = out.createImageData(size, size);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -167,5 +166,5 @@ export function waterMask(size, span, layers, sea, neighbour) {
     }
   }
   out.putImageData(pixels, 0, 0);
-  return tile;
+  return out.canvas;
 }

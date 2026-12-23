@@ -5,5 +5,5 @@ Open issues found while fixing others. Newest last.
 - A resumed flight does not keep taxi guidance, map weather or a repeatable random seed.
 - substep in physics.js is still about 260 lines. Air data and the attitude rates are the next parts to move out.
 - The older browser tests (browser, menu, mouse, collision, water, perf) need a graphics card and the internet, so GitHub does not run them.
-- Unused leftovers: drawEcam, screen, row, knob and panelGeometry in aircraft.js, and a few unused values in airport.js, structure.js, surroundings.js and taxi.js.
+- A few unused values are left in airport.js, structure.js, surroundings.js and taxi.js.
 - tests/mouse.cjs reports one problem for the Cessna under software rendering: holding the trim wheel moves it 0.1. Check on a real graphics card whether that is the slow frame rate or a fault.
