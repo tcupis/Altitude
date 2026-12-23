@@ -55,7 +55,8 @@ export function graphicsInfo(gl, device = navigator) {
     name: String((debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || ''),
     maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE),
     memory: device.deviceMemory,
-    touch: (device.maxTouchPoints || 0) > 1 && /android|iphone|ipad|mobile/i.test(device.userAgent || ''),
+    // An iPad calls itself a Macintosh, but no Mac has a touch screen.
+    touch: (device.maxTouchPoints || 0) > 1 && /android|iphone|ipad|mobile|macintosh/i.test(device.userAgent || ''),
   };
 }
 

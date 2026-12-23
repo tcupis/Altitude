@@ -6,6 +6,7 @@ const bool = [true, false];
 const RULES = {
   fuelPct: { min: 1, max: 100 }, payloadPct: { min: 0, max: 100 }, unlimited: bool, random: bool,
   assist: bool, mouse: bool, dead: { min: 0, max: 0.5 }, sens: { min: 0.1, max: 2 }, hud: bool,
+  steer: ['tilt', 'stick'], invert: bool,
   sound: bool, guide: bool,
   weather: null, hour: { min: -1, max: 24 }, optics: { min: 0, max: 1 },
   radarEnabled: bool, radarCockpit: bool, radarRange: [10, 20, 40, 80], radarTilt: { min: -10, max: 10 }, radarGain: { min: 0.5, max: 2 },

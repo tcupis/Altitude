@@ -57,7 +57,7 @@ export const clock = (seconds) => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 };
 export const REFUSED = 'The graphics failed twice within two minutes, so the browser keeps them from this page for a while.';
-export const RELOAD = 'To go on at once, use the browser’s own reload button (Ctrl+R, or ⌘R on a Mac).';
+export const reloading = () => 'To go on at once, use the browser’s own reload button' + (matchMedia('(pointer: coarse)').matches ? '.' : ' (Ctrl+R, or ⌘R on a Mac).');
 
 // The page opened without graphics. Says why, and returns when another start is worth a try.
 // since: seconds since the graphics were last lost.
@@ -68,7 +68,7 @@ export async function standBy(words, since) {
   at('close').hidden = true;
   dialog.oncancel = (e) => e.preventDefault();
   at('content').innerHTML = blocked
-    ? `<p>${REFUSED} The simulator starts by itself <b id="wait"></b>.</p><p>${RELOAD}</p>`
+    ? `<p>${REFUSED} The simulator starts by itself <b id="wait"></b>.</p><p>${reloading()}</p>`
     : '<p>The browser offers no WebGL 2, which the simulator needs.</p><ul><li>Close the browser completely and open it again.</li>' +
       '<li>Turn on hardware (graphics) acceleration in the browser’s settings.</li><li>Install the latest driver for the graphics card.</li></ul>' +
       '<p>The simulator starts by itself once graphics are available.</p><small></small>';

@@ -115,7 +115,8 @@ function enter(game, { gate, air, final }) {
   game.savedAt = performance.now();
   $('menu').hidden = true;
   $('play').hidden = false;
-  $('identity').textContent = game.jet ? 'A380' : 'C172';
+  $('identity').textContent = game.jet ? 'A380' : 'Cessna 172';
+  game.touch.ready();
   $('launch').blur();
   game.last = performance.now();
   game.nav.solve(game.s);

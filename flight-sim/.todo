@@ -2,8 +2,6 @@ Open issues found while fixing others. Newest last.
 
 - Scenery workers that fail to load or crash are stopped and never replaced (worker.onerror in world.js). If all fail, no new ground appears for the rest of the session.
 - Aerial photos ask for up to 16 pictures per ground tile and keep none in memory (aerialPart in geo/imagery.js), so neighbouring tiles repeat requests when the browser cache is cold.
-- The data strip and guide card rebuild their HTML every 100 ms (hud.js). Update only the values that changed.
-- There are no touch controls for flying, so phones and tablets can open the menu but not fly.
 - A resumed flight does not keep taxi guidance, map weather or a repeatable random seed.
 - substep in physics.js is still about 260 lines. Air data and the attitude rates are the next parts to move out.
 - The older browser tests (browser, menu, mouse, collision, water, perf) need a graphics card and the internet, so GitHub does not run them.

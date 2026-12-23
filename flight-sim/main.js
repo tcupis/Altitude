@@ -13,6 +13,7 @@ import { hud, landingCard } from './hud.js';
 import { Pacer } from './pace.js';
 import { StartMenu } from './menu.js';
 import { Navigation } from './navigation.js';
+import { TouchControls } from './touch.js';
 import { Input } from './input.js';
 import { CockpitMouse } from './cockpit-mouse.js';
 import { Sound } from './sound.js';
@@ -40,6 +41,8 @@ class Game {
       upperSpeed: 22,
       assist: true,
       mouse: false,
+      steer: 'tilt',
+      invert: false,
       dead: 0.1,
       sens: 1,
       hud: true,
@@ -57,22 +60,18 @@ class Game {
     this.view.onLost = () => this.graphicsLost();
     this.view.onRestored = () => this.graphicsBack();
     this.mouse = new CockpitMouse(this);
+    this.touch = new TouchControls(this);
     this.input = new Input(this);
     this.panels = new Panels(this);
     this.menu = new StartMenu(this);
     this.restoreChoices(remembered);
-    this.type = 'c172';
-    this.choose();
+    this.choose('a380');
     this.showResume();
     $('resume').onclick = () => this.resume();
     $('airportRetry').onclick = () => this.loadAirports();
-    $('prev').onclick = $('next').onclick = () => this.choose();
     $('launch').onclick = () => this.loadFailed ? this.loadAircraft() : this.start();
     $('sound').onclick = () => {
-      this.sound.on = !this.sound.on;
-      $('sound').innerHTML = icon(this.sound.on ? 'sound' : 'mute');
-      if (this.sound.on) this.sound.unlock();
-      this.saveSettings();
+      this.setSound(!this.sound.on);
     };
     $('weather').onchange = () => {
       this.cfg.weather = $('weather').value;
@@ -132,7 +131,17 @@ class Game {
     if (!$('hour').value) $('hour').value = String((this.cfg.hour = 9));
     $('guide').checked = guide;
     this.sound.on = sound;
-    $('sound').innerHTML = icon(sound ? 'sound' : 'mute');
+    this.showSound();
+  }
+  setSound(on) {
+    this.sound.on = on;
+    this.showSound();
+    if (on) this.sound.unlock();
+    this.saveSettings();
+  }
+  showSound() {
+    $('sound').innerHTML = '<i>' + icon(this.sound.on ? 'sound' : 'mute') + '</i>';
+    $('sound').setAttribute('aria-pressed', this.sound.on);
   }
   // The larger airports arrive first, then the small fields.
   async loadAirports() {
@@ -194,10 +203,9 @@ class Game {
   get s() {
     return this.flight.s;
   }
-  choose() {
-    this.type = this.jet ? 'c172' : 'a380';
+  choose(type = this.jet ? 'c172' : 'a380') {
+    this.type = type;
     $('planeTitle').textContent = this.jet ? 'Airbus A380' : 'Cessna 172';
-    $('count').textContent = this.jet ? '01 / 02' : '02 / 02';
     $('specs').innerHTML = [
       ['speed', this.jet ? '488 kt' : '124 kt'],
       ['route', this.jet ? '8,000 nm' : '640 nm'],
@@ -258,12 +266,13 @@ class Game {
     this.input.clear();
     $('play').hidden = true;
     $('menu').hidden = false;
-    this.type = this.jet ? 'c172' : 'a380';
-    this.choose();
+    this.choose(this.type);
     this.showResume();
+    this.touch.rest();
     this.view.switchView(0);
   }
   start() {
+    this.touch.begin();
     start(this);
   }
   // Continue the flight kept from an earlier visit.
@@ -271,6 +280,7 @@ class Game {
     const saved = readFlight();
     if (!saved || this.resuming) return;
     this.resuming = true;
+    this.touch.begin();
     $('resume').disabled = true;
     try {
       if (this.type !== saved.flight.type) this.choose();

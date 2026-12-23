@@ -1,15 +1,16 @@
 import { cities, leg, DEG, NM, clamp, bestEnd } from './navigation.js';
 import { icon } from './icons.js';
 import { profiles, saveGraphics } from './graphics.js';
-import { clock, REFUSED, RELOAD } from './recovery.js';
+import { clock, REFUSED, reloading } from './recovery.js';
 import { tileXY } from './geo/geodesy.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
+import { faultLabels } from './guide.js';
 import { drawRadar } from './radar.js';
 import { cloudNames, middleCover } from './weather.js';
 const titles = {
   weather: 'Weather',
-  flight: 'Flight options',
+  flight: 'Fuel, load and weather',
   settings: 'Settings',
   controls: 'Controls',
   pause: 'Flight paused',
@@ -17,8 +18,8 @@ const titles = {
   fault: 'Something went wrong',
   graphics: 'Graphics interrupted',
   systems: 'Aircraft systems',
-  fms: 'Flight computer',
-  map: 'Navigation map',
+  fms: 'Autopilot and route',
+  map: 'Map',
 };
 // Damage in words. What went down with a larger part is not listed again.
 const lostParts = (g) => [...new Set((g.s.shed ?? []).filter((e, i, all) => !all.slice(i + 1).some((l) => l.name === e.name)).map((e) => e.label))];
@@ -33,8 +34,13 @@ const report = (g) => {
     '</div>'
   );
 };
-const cmd = (id, title, enabled = false) =>
-  '<button data-do="' + id + '" class="' + (enabled ? 'on' : '') + '">' + title + '</button>';
+// A part that stays folded until it is wanted. Its id keeps it open when the panel is redrawn.
+const fold = (id, title, body, isOpen = false) =>
+  '<details class="options" id="' + id + '"' + (isOpen ? ' open' : '') + '><summary>' + title + '</summary>' + body + '</details>';
+// Buttons that do something once, as opposed to switches that stay on or off.
+const once = new Set(['flapsUp', 'flapsDown', 'trimUp', 'trimDown', 'ready', 'shutdown']);
+const wiperText = (s) => 'Wipers: ' + ['auto', 'off', 'slow', 'fast'][s.wipers || 0];
+const cmd = (id, title) => '<button data-do="' + id + '">' + title + '</button>';
 const open = (id, title) => '<button class="minor" data-open="' + id + '">' + title + '</button>';
 const row = (name, field) => '<label class="row">' + name + field + '</label>';
 const opt = (items, current) =>
@@ -58,6 +64,11 @@ const num = (key, label, value, min, max, step = 1) =>
       value +
       '">',
   );
+// A number with buttons to step it, for the autopilot targets.
+const stepper = (key, label, value, max, step) =>
+  '<div class="row">' + label + '<span class="stepper"><button data-step="-' + step + '" data-for="' + key + '" aria-label="' + label + ' down">' + icon('minus') +
+  '</button><input data-key="' + key + '" aria-label="' + label + '" type="number" inputmode="numeric" min="' + (key === 'targetSpeed' ? 35 : 0) + '" max="' + max + '" value="' + value +
+  '"><button data-step="' + step + '" data-for="' + key + '" aria-label="' + label + ' up">' + icon('plus') + '</button></span></div>';
 const select = (key, label, options, value) =>
   row(label, '<select data-key="' + key + '">' + opt(options, value) + '</select>');
 // Readout tile: [label, value, state ('' | 'ok' | 'warn' | 'bad' | 'off'), fill 0-1 or null].
@@ -109,39 +120,38 @@ const airportRow = (a, note, buttons) =>
   '</div>';
 const longest = (a) => Math.max(...a.ends.map((e) => e.length));
 const heading = (n) => String(rnd(n) % 360).padStart(3, '0') + '°';
-const faultLabels = {
-  engine1: 'Engine 1',
-  engine2: 'Engine 2',
-  engine3: 'Engine 3',
-  engine4: 'Engine 4',
-  engineFire1: 'Engine fire',
-  fuel: 'Fuel loss',
-  hydraulic: 'Hydraulics',
-  green: 'Green circuit',
-  yellow: 'Yellow circuit',
-  pressurisation: 'Cabin pressure',
-  electrical: 'Electrical',
-  pitot: 'Pitot',
-  flaps: 'Flaps',
-  gear: 'Landing gear',
-  icing: 'Icing',
-};
 const keys = [
-  ['Throttle up / down', 'W / S'],
-  ['Pitch up / down', '↓ / ↑'],
-  ['Bank left / right', '← / →'],
-  ['Rudder and nosewheel', 'A / D'],
-  ['Parking brake · Wheel brakes', 'B · Space'],
-  ['Extend / retract flaps', 'F / V'],
-  ['Landing gear · Engine start', 'G · E'],
-  ['Pitch trim up / down', 'K / Z'],
-  ['Spoilers · Reverse thrust', 'X · R'],
-  ['Autopilot · Autothrottle', 'P · T'],
-  ['Lights · HUD · Guide', 'L · U · H'],
-  ['Wipers (A380) · Window heat', 'J · O'],
-  ['Cycle camera · Select view', 'C · 1–5'],
-  ['Systems · Map · Flight computer', 'I · M · N'],
-  ['Pause / close', 'Esc'],
+  ['Flying', [
+    ['Power up / down', 'W / S'],
+    ['Nose up / down', '↓ / ↑'],
+    ['Bank left / right', '← / →'],
+    ['Rudder and nosewheel', 'A / D'],
+    ['Wheel brakes', 'Space'],
+    ['Parking brake', 'B'],
+    ['Flaps out / in', 'F / V'],
+    ['Landing gear', 'G'],
+    ['Autopilot', 'P'],
+  ]],
+  ['View and panels', [
+    ['Next camera', 'C'],
+    ['Choose a camera', '1–5'],
+    ['Map', 'M'],
+    ['Autopilot and route', 'N'],
+    ['Aircraft systems', 'I'],
+    ['Guide', 'H'],
+    ['Flight data', 'U'],
+    ['Pause or close', 'Esc'],
+  ]],
+  ['More', [
+    ['Start engines', 'E'],
+    ['Pitch trim up / down', 'K / Z'],
+    ['Speedbrake', 'X'],
+    ['Reverse thrust', 'R'],
+    ['Autothrottle', 'T'],
+    ['Lights', 'L'],
+    ['Wipers (A380)', 'J'],
+    ['Window heat', 'O'],
+  ]],
 ];
 export class Panels {
   constructor(g) {
@@ -180,9 +190,15 @@ export class Panels {
     this.name = null;
     this.g.last = performance.now();
     this.g.input.clear();
+    this.g.touch.ready();
+    if (this.g.playing) this.g.hud();
   }
   // note: something to say above the pause menu.
   open(name, note = '') {
+    // Drawing the same panel again keeps its open parts and its place.
+    const again = this.modal.open && this.name === name,
+      unfolded = again ? [...this.content.querySelectorAll('details[open]')].map((d) => d.id) : [],
+      place = again ? this.modal.scrollTop : 0;
     const g = this.g,
       c = g.cfg,
       s = g.s;
@@ -197,26 +213,32 @@ export class Panels {
     close.hidden = name === 'graphics'; // there is nothing to go back to yet
     this.modal.classList.toggle('paused', name === 'pause');
     g.paused = !live && g.playing;
+    if (g.paused) g.touch.rest();
     if (name === 'pause') g.keepFlight();
     g.input.clear();
     this.modal.classList.toggle('live', live);
     $('modalTitle').textContent = titles[name];
     this.modal.scrollTop = 0;
     let html = '';
-    if (name === 'flight' || name === 'settings' || name === 'weather') {
-      if (name === 'flight')
-        html +=
-          num('fuelPct', 'Fuel load (%)', c.fuelPct, 1, 100) +
-          num('payloadPct', 'Payload (%)', c.payloadPct, 0, 100) +
-          '<div class="data" id="mass"></div>';
-      else if (name === 'settings')
-        html +=
-          '<div class="quality-box"><div><label for="quality">Graphics quality</label>' +
-          '<output for="quality" id="qualityLabel"></output><button id="autoQuality">Auto</button></div>' +
-          '<input type="range" id="quality" data-key="quality" list="qualitySteps" min="1" max="5" step="1">' +
-          '<datalist id="qualitySteps">' + profiles.map((p, i) => '<option value="' + (i + 1) + '" label="' + p.label + '"></option>').join('') + '</datalist>' +
-          '<div class="quality-ends"><span>Minimum</span><span>High</span></div></div>' +
-          '<details class="options"><summary>Graphics options</summary>' +
+    const done = '<button class="primary" id="done">Done</button>';
+    const steering = () =>
+      select('steer', 'Steer by', [['tilt', 'Tilting the device'], ['stick', 'On-screen stick']], c.steer) +
+      check('invert', 'Swap nose up and down', c.invert);
+    if (name === 'settings')
+      html =
+        '<div class="quality-box"><div><label for="quality">Graphics quality</label>' +
+        '<output for="quality" id="qualityLabel"></output><button id="autoQuality">Auto</button></div>' +
+        '<input type="range" id="quality" data-key="quality" list="qualitySteps" min="1" max="5" step="1">' +
+        '<datalist id="qualitySteps">' + profiles.map((p, i) => '<option value="' + (i + 1) + '" label="' + p.label + '"></option>').join('') + '</datalist>' +
+        '<div class="quality-ends"><span>Faster</span><span>Better looking</span></div></div>' +
+        (g.touch.active ? steering() : '') +
+        check('assist', 'Help hold the aircraft steady', c.assist) +
+        check('sound', 'Sound', g.sound.on) +
+        check('hud', 'Show flight data', c.hud) +
+        check('unlimited', 'Unlimited fuel', c.unlimited) +
+        check('random', 'Random failures', c.random) +
+        (g.touch.active ? '' : check('mouse', 'Steer by dragging the mouse', c.mouse)) +
+        fold('graphicsMore', 'Graphics details',
           select('resolution', 'Render scale', [50,65,80,100].map(n => [n,n + '%']), c.resolution) +
           select('imagery','Terrain imagery',[['enhanced','Enhanced'],['classic','Classic (2016)']],c.imagery) +
           check('adaptiveExposure','Adaptive exposure',c.adaptiveExposure) +
@@ -226,25 +248,18 @@ export class Panels {
           check('reflections','Scenery and wet reflections',c.reflections) +
           check('multisampling','4× multisampling',c.multisampling) +
           '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small>' +
-          (g.losses.list.length ? '<p>The browser has interrupted the graphics lately. The report says when, and what they were doing.</p><button class="minor" id="copyReport">Copy report</button>' : '') +
-          '</details>' +
-          '<details class="options"><summary>Flight and controls</summary>' +
-          check('hud', 'Flight data overlay', c.hud) +
-          check('assist', 'Stabilisation assist', c.assist) +
-          check('mouse', 'Mouse steering', c.mouse);
-      if (name !== 'weather') html +=
-        check('unlimited', 'Unlimited fuel', c.unlimited) +
-        check('random', 'Random failures', c.random) +
-        (name === 'settings' ? '</details><details class="options" id="atmosphere"><summary>Weather and atmosphere</summary>' : '<h3>Atmosphere</h3>');
-      if (name==='weather' && g.playing) html +=
-        '<canvas id="wxRadar" width="512" height="440" style="width:100%;height:auto" aria-label="Simulated precipitation radar"></canvas>' +
-        check('radarEnabled','Weather radar',c.radarEnabled) +
-        (g.jet ? check('radarCockpit','Show on A380 navigation displays',c.radarCockpit) : '') +
-        select('radarRange','Range (NM)',[10,20,40,80].map(n=>[n,n]),c.radarRange) +
-        num('radarTilt','Tilt (degrees)',c.radarTilt,-10,10,.5) +
-        num('radarGain','Gain',c.radarGain,.5,2,.1) +
-        '<p>Simulated precipitation returns, including in live mode. Negative tilt looks below the aircraft.</p>';
-      html += (g.playing ? '<div id="wxNow"></div>' : '') +
+          (g.losses.list.length ? '<p>The browser has interrupted the graphics lately. The report says when, and what they were doing.</p><button class="minor" id="copyReport">Copy report</button>' : '')) +
+        done;
+    if (name === 'flight' || name === 'weather') {
+      if (name === 'flight')
+        html +=
+          num('fuelPct', 'Fuel (%)', c.fuelPct, 1, 100) +
+          num('payloadPct', 'Passengers and cargo (%)', c.payloadPct, 0, 100) +
+          '<p id="mass"></p>' +
+          check('unlimited', 'Unlimited fuel', c.unlimited) +
+          check('random', 'Random failures', c.random) +
+          '<h3>Weather</h3>';
+      html +=
         select(
           'weather',
           'Conditions',
@@ -257,13 +272,26 @@ export class Panels {
           [...$('hour').options].map((o) => [o.value, o.text]),
           c.hour,
         ) +
-        num('optics','Atmospheric optics (0-1)',c.optics,0,1,.1) +
+        (g.playing ? '<div id="wxNow"></div>' : '') +
         (c.weather === 'live' ?
-          '<p>Open-Meteo fills a weather map reaching about 190 km around the aircraft, so you can see weather coming and steer around it. Points refresh every 15 minutes and fade in slowly. Nearby airport reports are added where a station has one. Scattered weather is used offline when no recent report is available.</p>' :
-        (c.weather === 'dynamic' ? '<p>Fronts cross the area about 160 km apart, varying the conditions below. Look for them on the horizon and the radar.</p>' : '') +
+          '<p>Real weather from Open-Meteo for about 190 km around you, refreshed every 15 minutes. Nearby airport reports are added where there are any. Without a connection you get scattered clouds.</p>' :
+        c.weather === 'dynamic' ? '<p>Fronts cross the area about 160 km apart. Look for them on the horizon and the radar.</p>' : '');
+      if (name === 'weather' && g.playing) html +=
+        '<h3>Rain radar</h3><canvas id="wxRadar" width="512" height="440" aria-label="Simulated precipitation radar"></canvas>' +
+        select('radarRange','Range (NM)',[10,20,40,80].map(n=>[n,n]),c.radarRange) +
+        fold('radarMore', 'Radar settings',
+          check('radarEnabled','Weather radar',c.radarEnabled) +
+          (g.jet ? check('radarCockpit','Show on A380 navigation displays',c.radarCockpit) : '') +
+          num('radarTilt','Tilt (degrees)',c.radarTilt,-10,10,.5) +
+          num('radarGain','Gain',c.radarGain,.5,2,.1) +
+          '<p>Shows simulated rain, with live weather too. Negative tilt looks below the aircraft.</p>') +
+        fold('wxAll', 'All readings', '<div id="wxMore"></div>');
+      html += fold('wxTune', 'Fine-tune the weather',
+        num('optics','Atmospheric optics (0–1)',c.optics,0,1,.1) +
+        (c.weather === 'live' ? '<p>Choose other conditions to set clouds, rain and wind yourself.</p>' :
         '<h3>Cloud and precipitation</h3>' +
         num('cover','Main cloud cover (0–1)',c.cover,0,1,.01) +
-        num('midCover','Middle cloud cover (0-1)',c.midCover ?? middleCover(c.weather),0,1,.01) +
+        num('midCover','Middle cloud cover (0–1)',c.midCover ?? middleCover(c.weather),0,1,.01) +
         num('midBase','Middle base (m AGL)',c.midBase ?? 4000,0,12000,50) +
         num('midDepth','Middle depth (m)',c.midDepth ?? 1100,100,6000,50) +
         num('highCover','High cirrus cover (0–1)',c.highCover ?? .12,0,1,.01) +
@@ -280,9 +308,8 @@ export class Panels {
         num('upperSpeed','Wind aloft (kt)',c.upperSpeed,0,220) +
         num('turbulence', 'Turbulence (0–1)', c.turbulence, 0, 1, 0.005) +
         num('temp', 'Sea-level temperature (°C)', c.temp, -40, 50) +
-        num('pressure', 'Sea-level pressure (hPa)', c.pressure, 900, 1080)) +
-        (name === 'settings' ? '</details>' : '') +
-        '<button class="primary" id="done">Done</button>';
+        num('pressure', 'Sea-level pressure (hPa)', c.pressure, 900, 1080)));
+      if (name === 'flight') html += done;
     }
     if (name === 'controls') {
       const devices = g.input.devices();
@@ -292,30 +319,34 @@ export class Panels {
           p.axes.map((v, i) => [p.index + ':' + i, 'Device ' + (p.index + 1) + ' · Axis ' + (i + 1)]),
         ),
       ];
-      html =
-        '<p>Drag to look around, scroll to zoom and double-click to centre. In cockpit view click a switch to operate it. Mouse steering uses left drag for pitch and roll, right drag for the camera.</p>' +
-        check('mouse', 'Mouse steering', c.mouse) +
-        keys.map(([label, key]) => row(label, '<kbd>' + key + '</kbd>')).join('') +
-        '<h3>Gamepad and flight peripherals</h3><p>Connect your controller, press a button, then refresh devices. Standard gamepad triggers adjust power. A toggles gear, B parking brake, X flaps and Y camera.</p><button id="refresh" class="minor">Refresh devices</button><p id="devices"></p>' +
+      const list = (rows) => rows.map(([label, key]) => '<div class="row">' + label + '<kbd>' + key + '</kbd></div>').join('');
+      const keyboard = keys.map(([title, rows]) => '<section><h3>' + title + '</h3>' + list(rows) + '</section>').join('');
+      const pads =
+        '<p>Connect a controller, press a button on it, then refresh. The triggers set power. A works the gear, B the parking brake, X the flaps and Y the camera.</p><button id="refresh" class="minor">Refresh devices</button><p id="devices"></p>' +
         Object.entries(g.input.mapping)
           .map(([axis, [device, n, sign]]) =>
-            row(
-              axis.toUpperCase(),
-              '<select data-axis="' +
-                axis +
-                '">' +
-                opt(options, device + ':' + n) +
-                '</select>Invert <input type="checkbox" data-inv="' +
-                axis +
-                '" ' +
-                (sign === -1 ? 'checked' : '') +
-                '>',
-            ),
+            '<div class="row axis"><span>' + axis[0].toUpperCase() + axis.slice(1) + '</span>' +
+            '<select aria-label="' + axis + ' axis" data-axis="' + axis + '">' + opt(options, device + ':' + n) + '</select>' +
+            '<label>Invert <input type="checkbox" data-inv="' + axis + '" ' + (sign === -1 ? 'checked' : '') + '></label></div>',
           )
           .join('') +
         num('dead', 'Dead zone', c.dead, 0, 0.5, 0.01) +
-        num('sens', 'Sensitivity', c.sens, 0.1, 2, 0.1) +
-        '<div class="switches"><button id="calibrate">Calibrate centre</button><button id="done">Done</button></div>';
+        '<button id="calibrate" class="minor">Save centre position</button>';
+      html = g.touch.active
+        ? steering() +
+          num('sens', 'Sensitivity', c.sens, 0.1, 2, 0.1) +
+          '<p>' +
+          (c.steer === 'tilt'
+            ? 'Tilt left or right to turn. Tip the top of the phone towards you to climb and away to descend. Tap the circle to make your present grip level.'
+            : 'Move the stick left or right to turn. Pull it down to climb, push it up to descend.') +
+          '</p><p>Slide <b>Power</b> with your right thumb. <b>Rudder</b> points the nose sideways, which helps in a crosswind. Drag the picture to look around and pinch to zoom. In the cockpit you can tap the switches.</p>' +
+          fold('keysMore', 'Keyboard', keyboard) + fold('padMore', 'Gamepad and joystick', pads) + done
+        : '<p>Drag to look around, scroll to zoom and double-click to centre the view. In the cockpit, click a switch to work it.</p>' +
+          '<div class="keys">' + keyboard + '</div>' +
+          check('mouse', 'Steer by dragging the mouse', c.mouse) +
+          '<p>With this on, drag with the left button to steer and the right button to look around.</p>' +
+          num('sens', 'Sensitivity', c.sens, 0.1, 2, 0.1) +
+          fold('padMore', 'Gamepad and joystick', pads) + done;
     }
     if (name === 'pause' || name === 'crash') {
       const times = g.timings.filter((x) => x > 0 && x < 1000),
@@ -341,11 +372,11 @@ export class Panels {
         html = '<div class="alert">' + s.warning + '</div>' + report(g) +
           '<div class="switches">' + actions + '</div>' +
           tiles([
-            ['AIRCRAFT', aircraft],
-            ['PHASE', phase],
-            ['ELAPSED', min + ' min'],
-            ['FRAME RATE', fps + ' fps', fps < 30 ? 'warn' : ''],
-            ['FRAME TIME', rnd(avg || 0) + ' ms'],
+            ['Aircraft', aircraft],
+            ['Phase', phase],
+            ['Time flown', min + ' min'],
+            ['Frame rate', fps + ' fps', fps < 30 ? 'warn' : ''],
+            ['Frame time', rnd(avg || 0) + ' ms'],
           ]) +
           '<small class="pos">' + position + '</small>' + disclaimer;
       }
@@ -359,135 +390,103 @@ export class Panels {
           '<div class="switches"><button id="reload">Reload page</button><button id="copyReport">Copy report</button></div>';
     }
     if (name === 'systems') {
-      const toggles = [
-        ['battery', 'Battery'],
-        ['alternator', g.jet ? 'Generators' : 'Alternator'],
-        ['avionics', 'Avionics'],
-        ['lights', 'Navigation'],
-        ['cabinLights', 'Cabin'],
-        ['landingLights', 'Taxi / landing'],
-        ['strobes', 'Auto strobes'],
-        ['beacon', 'Auto beacon'],
-        ['fuel', 'Fuel valve'],
-        ['pump', 'Fuel pump'],
-        ...(g.jet
-          ? [
-              ['logoLights', 'Logo lights'],
-              ['wingLights', 'Wing scan lights'],
-              ['seatBelts', 'Seat belt signs'],
-              ['panelLights', 'Panel lighting'],
-              ['crossfeed', 'Crossfeed'],
-              ['apu', 'APU'],
-              ['hyd', 'Hydraulics'],
-              ['greenPump', 'Green pump'],
-              ['yellowPump', 'Yellow pump'],
-              ['bleed', 'Bleed air'],
-              ['transferLeft', 'Transfer left'],
-              ['transferRight', 'Transfer right'],
-            ]
-          : [
-              ['mixture', 'Rich mixture'],
-              ['tank', 'Fuel tank'],
-            ]),
-        ...s.engines.map((_, i) => ['start' + (i + 1), 'Engine ' + (i + 1)]),
-      ];
-      const ctrl = [
-        ['brake', 'Parking brake'],
-        ['flapsDown', 'Flaps +'],
-        ['flapsUp', 'Flaps −'],
-        ['trimUp', 'Trim +'],
-        ['trimDown', 'Trim −'],
-        ['windowHeat', g.jet ? 'Window heat' : 'Defroster'],
-        ...(g.jet
-          ? [
-              ['gear', 'Gear'],
-              ['autobrake', 'Autobrake'],
-              ['antiIce', 'Anti-ice'],
-              ['wipers', 'Wipers: ' + ['auto', 'off', 'slow', 'fast'][s.wipers || 0]],
-              ['spoiler', 'Spoilers'],
-              ['reverse', 'Reverse'],
-            ]
-          : []),
-      ];
-      const buttons = (items) =>
-        '<div class="switches">' + items.map(([a, b]) => cmd(a, b)).join('') + '</div>';
+      const buttons = (items) => '<div class="switches">' + items.map(([a, b]) => cmd(a, b)).join('') + '</div>';
+      const burning = s.fire.some((v) => v > 0.004);
+      const faults = Object.entries(faultLabels).filter(
+        ([key]) => g.jet || !['hydraulic', 'engine2', 'engine3', 'engine4', 'gear', 'green', 'yellow', 'pressurisation'].includes(key),
+      );
       html =
-        '<div id="telemetry"></div><h3>Power and engines</h3>' +
-        buttons(toggles) +
+        '<p id="faultHelp" class="alert" hidden></p><div id="brief"></div>' +
+        '<h3>Engines</h3>' +
+        buttons([['ready', 'Start everything'], ['shutdown', 'Shut down'], ...s.engines.map((_, i) => ['start' + (i + 1), s.engines.length > 1 ? 'Engine ' + (i + 1) : 'Engine'])]) +
+        '<h3>Flying</h3>' +
         buttons([
-          ['ready', 'Auto start'],
-          ['shutdown', 'Shut down'],
+          ['brake', 'Parking brake'],
+          ...(g.jet ? [['gear', 'Gear'], ['spoiler', 'Speedbrake'], ['reverse', 'Reverse'], ['autobrake', 'Autobrake']] : []),
+          ['flapsDown', 'Flaps +'],
+          ['flapsUp', 'Flaps −'],
+          ['trimUp', 'Trim +'],
+          ['trimDown', 'Trim −'],
         ]) +
-        '<h3>Flight controls</h3>' +
-        buttons(ctrl) +
-        open('fms', 'Autopilot & navigation') +
-        '<h3>Engine fire</h3><small>' +
-        (g.jet ? 'A fire handle cuts the fuel, hydraulics and air to one engine and empties its extinguisher.' : 'Close the fuel valve to starve a fire.') +
-        '</small><div class="switches">' +
-        (g.jet ? s.engines.map((_, i) => '<button data-fire="' + (i + 1) + '">Fire handle ' + (i + 1) + '</button>').join('') : cmd('fuel', 'Fuel valve')) +
-        '</div>' +
-        '<h3>Simulate failures</h3><small>Toggle a fault to inject or clear it.</small><div class="switches">' +
-        Object.entries(faultLabels)
-          .filter(
-            ([key]) =>
-              g.jet ||
-              ![
-                'hydraulic',
-                'engine2',
-                'engine3',
-                'engine4',
-                'gear',
-                'green',
-                'yellow',
-                'pressurisation',
-              ].includes(key),
-          )
-          .map(([k, n]) => '<button data-fail="' + k + '">' + n + '</button>')
-          .join('') +
-        '</div><p id="faultHelp"></p><button class="minor" id="repair">Repair and clear failures</button>';
+        '<h3>Lights and cabin</h3>' +
+        buttons([
+          ['lights', 'Navigation'],
+          ['landingLights', 'Taxi and landing'],
+          ['strobes', 'Strobes'],
+          ['beacon', 'Beacon'],
+          ['cabinLights', 'Cabin'],
+          ...(g.jet ? [['logoLights', 'Logo'], ['wingLights', 'Wing'], ['panelLights', 'Panel'], ['seatBelts', 'Seat belt signs']] : []),
+        ]) +
+        '<h3>Ice and rain</h3>' +
+        buttons([['windowHeat', g.jet ? 'Window heat' : 'Defroster'], ...(g.jet ? [['antiIce', 'Anti-ice'], ['wipers', wiperText(s)]] : [])]) +
+        fold('fires', 'Engine fire',
+          '<p>' + (g.jet ? 'A fire handle cuts the fuel, hydraulics and air to one engine and empties its extinguisher.' : 'Close the fuel valve to starve a fire.') + '</p><div class="switches">' +
+          (g.jet ? s.engines.map((_, i) => '<button data-fire="' + (i + 1) + '">Fire handle ' + (i + 1) + '</button>').join('') : cmd('fuel', 'Fuel valve')) +
+          '</div>', burning) +
+        fold('power', 'Power, fuel and hydraulics',
+          buttons([
+            ['battery', 'Battery'],
+            ['alternator', g.jet ? 'Generators' : 'Alternator'],
+            ['avionics', 'Avionics'],
+            ['fuel', 'Fuel valve'],
+            ['pump', 'Fuel pump'],
+            ...(g.jet
+              ? [['apu', 'APU'], ['bleed', 'Bleed air'], ['hyd', 'Hydraulics'], ['greenPump', 'Green pump'], ['yellowPump', 'Yellow pump'],
+                ['crossfeed', 'Crossfeed'], ['transferLeft', 'Transfer left'], ['transferRight', 'Transfer right']]
+              : [['mixture', 'Rich mixture'], ['tank', 'Fuel tank']]),
+          ])) +
+        fold('readings', 'All readings', '<div id="telemetry"></div>') +
+        fold('faults', 'Practise failures',
+          '<p>Choose a failure to cause it. Choose it again to clear it.</p><div class="switches">' +
+          faults.map(([k, n]) => '<button data-fail="' + k + '">' + n + '</button>').join('') + '</div>') +
+        '<button class="minor" id="repair" hidden>Repair everything</button>';
     }
     if (name === 'fms') {
       html =
-        '<div id="navInfo"></div><div class="switches modes">' +
+        '<div class="modes">' +
         [
-          ['ap', 'AP'],
-          ['hdgHold', 'HDG'],
-          ['altHold', 'ALT'],
-          ['nav', 'NAV'],
-          ['approach', 'APP'],
-          ['autothrottle', 'A/THR'],
+          ['ap', 'Autopilot'],
+          ['nav', 'Follow route'],
+          ['approach', 'Land'],
+          ['hdgHold', 'Hold heading'],
+          ['altHold', 'Hold altitude'],
+          ['autothrottle', 'Hold speed'],
         ]
           .map(([a, n]) => cmd(a, n))
           .join('') +
         '</div>' +
-        num('targetHdg', 'Heading (°)', rnd(s.targetHdg), 0, 359) +
-        num('targetAlt', 'Altitude (ft)', rnd(s.targetAlt), 0, g.jet ? 43000 : 14500, 100) +
-        num('targetSpeed', 'Airspeed (kt)', rnd(s.targetSpeed), 35, g.jet ? 340 : 160) +
+        '<p>Switch on <b>Autopilot</b> after takeoff. <b>Follow route</b> flies to the destination and lands there. <b>Land</b> turns on to final from wherever you are.</p>' +
+        stepper('targetHdg', 'Heading (°)', rnd(s.targetHdg), 359, 10) +
+        stepper('targetAlt', 'Altitude (ft)', rnd(s.targetAlt), g.jet ? 43000 : 14500, g.jet ? 1000 : 500) +
+        stepper('targetSpeed', 'Speed (kt)', rnd(s.targetSpeed), g.jet ? 340 : 160, g.jet ? 10 : 5) +
         '<div class="switches">' +
-        cmd('managed', 'Automatic speed') +
+        cmd('managed', 'Choose speed for me') +
         '</div><h3>Destination</h3><div id="destination"></div><select data-key="dest" id="dest" aria-label="Landing runway"></select>' +
-        '<input type="text" id="search" placeholder="Find an airport, city or code" autocomplete="off"><div id="results"></div>' +
-        '<p>NAV follows the route, then descends and lands at the destination. APP turns on to final from wherever you are. Both need AP.</p>' +
-        '<h3>Route</h3><div id="routeList"></div><small>Optional altitude and speed apply from the start of the leg.</small>' +
-        num('level', 'Altitude constraint (ft)', 0, 0, g.jet ? 43000 : 14500, 100) +
-        num('speed', 'Speed constraint (kt)', 0, 0, g.jet ? 340 : 160) +
+        '<input type="text" id="search" aria-label="Find another airport" placeholder="Find another airport" autocomplete="off"><div id="results"></div>' +
+        '<h3>Progress</h3><div id="navInfo"></div>' +
+        fold('route', 'Waypoints',
+        '<div id="routeList"></div>' +
         select(
           'point',
           'Waypoint',
           cities.map((city, i) => [i, city.id]),
           0,
         ) +
-        '<div class="switches"><button id="addCity">Add waypoint</button><button id="skip">Next leg</button><button id="clear">Clear route</button></div>' +
-        row('Coordinates', '<input type="text" placeholder="51.50, -0.12" id="coordinates">') +
-        '<button class="minor" id="addPoint">Add coordinates</button> <small id="routeError"></small><p></p>' +
+        '<div class="switches"><button id="addCity">Add waypoint</button><button id="skip">Skip next</button><button id="clear">Clear route</button></div>' +
+        '<label class="row">Coordinates<input type="text" placeholder="51.50, -0.12" id="coordinates"></label>' +
+        '<button class="minor" id="addPoint">Add coordinates</button> <small id="routeError"></small>' +
+        '<p>Set a limit before you add a waypoint. It applies from the start of that leg.</p>' +
+        num('level', 'Altitude limit (ft)', 0, 0, g.jet ? 43000 : 14500, 100) +
+        num('speed', 'Speed limit (kt)', 0, 0, g.jet ? 340 : 160)) +
         open('map', 'View map');
     }
     if (name === 'map')
       html =
         '<canvas width="720" height="610" id="navmap"></canvas><div class="switches"><button id="near">Zoom in</button><button id="far">Zoom out</button>' +
-        open('fms', 'Flight plan') +
+        open('fms', 'Autopilot and route') +
         '</div><div id="navInfo"></div>';
     this.content.innerHTML = html;
+    for (const id of unfolded) if ($(id)) $(id).open = true;
     if (name === 'settings') this.showQuality(g.view.frame.profile, c.graphicsMode === 'auto');
     if (name === 'graphics') this.graphicsNews();
     this.runwayList();
@@ -506,7 +505,8 @@ export class Panels {
     this.modal.tabIndex = -1;
     this.modal.focus({ focusVisible: false, preventScroll: true });
     this.refresh();
-    this.modal.scrollTop = 0;
+    this.modal.scrollTop = place;
+    if (g.playing) g.hud();
   }
   // What is happening to the graphics, once a second until they are back.
   graphicsNews() {
@@ -515,7 +515,7 @@ export class Panels {
     $('news').innerHTML = view.returning
       ? 'The graphics are back. Getting the picture ready…'
       : refused
-        ? REFUSED + ' The game goes on by itself <b>' + (wait ? 'in ' + clock(wait) + ' at the latest' : 'as soon as it can') + '</b>.<br>' + RELOAD
+        ? REFUSED + ' The game goes on by itself <b>' + (wait ? 'in ' + clock(wait) + ' at the latest' : 'as soon as it can') + '</b>.<br>' + reloading()
         : seconds < 15
           ? 'The browser has reset its connection to the graphics card. It usually returns by itself within seconds.'
           : 'The browser has not returned the graphics yet. The game keeps asking. If this lasts, close the browser completely and open it again.';
@@ -622,7 +622,8 @@ export class Panels {
       v = clamp(Number(v), +el.min, +el.max);
       el.value = v;
     }
-    if (k === 'dest') {
+    if (k === 'sound') g.setSound(v);
+    else if (k === 'dest') {
       g.nav.setApproach(v);
       this.runwayList();
     } else if (k.startsWith('target')) g.flight.select(k, v);
@@ -630,7 +631,6 @@ export class Panels {
       $(k).value = v;
       $(k).onchange();
       this.open(this.name);
-      if (this.name === 'settings') $('atmosphere').open = true;
     } else if (k === 'quality') {
       g.setGraphicsMode(profiles[v - 1].id);
       this.showQuality(g.view.frame.profile, false);
@@ -641,6 +641,10 @@ export class Panels {
       g.saveSettings();
     }
     if (k === 'unlimited') g.flight.unlimited = v;
+    if (k === 'steer') {
+      g.touch.begin();
+      this.open(this.name);
+    }
     this.refresh();
   }
   click(el) {
@@ -671,6 +675,14 @@ export class Panels {
     if (via) {
       const a = bestEnd(g.nav.airports.get(via).ends, g.type);
       add({ id: via, lat: a.lat, lon: a.lon });
+    }
+    if (el.dataset.step) {
+      // To the next round number, so 4,120 ft goes to 5,000.
+      const field = this.content.querySelector('[data-key="' + el.dataset.for + '"]'),
+        by = +el.dataset.step, size = Math.abs(by);
+      const next = (by > 0 ? Math.floor(+field.value / size + 1) : Math.ceil(+field.value / size - 1)) * size;
+      field.value = el.dataset.for === 'targetHdg' ? (next + 360) % 360 : next;
+      this.change(field);
     }
     if (el.dataset.fail) g.flight.fail(el.dataset.fail);
     if (el.dataset.fire) g.flight.extinguish(+el.dataset.fire);
@@ -768,7 +780,7 @@ export class Panels {
           source+='<br>METAR '+st.code+' / '+rnd(g.weather.stationDistance)+' km / '+asUTC(st.observed)+' ('+age(st.observed)+')';
         }
       }
-      const summary = tiles([
+      const all = [
         ['Wind',rnd(wx.wind)%360+'° / '+rnd(wx.windSpeed)+' kt'],
         ['Outside air',wx.actualTemp.toFixed(1)+' °C'],
         ['Pressure',rnd(wx.pressure)+' hPa'],
@@ -785,8 +797,10 @@ export class Panels {
         ['Surface wind',rnd(wx.surfaceWind)%360+'° / '+rnd(wx.surfaceSpeed)+' kt'],
         ['Humidity',rnd(wx.humidity)+'%'],
         ['Runway',wx.wetness<.1?'Dry':wx.surfaceSnow>.5?'Snow':'Wet'],
-      ])+'<p>'+source+' · '+s.lat.toFixed(2)+'°, '+s.lon.toFixed(2)+'°</p>';
-      if ($('wxNow').innerHTML !== summary) $('wxNow').innerHTML = summary;
+      ];
+      const fill = (id, html) => $(id) && $(id).innerHTML !== html && ($(id).innerHTML = html);
+      fill('wxNow', tiles(all.slice(0, 6)) + '<p>' + source + '</p>');
+      fill('wxMore', tiles(all.slice(6)));
     }
     if ($('mass')) {
       const a = g.flight.spec,
@@ -799,65 +813,66 @@ export class Panels {
     }
     for (const b of this.content.querySelectorAll('[data-do]')) {
       const k = b.dataset.do;
-      b.classList.toggle(
-        'on',
-        !!(k === 'fuel' ? s.fuelOn : k === 'managed' ? s.speedManaged : k.startsWith('start') ? s.engineRunning[+k.slice(-1) - 1] : s[k]),
-      );
+      if (k === 'wipers') b.textContent = wiperText(s);
+      if (once.has(k)) continue;
+      b.setAttribute('aria-pressed', !!(k === 'fuel' ? s.fuelOn : k === 'managed' ? s.speedManaged : k.startsWith('start') ? s.engineRunning[+k.slice(-1) - 1] : s[k]));
     }
     if ($('telemetry')) {
       const tanks = g.flight.tanks,
         fuelMax = g.flight.spec.maxFuel / tanks.length,
         state = (v, lo) => (v < lo ? 'warn' : 'ok');
+      $('brief').innerHTML = tiles(
+        s.engines.map((n, i) => [
+          s.engines.length > 1 ? 'Engine ' + (i + 1) : 'Engine',
+          rnd(n * 100) + '%',
+          s.failures['engine' + (i + 1)] ? 'bad' : s.engineRunning[i] ? 'ok' : 'off',
+          n,
+        ]),
+        'engines',
+      ) + tiles([['Fuel', num1(s.fuel) + ' kg', s.fuel / g.flight.spec.maxFuel < 0.06 ? 'bad' : '', s.fuel / g.flight.spec.maxFuel], ['Burning', num1(s.fuelFlow) + ' kg/h']], 'engines');
       $('telemetry').innerHTML =
-        tiles(
-          s.engines.map((n, i) => [
-            'ENGINE ' + (i + 1),
-            rnd(n * 100) + '%',
-            s.failures['engine' + (i + 1)] ? 'bad' : s.engineRunning[i] ? 'ok' : 'off',
-            n,
-          ]),
-          'engines',
-        ) +
         tiles([
           ...(g.jet ? [['APU', rnd(s.apuRpm * 100) + '%', s.apuRpm > 0.83 ? 'ok' : 'off', s.apuRpm]] : []),
-          ['BATTERY', rnd(s.batteryCharge * 100) + '%', state(s.batteryCharge, 0.25), s.batteryCharge],
+          ['Battery', rnd(s.batteryCharge * 100) + '%', state(s.batteryCharge, 0.25), s.batteryCharge],
           ...(g.jet
             ? [
                 [
-                  'HYD GREEN',
+                  'Hydraulics green',
                   rnd((s.greenPressure ?? s.hydraulicPressure) * 100) + '%',
                   state(s.greenPressure ?? s.hydraulicPressure, 0.5),
                   s.greenPressure ?? s.hydraulicPressure,
                 ],
                 [
-                  'HYD YELLOW',
+                  'Hydraulics yellow',
                   rnd((s.yellowPressure ?? s.hydraulicPressure) * 100) + '%',
                   state(s.yellowPressure ?? s.hydraulicPressure, 0.5),
                   s.yellowPressure ?? s.hydraulicPressure,
                 ],
-                ['CABIN ALT', num1(s.cabinAltitude || 0) + ' ft', (s.cabinAltitude || 0) > 8000 ? 'bad' : ''],
+                ['Cabin altitude', num1(s.cabinAltitude || 0) + ' ft', (s.cabinAltitude || 0) > 8000 ? 'bad' : ''],
               ]
             : [
-                ['MIXTURE', rnd(s.mixture * 100) + '%', '', s.mixture],
-                ['TANK', s.tank || 'BOTH'],
+                ['Mixture', rnd(s.mixture * 100) + '%', '', s.mixture],
+                ['Tank', s.tank || 'BOTH'],
               ]),
           ...tanks.map((n, i) => [
-            tanks.length === 2 ? (i ? 'FUEL RIGHT' : 'FUEL LEFT') : 'TANK ' + (i + 1),
+            tanks.length === 2 ? (i ? 'Fuel right' : 'Fuel left') : 'Tank ' + (i + 1),
             num1(n) + ' kg',
             n / fuelMax < 0.1 ? 'warn' : '',
             n / fuelMax,
           ]),
-          ['FUEL FLOW', num1(s.fuelFlow) + ' kg/h'],
-          ['MASS', num1(s.mass) + ' kg'],
-          ['LOAD', s.gLoad.toFixed(2) + ' g', Math.abs(s.gLoad - 1) > 1 ? 'warn' : ''],
-          ...(s.damage ? [['DAMAGE', rnd(100 * s.damage) + '%', 'bad', s.damage]] : []),
-          ...(s.lost.length ? [['TORN OFF', lostParts(g).join(', '), 'bad']] : []),
+          ['Fuel flow', num1(s.fuelFlow) + ' kg/h'],
+          ['Mass', num1(s.mass) + ' kg'],
+          ['Load', s.gLoad.toFixed(2) + ' g', Math.abs(s.gLoad - 1) > 1 ? 'warn' : ''],
+          ...(s.damage ? [['Damage', rnd(100 * s.damage) + '%', 'bad', s.damage]] : []),
+          ...(s.lost.length ? [['Torn off', lostParts(g).join(', '), 'bad']] : []),
         ]);
       for (const b of this.content.querySelectorAll('[data-fail]'))
         b.classList.toggle('fault', !!s.failures[b.dataset.fail]);
       for (const b of this.content.querySelectorAll('[data-fire]'))
         b.classList.toggle('fault', s.fire[b.dataset.fire - 1] > 0.004);
       const fault = Object.keys(s.failures).find((k) => s.failures[k]);
+      $('repair').hidden = !fault && !s.damage;
+      $('faultHelp').hidden = !fault;
       $('faultHelp').textContent = !fault
         ? ''
         : fault.startsWith('engine')
@@ -883,16 +898,16 @@ export class Panels {
       const gs = (s.alt - info.glide) / 0.3048;
       $('navInfo').innerHTML =
         tiles([
-          ['NEXT', info.name],
-          ['BEARING', heading(info.heading)],
-          ['DISTANCE', (info.distance / NM).toFixed(1) + ' nm'],
-          ['GND SPEED', rnd(s.groundSpeed) + ' kt'],
+          ['Next', info.name],
+          ['Bearing', heading(info.heading)],
+          ['Distance', (info.distance / NM).toFixed(1) + ' nm'],
+          ['Ground speed', rnd(s.groundSpeed) + ' kt'],
         ], 'quad') +
         '<div class="devs"><b>' +
         info.target +
         '</b>' +
-        dev('LOC', (Math.abs(info.cross) > 2000 ? (Math.abs(info.cross) / NM).toFixed(1) + ' nm ' : rnd(Math.abs(info.cross)) + ' m ') + (info.cross > 0 ? 'left' : 'right'), -info.cross / 300, ['L', 'R']) +
-        dev('G/S', (gs > 0 ? '+' : '') + rnd(gs) + ' ft', gs / 300, ['LOW', 'HIGH']) +
+        dev('Side', (Math.abs(info.cross) > 2000 ? (Math.abs(info.cross) / NM).toFixed(1) + ' nm ' : rnd(Math.abs(info.cross)) + ' m ') + (info.cross > 0 ? 'left' : 'right'), -info.cross / 300, ['Left', 'Right']) +
+        dev('Height', (gs > 0 ? '+' : '') + rnd(gs) + ' ft', gs / 300, ['Low', 'High']) +
         '</div><small class="pos">' +
         s.lat.toFixed(4) +
         '°, ' +

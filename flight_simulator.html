@@ -2,11 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#14181c" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Altitude · Flight Simulator</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Cpath fill='%23ff632d' d='M1 50 32 5 57 50 33 33z'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Cpath fill='%23ffc72c' d='M1 50 32 5 57 50 33 33z'/%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="flight-sim/ui.css" />
     <script type="importmap">
@@ -106,6 +110,7 @@
     <link rel="modulepreload" href="flight-sim/taxi.js" />
     <link rel="modulepreload" href="flight-sim/temporal.js" />
     <link rel="modulepreload" href="flight-sim/terrain-material.js" />
+    <link rel="modulepreload" href="flight-sim/touch.js" />
     <link rel="modulepreload" href="flight-sim/traffic.js" />
     <link rel="modulepreload" href="flight-sim/vendor/BufferGeometryUtils.js" />
     <link rel="modulepreload" href="flight-sim/vendor/GLTFLoader.js" />
@@ -123,143 +128,129 @@
     <div id="menu">
       <header>
         <div class="brand">
-          <svg width="46" height="40" viewBox="0 0 55 44" fill="currentColor">
+          <svg width="30" height="24" viewBox="0 0 55 44" fill="currentColor" aria-hidden="true">
             <path d="M0 41 27.5 2 55 41 27.5 26z" />
-            <path d="M15 42l12.5-10 13 10-13-4z" /></svg
-          >ALTITUDE
+          </svg>
+          Altitude
         </div>
-        <span class="brandSub">Flight simulator</span>
         <div class="grow"></div>
         <button class="top" data-open="controls"><i data-icon="stick"></i>Controls</button>
         <button class="top" data-open="settings"><i data-icon="settings"></i>Settings</button>
-        <button class="top" id="sound" aria-label="Toggle sound" title="Toggle sound">
-          <i data-icon="sound"></i>
-        </button>
+        <button class="top" id="sound" aria-label="Sound" aria-pressed="true"><i data-icon="sound"></i></button>
       </header>
       <div id="chooser">
-        <div id="airText">
-          <div class="overline"><b></b> SELECT AIRCRAFT <span id="count">01 / 02</span></div>
-          <div class="airTitle">
-            <h1 id="planeTitle">Airbus A380</h1>
-            <div class="arrows">
-              <button id="prev" aria-label="Previous aircraft"><i data-icon="left"></i></button
-              ><button id="next" aria-label="Next aircraft"><i data-icon="right"></i></button>
-            </div>
-          </div>
-          <div class="details" id="specs"></div>
-        </div>
+        <h1 id="planeTitle">Airbus A380</h1>
+        <div class="details" id="specs"></div>
+        <span id="ready" role="status">Loading aircraft…</span>
       </div>
-      <aside id="setup" class="panel">
-        <div class="row">
-          <h2>Flight setup</h2>
-          <button
-            class="flat"
-            data-open="flight"
-            title="Advanced flight settings"
-            aria-label="Advanced flight settings"
-          >
-            <i data-icon="tune"></i>
-          </button>
-        </div>
-        <div class="field">
-          <label for="continent">Continent</label>
-          <div class="select"><i data-icon="map"></i><select id="continent"></select><i data-icon="down"></i></div>
-        </div>
-        <div class="field" id="placeBox">
-          <label for="placeSearch">Airport</label>
-          <div class="select">
-            <i data-icon="route"></i>
-            <input id="placeSearch" type="text" placeholder="Search city, airport or code" aria-controls="places" aria-expanded="false" autocomplete="off" />
-            <i data-icon="down"></i>
+      <aside id="setup" aria-label="Flight setup">
+        <div id="options">
+          <div id="planes" class="segment" role="group" aria-label="Aircraft">
+            <button type="button" data-plane="a380"><b>Airbus A380</b><small>Airliner</small></button
+            ><button type="button" data-plane="c172"><b>Cessna 172</b><small>Light aircraft</small></button>
           </div>
-          <div id="places" hidden></div>
-          <button id="airportRetry" type="button" hidden>Some airports did not load. Try again</button>
-        </div>
-        <div id="startMode" role="group" aria-label="Start type">
-          <button type="button" data-mode="ground" aria-pressed="true"><i data-icon="takeoff"></i>Runway</button
-          ><button type="button" data-mode="air" aria-pressed="false"><i data-icon="cloud"></i>Airborne</button>
-        </div>
-        <div id="airMode" role="group" aria-label="Airborne start" hidden>
-          <button type="button" data-air="approach" aria-pressed="true">Approaches</button>
-          <button type="button" data-air="sight" aria-pressed="false">Sightseeing</button>
-        </div>
-        <div id="flyover" hidden aria-live="polite">
-          <b id="sightNote"></b>
-          <span id="sightInfo"></span>
-        </div>
-        <div class="field" id="spotField">
-          <label for="spot">Runway</label>
-          <div class="select"><i data-icon="takeoff"></i><select id="spot"></select><i data-icon="down"></i></div>
-        </div>
-        <div class="row fields">
-          <div class="field">
-            <label for="weather">Weather</label>
+          <div id="startMode" class="segment" role="group" aria-label="Kind of flight">
+            <button type="button" data-mode="ground"><i data-icon="takeoff"></i>Take off</button
+            ><button type="button" data-mode="approach"><i data-icon="landing"></i>Land</button
+            ><button type="button" data-mode="sight"><i data-icon="map"></i>Sightsee</button>
+          </div>
+          <div class="field" id="placeBox">
+            <label for="placeSearch">Airport</label>
             <div class="select">
-              <i data-icon="cloud"></i
-              ><select id="weather">
-                <option value="live">Live weather</option>
-                <option value="dynamic">Changing fronts</option>
-                <option value="scattered" selected>Scattered</option>
-                <option value="clear">Clear</option>
-                <option value="overcast">Overcast</option>
-                <option value="rain">Rain</option>
-                <option value="snow">Snow</option>
-                <option value="cirrus">Cirrus</option>
-                <option value="stratus">Stratus</option>
-                <option value="stratocumulus">Stratocumulus</option>
-                <option value="altocumulus">Altocumulus</option>
-                <option value="tower">Towering cumulus</option>
-                <option value="storm">Thunderstorm</option>
-                <option value="fog">Fog</option></select
-              ><i data-icon="down"></i>
+              <i data-icon="search"></i>
+              <input id="placeSearch" type="text" role="combobox" placeholder="City, airport or code" aria-controls="places" aria-expanded="false" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" />
+              <button id="placeDone" type="button" hidden>Cancel</button>
+            </div>
+            <div id="picker" hidden>
+              <label id="regionRow">Browse<select id="continent"></select></label>
+              <div id="places"></div>
+            </div>
+            <button id="airportRetry" type="button" hidden>Some airports did not load. Try again</button>
+          </div>
+          <div id="flyover" hidden aria-live="polite">
+            <span id="sightNote"></span>
+            <small id="sightInfo"></small>
+          </div>
+          <div class="field" id="spotField">
+            <label for="spot">Runway</label>
+            <div class="select"><select id="spot"></select><i data-icon="down"></i></div>
+          </div>
+          <div class="pair">
+            <div class="field">
+              <label for="weather">Weather</label>
+              <div class="select">
+                <select id="weather">
+                  <option value="live">Live weather</option>
+                  <option value="clear">Clear</option>
+                  <option value="scattered" selected>Scattered</option>
+                  <option value="overcast">Overcast</option>
+                  <option value="rain">Rain</option>
+                  <option value="storm">Thunderstorm</option>
+                  <option value="snow">Snow</option>
+                  <option value="fog">Fog</option>
+                  <option value="dynamic">Changing fronts</option>
+                  <option value="cirrus">High cirrus</option>
+                  <option value="stratus">Low stratus</option>
+                  <option value="stratocumulus">Stratocumulus</option>
+                  <option value="altocumulus">Altocumulus</option>
+                  <option value="tower">Towering cumulus</option>
+                </select><i data-icon="down"></i>
+              </div>
+            </div>
+            <div class="field">
+              <label for="hour">Time of day</label>
+              <div class="select">
+                <select id="hour">
+                  <option value="-1">Real time</option>
+                  <option value="5.75">Dawn</option>
+                  <option value="9">Morning</option>
+                  <option value="12">Noon</option>
+                  <option value="17">Afternoon</option>
+                  <option value="17.8">Sunset</option>
+                  <option value="23">Night</option>
+                </select><i data-icon="down"></i>
+              </div>
             </div>
           </div>
-          <div class="field">
-            <label for="hour">Time of day</label>
-            <div class="select">
-              <i data-icon="sun"></i
-              ><select id="hour">
-                <option value="9">Morning</option>
-                <option value="-1">Real time</option>
-                <option value="12">Noon</option>
-                <option value="17">Afternoon</option>
-                <option value="17.8">Sunset</option>
-                <option value="23">Night</option>
-                <option value="5.75">Dawn</option></select
-              ><i data-icon="down"></i>
-            </div>
-          </div>
+          <label class="row guideLabel" for="guide"
+            ><span>Beginner guide<small>Tips for each step, and help holding the aircraft steady</small></span>
+            <input id="guide" type="checkbox" checked
+          /></label>
+          <button class="link" type="button" data-open="flight"><i data-icon="tune"></i>Fuel, load and detailed weather</button>
         </div>
-        <label class="row guideLabel"
-          ><i data-icon="book"></i>Beginner guide
-          <div class="grow"></div>
-          <input id="guide" type="checkbox" checked
-        /></label>
-        <button id="resume" type="button" hidden><b>Continue flight</b><span id="resumeInfo"></span></button>
-        <button id="launch" class="primary" disabled>Start flight<i data-icon="takeoff"></i></button>
+        <div id="go">
+          <button id="resume" type="button" hidden><b>Continue flight</b><span id="resumeInfo"></span></button>
+          <button id="launch" class="primary" disabled>Start flight</button>
+        </div>
       </aside>
-      <footer>
-        <span><i data-icon="mouse"></i> Drag to rotate</span><span id="ready">Loading aircraft…</span>
-      </footer>
     </div>
     <div id="play" hidden>
-      <div id="bar" class="glass">
-        <button data-open="pause" title="Pause (Esc)" aria-label="Pause"><i data-icon="pause"></i></button
-        ><span id="identity"></span><span id="phase" title="Flight phase"></span><span class="grow"></span>
-        <button id="camera"><i data-icon="camera"></i><span>Chase</span></button
-        ><button data-open="map"><i data-icon="map"></i>Map</button
-        ><button id="wxButton" data-open="weather"><i data-icon="cloud"></i><span id="wxLabel">Weather</span></button
-        ><button data-open="systems"><i data-icon="tune"></i>Systems</button
-        ><button data-open="fms"><i data-icon="route"></i>FMS</button
-        ><button id="coach"><i data-icon="book"></i>Guide</button
-        ><button data-open="controls" title="Controls"><i data-icon="stick"></i></button>
+      <div id="bar">
+        <div id="where">
+          <button data-open="pause" title="Pause (Esc)" aria-label="Pause"><i data-icon="pause"></i></button>
+          <span><b id="identity"></b><span id="phase"></span></span>
+        </div>
+        <div id="hud" aria-label="Flight data"></div>
+        <nav id="tools" aria-label="Panels">
+          <button id="camera" title="Change camera (C)"><i data-icon="camera"></i><span>Chase</span></button
+          ><button data-open="map" title="Map (M)"><i data-icon="map"></i><span>Map</span></button
+          ><button id="wxButton" data-open="weather" title="Weather"><i data-icon="cloud"></i><span id="wxLabel">Weather</span></button
+          ><button data-open="fms" title="Autopilot and route (N)"><i data-icon="route"></i><span>Autopilot</span></button
+          ><button data-open="systems" title="Aircraft systems (I)"><i data-icon="tune"></i><span>Systems</span></button
+          ><button id="coach" title="Flight guide (H)"><i data-icon="book"></i><span>Guide</span></button>
+        </nav>
       </div>
       <div id="mark" hidden><i></i><button><span></span></button></div>
-      <div id="tip" class="glass" hidden></div>
-      <div id="hints" class="glass"></div>
-      <div id="status"></div>
-      <div id="landing" class="glass" hidden title="Click to dismiss"></div>
-      <div id="hud" class="glass"></div>
+      <div id="tip" hidden></div>
+      <div id="hints"></div>
+      <div id="status" role="alert"></div>
+      <div id="landing" hidden title="Dismiss"></div>
+      <div id="deck" aria-label="Flight controls">
+        <div id="stick" aria-hidden="true"><i id="knob"></i><span id="stickText"></span></div>
+        <div id="rudder" aria-hidden="true"><i></i><span>Rudder</span></div>
+        <div id="power" role="slider" aria-label="Engine power" aria-valuemin="0" aria-valuemax="100"><i></i><span>Power<b>0%</b></span></div>
+        <div id="levers"></div>
+      </div>
       <div id="credits" tabindex="0">
         <span class="label">© Credits</span>
         <span class="list">
@@ -287,7 +278,7 @@
         </span>
       </div>
     </div>
-    <dialog id="modal" class="panel" aria-labelledby="modalTitle">
+    <dialog id="modal" aria-labelledby="modalTitle">
       <div class="row">
         <h2 id="modalTitle"></h2>
         <button id="close" class="flat" aria-label="Close"><i data-icon="close"></i></button>

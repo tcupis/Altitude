@@ -60,6 +60,7 @@ export class Input {
     try {
       Object.assign(this.mapping, JSON.parse(localStorage.getItem('altitudeAxes') || '{}'));
     } catch {}
+    this.fingers = new Map(); // touches on the picture, for pinching
     const c = game.view.canvas;
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Escape' && game.modal.open && game.modal.classList.contains('live')) {
@@ -82,12 +83,25 @@ export class Input {
       if (!used.has(e.code)) return;
       e.preventDefault();
       this.keys.add(e.code);
+      if (!game.touch.coarse.matches) game.touch.active = false;
       if (!e.repeat && actions[e.code]) game.dispatch(actions[e.code]);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.clear());
     const hand = game.mouse;
     c.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') {
+        this.fingers.set(e.pointerId, [e.clientX, e.clientY]);
+        if (this.fingers.size > 1) {
+          // A second finger zooms. It must not turn the view or work a switch.
+          hand.up({ type: 'pointercancel' });
+          hand.leave();
+          this.drag = null;
+          this.pitch = this.roll = 0;
+          this.pinch = this.fingers.size === 2 ? { span: this.span(), zoom: game.view.zoom } : null;
+          return;
+        }
+      }
       if (hand.down(e)) {
         c.setPointerCapture(e.pointerId);
         return;
@@ -98,6 +112,13 @@ export class Input {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('pointermove', (e) => {
       const v = game.view;
+      if (this.fingers.has(e.pointerId)) {
+        this.fingers.set(e.pointerId, [e.clientX, e.clientY]);
+        if (this.pinch) {
+          if (game.playing) v.zoom = clamp((this.pinch.zoom * this.pinch.span) / Math.max(20, this.span()), 0.55, 1.45);
+          return;
+        }
+      }
       if (hand.move(e)) return;
       if (!this.drag) {
         if (e.pointerType !== 'touch') hand.hover(e.clientX, e.clientY);
@@ -108,7 +129,7 @@ export class Input {
         dx = e.clientX - x,
         dy = e.clientY - y;
       if (!game.playing) v.showcase = a + dx * 0.008;
-      else if (game.cfg.mouse && b === 0) {
+      else if (game.cfg.mouse && b === 0 && e.pointerType !== 'touch') {
         this.roll = clamp(dx / 130, -1, 1);
         this.pitch = clamp(dy / 120, -1, 1);
       } else {
@@ -120,6 +141,11 @@ export class Input {
     });
     c.addEventListener('pointerleave', () => hand.leave());
     const end = (e) => {
+      this.fingers.delete(e.pointerId);
+      if (this.pinch) {
+        if (!this.fingers.size) this.pinch = null;
+        return;
+      }
       if (hand.up(e)) return;
       if (
         this.drag &&
@@ -142,9 +168,17 @@ export class Input {
       if (game.playing) game.view.zoom = clamp(game.view.zoom + e.deltaY * 0.001, 0.55, 1.45);
     };
   }
+  // Distance between two fingers, in pixels.
+  span() {
+    const [a, b] = [...this.fingers.values()];
+    return Math.hypot(a[0] - b[0], a[1] - b[1]);
+  }
   clear() {
     this.keys.clear();
     this.pitch = this.roll = 0;
+    this.pinch = null;
+    this.g.touch.clear();
+    this.fingers.clear();
     this.drag = this.g.mouse.grab = null;
     this.analog = { pitch: 0, roll: 0, yaw: 0 };
   }
@@ -184,10 +218,11 @@ export class Input {
       return Math.sign(y) * clamp((Math.abs(y) - cfg.dead) / (1 - cfg.dead), 0, 1);
     };
     axis('throttle');
+    const hands = this.g.touch.read(this.g.s);
     const auto = {
-      pitch: k('ArrowDown') - k('ArrowUp') + this.pitch,
-      roll: k('ArrowRight') - k('ArrowLeft') + this.roll,
-      yaw: k('KeyD') - k('KeyA'),
+      pitch: k('ArrowDown') - k('ArrowUp') + this.pitch + hands.pitch,
+      roll: k('ArrowRight') - k('ArrowLeft') + this.roll + hands.roll,
+      yaw: k('KeyD') - k('KeyA') + hands.yaw,
     };
     for (const name in auto) {
       const dest = clamp((auto[name] + axis(name)) * cfg.sens, -1, 1);
@@ -229,7 +264,7 @@ export class Input {
     return {
       ...this.analog,
       throttle: this.throttle,
-      brake: Math.max(k('Space'), btn(10)),
+      brake: Math.max(k('Space'), btn(10), hands.brake),
       assist: cfg.assist,
     };
   }

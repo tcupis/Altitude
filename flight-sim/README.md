@@ -1,6 +1,6 @@
 # Altitude
 
-A desktop WebGL 2 flight simulator. Launch it from this repository's root directory with Python 3.10 or newer.
+A WebGL 2 flight simulator for computers, tablets and phones. Launch it from this repository's root directory with Python 3.10 or newer.
 
 ```powershell
 python flight-sim/launch.py
@@ -33,11 +33,11 @@ A browser takes WebGL away from a page when the graphics card runs out of memory
 - **A little per frame.** `gate.js` lets at most three new shader programs and about 24 MB of new pictures into a frame, and a program only once the browser reports it ready. `Atmosphere.prepare` compiles the full-screen passes and fills the cloud noise in small steps before the first picture. After a change of view, aircraft or place the last picture stays up until the new one is whole (`View.settle` and `View.hold`), and the flight waits.
 - **Bounded memory.** `gpu-memory.js` counts what the page asks for, since browsers do not say how much there is. `memory` in `graphics.js` is the share of aircraft and scenery. When it is used up, `geo/keep.js` first drops ground tiles that are out of sight, then draws detailed scenery nearer. Painted pictures are compressed to BC7 where the card reads that (`pictures.js`). Targets that only one view needs are given back.
 - **Relief.** Six frames in a row over 250 ms lower the resolution and all effects at once, and then the quality profile (`pace.js`).
-- **Recovery.** `recovery.js` asks for the graphics back until they return, and says how long a refusal can last. Everything drawn on the card is drawn again, and the flight waits until the picture is whole. Each loss lowers quality by one level: the first for that visit, another within two weeks for good.
+- **Recovery.** `recovery.js` asks for the graphics back until they return, and says how long a refusal can last. Everything drawn on the card is drawn again, and the flight waits until the picture is whole. Each loss lowers quality by one level: the first for that visit, another within two weeks for good. A loss in the background or just after the computer has slept changes nothing (`losses.js`).
 
 Do not ask WebGL for errors or link states while drawing, and do not let lights start or stop casting shadows in flight: that compiles every lit material again. Fade `shadow.intensity` instead.
 
-**When it still happens**, choose **Copy report** in the message, or later under **Settings → Graphics options**. The report lists the last six losses with the graphics card, memory, frame times and view. It stays in the browser until somebody copies it. Adding `?debug` to the address shows the memory in use. In Chrome and Edge, `chrome://gpu` lists the driver's own messages at the end.
+**When it still happens**, choose **Copy report** in the message, or later under **Settings → Graphics details**. The report lists the last six losses with the graphics card, memory, frame times and view. It stays in the browser until somebody copies it. Adding `?debug` to the address shows the memory in use. In Chrome and Edge, `chrome://gpu` lists the driver's own messages at the end.
 
 ### Cloud rendering
 
@@ -115,10 +115,22 @@ Live weather selects **Real time** for the sun position. You can override the cl
 2. Choose a continent and airport, then **Runway** or **Airborne**. Search by city or name within a continent, or enter an exact airport code to jump across continents. The preview follows the weather and local time. Start flight becomes available when the full aircraft model loads. For a first flight leave **London Heathrow**, **Runway 09R** and **Beginner guide** selected and click **Start flight**.
 3. Press **B** to release the parking brake and hold **W** to advance power. Steer on the ground with **A** and **D**. The guide prompts you when to pull back with **↓**.
 4. Press **C** to switch cameras or **1** to enter the cockpit. Use **G** to raise the A380 gear and **V** to retract flaps. **S** reduces power. Look around by dragging and use the wheel to zoom.
-5. Open **N** for the flight computer. Search for any airport by name, city or code and choose **Land here**, then engage AP and NAV. The autopilot flies the route, descends, sets flaps and gear, lands and brakes to a stop. APP does the same from wherever you are. HDG and ALT hold the values you enter, and **Automatic speed** leaves speed to the autothrottle. A firm stick input or a throttle key takes control back.
+5. Open **N** for **Autopilot and route**. Search for any airport by name, city or code and choose **Land here**, then switch on **Autopilot** and **Follow route**. The autopilot flies the route, descends, sets flaps and gear, lands and brakes to a stop. **Land** does the same from wherever you are. **Hold heading** and **Hold altitude** keep the values you enter, and **Choose speed for me** leaves speed to the autothrottle. A firm stick input or a throttle key takes control back.
 6. To practise an approach, use **Esc → Main menu**, select an airport, choose **Airborne → Approaches** and pick the runway. For a flyover, choose **Airborne → Sightseeing**. Browse by continent or search all 56 routes by name or landscape. The menu shows the planned start altitude and heading. Terrain clearance can raise the starting altitude. Switching back to **Approaches** restores your airport and runway. Try **Assist landing** or fly manually. Use **Space** for wheel brakes when down. For a longer session pick Heathrow and set its runway to **Gate · Cold and dark**, follow the electrical and engine checklist, then follow the blue arrows or use **Assist taxi**.
 
-**I** opens aircraft systems and fault injection. Clear the cause of an engine failure before restarting. **M** shows the moving map. **H** toggles guide prompts. The stabilisation assist is independent. **U** hides the HUD. **Esc** closes a panel or pauses. The Controls panel contains all bindings, mouse steering and controller axis calibration. Browser-recognised devices may need a button press before they appear. Axis preferences are local to that browser origin.
+**I** opens aircraft systems and fault injection. Clear the cause of an engine failure before restarting. **M** shows the moving map. **H** toggles guide prompts. The stabilisation assist is independent. **U** hides the flight data. **Esc** closes a panel or pauses. The Controls panel contains all bindings, mouse steering and controller axis calibration. Browser-recognised devices may need a button press before they appear. Axis preferences are local to that browser origin.
+
+## Phones and tablets
+
+Open the simulator on a phone from an HTTPS address, because browsers give motion sensors only to secure pages. The launcher serves your own computer alone. It works upright, but there is more room with the phone on its side.
+
+- **Tilt** steers by default. Tilt left or right to turn. Tip the top edge towards you to climb and away to descend. The grip you hold when the flight starts or resumes counts as level, and a tap on the circle sets it again. On the ground, tilting steers the nosewheel.
+- iPhones ask for motion access when you start a flight. If you refuse, or there is no sensor, an on-screen stick takes its place. **Settings** has the same choice under **Steer by**.
+- While the autopilot flies, tilting does nothing. Switch the autopilot off to take over. With the stick, a firm movement takes over.
+- **Power** is under your right thumb and **Rudder** in the middle. Hold **Wheel brake** to slow down. Drag the picture to look around and pinch to zoom.
+- Where the browser allows it, the flight fills the screen, keeps the phone awake and does not turn with it when you bank. Pause to turn the phone.
+
+The code is in `touch.js`. `node flight-sim/tests/touch.mjs` checks the tilt sums, and `smoke.cjs` flies with emulated touches and sensor readings.
 
 ## Scenery and simulation limits
 
@@ -134,7 +146,7 @@ Live weather selects **Real time** for the sun position. You can override the cl
 - With stabilisation assist off, both aircraft fly by hand with adverse yaw, propeller effects, a slow pitch cycle and stalls that can drop a wing. All engine, wind and warning sounds are synthesised. The A380 callouts use your browser's speech voice and stay silent if it has none.
 - Cockpits, aircraft systems, autopilot, weather, landmark models and airport structures are interactive approximations for entertainment. They do not replicate all manufacturer procedures. The approach mode uses runway geometry and a synthetic glide path. Never use this game for navigation or real-world flight instruction.
 - The included London and Heathrow height grids come from the [Environment Agency surface](https://environment.data.gov.uk/dataset/9ba4d5ac-d596-445a-9056-dae3ddec0178) and [terrain](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) composites. © Environment Agency copyright and/or database right 2022. All rights reserved. [Open Government Licence v3](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Elsewhere, mapped and estimated building heights vary in accuracy.
-- See [scenery sources](geo/README.md) for OpenStreetMap, OpenFreeMap, OpenMapTiles and terrain credits. The airport layout is derived from OpenStreetMap via OpenFreeMap and is available under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). The local runway index uses [OurAirports public-domain data](https://ourairports.com/data/). Three.js, Earcut and Manrope licences are included beside those assets.
+- See [scenery sources](geo/README.md) for OpenStreetMap, OpenFreeMap, OpenMapTiles and terrain credits. The airport layout is derived from OpenStreetMap via OpenFreeMap and is available under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). The local runway index uses [OurAirports public-domain data](https://ourairports.com/data/). Three.js, Earcut and Barlow licences are included beside those assets.
 
 ## Checks
 

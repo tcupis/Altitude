@@ -497,7 +497,7 @@ export class View {
     beam.target.position.set(0,-.105,-1).applyQuaternion(plane.quaternion).add(beam.position);
     let show = true;
     if (preview) {
-      const narrow = matchMedia('(max-width:790px),(max-aspect-ratio:9/10)').matches;
+      const narrow = matchMedia('(max-aspect-ratio:9/10)').matches;
       const setup = document.getElementById('setup').getBoundingClientRect();
       const fraction = narrow ? 0.5 : (setup.left / innerWidth) * (jet ? 0.47 : 0.52);
       c.fov = 37;
