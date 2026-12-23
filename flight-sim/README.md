@@ -158,7 +158,7 @@ npm test
 
 It runs all of `tests/*.mjs` side by side, including 126 full automatic landings, and checks the module list and the Three.js patch. Add names to run a few, such as `npm test -- weather starts`.
 
-The browser check starts its own server, blocks the internet and takes about a minute and a half. It covers a failed airport download, frame errors, lost graphics, a genuine crash of the browser's graphics process, and settings and flights surviving a reload.
+The browser check starts its own server, blocks the internet and takes about two minutes. It covers a failed airport download, frame errors, lost graphics, a genuine crash of the browser's graphics process, failed scenery workers, flying by touch, and settings and flights surviving a reload.
 
 ```powershell
 npm install

@@ -40,6 +40,10 @@ export class Airfields {
       this.worker.onerror = (e) => {
         for (const job of this.jobs.values()) job.reject(new Error(e.message));
         this.jobs.clear();
+        // The next request starts a new worker.
+        this.worker.onerror = null;
+        this.worker.terminate();
+        this.worker = null;
       };
     }
     const id = ++this.id;
