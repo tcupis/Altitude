@@ -7,3 +7,4 @@ Open issues found while fixing others. Newest last.
 - The older browser tests (browser, menu, mouse, collision, water, perf) need a graphics card and the internet, so GitHub does not run them.
 - Unused leftovers: drawEcam, screen, row, knob and panelGeometry in aircraft.js, and a few unused values in airport.js, structure.js, surroundings.js and taxi.js.
 - tests/mouse.cjs reports one problem for the Cessna under software rendering: holding the trim wheel moves it 0.1. Check on a real graphics card whether that is the slow frame rate or a fault.
+- In the A380 cockpit the guide does not turn the view to the engine start selector on a cold start. Its marker stays at the lower left edge, so tests/mouse.cjs a380 stops there (seen under software rendering at 1600 x 900).
