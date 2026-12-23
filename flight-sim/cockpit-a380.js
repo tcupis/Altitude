@@ -4,6 +4,7 @@ import { Pen, pad, tier, post, FACE, INK } from './deck-parts.js';
 import { overhead } from './cockpit-a380-overhead.js';
 import { dress, dressSeat, cloth, trimMaterials } from './deck-trim.js';
 import * as show from './deck-displays.js';
+import { canvases, finished } from './pictures.js';
 
 // A380 flight deck, laid out after the real one: two windscreen panes with a centre
 // post and two side windows each side, eight identical displays, stacked standby
@@ -246,16 +247,17 @@ export function cockpitA380() {
     return area;
   };
   const screen = (f, spec) => instruments.push(kit.displayUnit(f, faced, spec));
-  /** A small self-lit picture redrawn only when `key` changes. */
+  /** A small self-lit picture redrawn only when `key` changes, or its canvas was emptied. */
   const live = (every, phase, t, key, draw) => {
-    let last;
+    let last, painted;
     instruments.push({
       every,
       phase,
       draw(s) {
         const next = key(s);
-        if (next === last) return;
+        if (next === last && painted === canvases.epoch) return;
         last = next;
+        painted = canvases.epoch;
         draw(t.ctx, s);
         t.texture.needsUpdate = true;
       },
@@ -550,7 +552,7 @@ export function cockpitA380() {
   stripes.ctx.fillStyle = '#e0a21c';
   stripes.ctx.fillRect(0, 0, 96, 32);
   for (let i = -1; i < 6; i++) kit.path(stripes.ctx, [[i * 20, 40], [i * 20 + 24, -8]], '#16130c', 8);
-  stripes.texture.needsUpdate = true;
+  finished(stripes.texture);
   kit.flatPlane(MIP.s, 0.036, 0.011, mx(606), my(307), 0.0143, new THREE.MeshStandardMaterial({ map: stripes.texture, roughness: 0.6 }));
 
   // Loudspeaker cover: a disc drilled in rings.
@@ -560,8 +562,8 @@ export function cockpitA380() {
       const a = (i / (r * 6)) * Math.PI * 2 + r * 0.2;
       kit.circle(holes.ctx, 128 + Math.cos(a) * r * 9.8, 128 + Math.sin(a) * r * 9.8, 3.1, null, 1, '#050607');
     }
-  holes.texture.needsUpdate = true;
   holes.texture.anisotropy = 8;
+  finished(holes.texture);
   const speaker = new THREE.MeshStandardMaterial({ map: holes.texture, transparent: true, depthWrite: false, roughness: 0.9 });
 
   // Landing gear lights: wing, body, body, wing.
@@ -672,8 +674,8 @@ export function cockpitA380() {
     ribs.ctx.fillStyle = '#1d232b';
     ribs.ctx.fillRect(3, i * 8 + 5, 58, 3);
   }
-  ribs.texture.needsUpdate = true;
   ribs.texture.anisotropy = 8;
+  finished(ribs.texture);
   const tread = new THREE.MeshStandardMaterial({ map: ribs.texture, roughness: 0.72 });
   const placard = (parent, w, h, x, y, z, lines, ink = '#e6d06a', ground = '#1b1d20') => {
     const t = kit.canvas(Math.round(w * 3200), Math.round(h * 3200)),
@@ -681,9 +683,8 @@ export function cockpitA380() {
     t.ctx.fillStyle = ground;
     t.ctx.fillRect(0, 0, W, H);
     lines.forEach((l, i) => kit.text(t.ctx, l, W / 2, (H * (i + 0.5)) / lines.length, (H / lines.length) * 0.62, ink, 'center', 'bold'));
-    t.texture.needsUpdate = true;
     t.texture.anisotropy = 8;
-    return kit.flatPlane(parent, w, h, x, y, z, new THREE.MeshStandardMaterial({ map: t.texture, roughness: 0.6 }));
+    return kit.flatPlane(parent, w, h, x, y, z, new THREE.MeshStandardMaterial({ map: finished(t.texture), roughness: 0.6 }));
   };
   for (const x of [0, 2 * C]) {
     // The table slides out on rails and unfolds a keyboard; here it is pushed home.

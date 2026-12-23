@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { deckLight } from './deck-light.js';
 import { cockpitA380 } from './cockpit-a380.js';
+import { canvases, easel, finished } from './pictures.js';
+import { shadowTarget } from './shadows.js';
 
 const DEG = Math.PI / 180;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -40,12 +42,9 @@ function rod(parent, a, b, radius, material, radius2 = radius) {
 }
 
 export function canvas(w, h) {
-  const image = document.createElement('canvas');
-  image.width = w;
-  image.height = h;
   // Kept in main memory: copying a GPU-backed canvas into a texture stalls the
   // frame by several milliseconds, and the displays do it many times a second.
-  const ctx = image.getContext('2d', { willReadFrequently: true });
+  const ctx = easel(w, h), image = ctx.canvas;
   const texture = new THREE.CanvasTexture(image);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;
@@ -396,7 +395,7 @@ function legendTexture(value, aspect, weight = 'bold', boxed = false) {
   );
   if (boxed) rounded(t.ctx, 3, 3, w - 6, h - 6, 3, null, '#ffffff', 3);
   t.texture.anisotropy = 8;
-  legendCache.set(key, t.texture);
+  legendCache.set(key, finished(t.texture));
   return t.texture;
 }
 function legendPlane(parent, value, x, y, z, w, h, color, boxed = false) {
@@ -584,7 +583,7 @@ function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase 
   const mesh = flatPlane(f.d, w, h, x, y, 0.0235, mat);
   mesh.name = name;
   if (action) mesh.userData.action = action;
-  let blank = false;
+  let blank = -1; // since when the glass is dark, as canvases.epoch
   return {
     t,
     mesh,
@@ -593,9 +592,9 @@ function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase 
     phase,
     draw: (s) => {
       const powered = displayPower(s);
-      if (!powered && blank) return;
+      if (!powered && blank === canvases.epoch) return;
       drawer(t, s);
-      blank = !powered;
+      blank = powered ? -1 : canvases.epoch;
       t.texture.needsUpdate = true;
     },
   };
@@ -617,6 +616,8 @@ function buildCockpit(jet) {
   const { shadow } = illumination;
   illumination.target.position.set(0.55, -0.3, -0.1);
   shadow.mapSize.set(2048, 2048);
+  // Always casting: whether it does is compiled into every material that it lights.
+  illumination.castShadow = true;
   Object.assign(shadow.camera, { left: -1.9, right: 1.9, top: 1.9, bottom: -1.9, near: 0.5, far: 6 });
   shadow.camera.updateProjectionMatrix();
   shadow.bias = -0.0006;
@@ -624,6 +625,7 @@ function buildCockpit(jet) {
   shadow.radius = 2;
   shadow.autoUpdate = false;
   const drawn = new THREE.Vector3();
+  let epoch;
   // 1 is daylight; at night the crew work by dim floodlights. `sun` points at the
   // sun in deck axes and `beam` says how much of it comes through the cloud.
   c.brightness = (v, sun, beam = 0) => {
@@ -640,12 +642,14 @@ function buildCockpit(jet) {
     }
     sky.intensity = (2.3 - 0.9 * beam) * v;
     illumination.intensity = 5.2 * beam;
-    illumination.castShadow = beam > 0.02;
+    shadow.intensity = beam > 0.02 ? 1 : 0;
     illumination.position.copy(illumination.target.position).addScaledVector(sun, 3);
-    if (beam > 0.02 && (c.cockpit.userData.moved || drawn.distanceToSquared(sun) > 4e-6)) {
+    if (beam > 0.02 && (c.cockpit.userData.moved || drawn.distanceToSquared(sun) > 4e-6 || !shadow.map || epoch !== canvases.epoch)) {
       c.cockpit.userData.moved = false;
       drawn.copy(sun);
-      illumination.shadow.needsUpdate = true;
+      epoch = canvases.epoch;
+      if (!shadow.map) shadowTarget(shadow);
+      shadow.needsUpdate = true;
     }
   };
   return c;
@@ -663,6 +667,7 @@ export function createAircraft(type) {
   const { brightness } = flightdeck;
   let displayTime = 1,
     displayTick = 0,
+    painted = canvases.epoch,
     blinkTime = 0;
   function update(s, dt) {
     const elapsed = clamp(Number(dt) || 0, 0, 0.25);
@@ -685,6 +690,11 @@ export function createAircraft(type) {
       flightdeck.stick.rotation.set(-(Number(s.elevator) || 0) * 0.26, 0, (Number(s.aileron) || 0) * -0.28);
     // Displays redraw on a ~30 Hz tick; each one every `every` ticks, staggered by `phase`.
     displayTime += elapsed;
+    if (painted !== canvases.epoch) {
+      painted = canvases.epoch;
+      displayTick = 0;
+      displayTime = 1;
+    }
     if (displayTime >= 1 / 30) {
       displayTime = displayTick === 0 ? 0 : displayTime % (1 / 30);
       for (const instrument of flightdeck.instruments)

@@ -8,6 +8,7 @@ import { AIRFRAME, wingOffset, inRegion } from './structure.js';
 import { Cabin, COLUMNS } from './cabin.js';
 import { CABIN_PEOPLE } from './cabin-people.js';
 import { FLIGHT_DECK } from './flightdeck-glow.js';
+import { compressed, easel, finished } from './pictures.js';
 
 // Imported aircraft models (CC BY 4.0, see models/CREDITS.md). The files are
 // used as published apart from recompression; everything the simulator needs
@@ -426,16 +427,14 @@ function blurDisc(p) {
 let halo;
 function lightMarker(light) {
   if (!halo) {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 64;
-    const ctx = canvas.getContext('2d');
+    const ctx = easel(64, 64);
     const gradient = ctx.createRadialGradient(32,32,0,32,32,32);
     gradient.addColorStop(0,'white');
     gradient.addColorStop(.22,'rgba(255,255,255,.32)');
     gradient.addColorStop(1,'rgba(255,255,255,0)');
     ctx.fillStyle = gradient;
     ctx.fillRect(0,0,64,64);
-    halo = new THREE.CanvasTexture(canvas);
+    halo = finished(new THREE.CanvasTexture(ctx.canvas));
   }
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({
     map:halo, color:light.color, blending:THREE.AdditiveBlending, depthWrite:false
@@ -707,7 +706,10 @@ function prepare(type, rig) {
     const { cuts, parts } = expand(rig);
     cache.set(
       type,
-      Promise.all([loader.loadAsync(rig.url), type === 'a380' ? shadeTexture() : null]).then(([gltf, shade]) => {
+      Promise.all([loader.loadAsync(rig.url), type === 'a380' ? shadeTexture() : null]).then(async ([gltf, shade]) => {
+        const pictures = [shade];
+        gltf.scene.traverse((o) => pictures.push(...Object.values(o.material ?? {}).filter((v) => v?.isTexture)));
+        await compressed(pictures);
         // Paint needs the physical material; convert standard ones up front.
         gltf.scene.traverse((o) => {
           if (!o.isMesh) return;

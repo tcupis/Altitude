@@ -461,7 +461,8 @@ class Game {
     this.last = now;
     if (this.playing) this.input.pauseControl();
     if (!this.paused) {
-      if (this.playing) {
+      // The flight waits while the picture does.
+      if (this.playing && !this.view.holding) {
         const s = this.s,
           cfg = this.cfg,
           ctrl = this.input.read(dt),
@@ -522,7 +523,7 @@ class Game {
         if (this.timings.length > 240) this.timings.shift();
         this.pace(elapsed * 1000);
       }
-      this.draw(dt);
+      this.draw(this.view.holding ? 0 : dt);
     } else if (this.view.stale) this.draw(0); // a resize clears the canvas
     this.sound.update(this.s, this.jet, this.playing && !this.paused, {
       dt,

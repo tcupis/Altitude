@@ -109,6 +109,7 @@ function enter(game, { gate, air, final }) {
   $('landing').hidden = true;
   game.onFinal = final;
   game.view.switchView(gate ? 1 : 0);
+  game.view.settle(4000);
   game.nextFault = game.flight.time + 120 + Math.random() * 480;
   game.savedAt = performance.now();
   $('menu').hidden = true;

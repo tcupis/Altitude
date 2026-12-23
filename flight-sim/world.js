@@ -4,6 +4,7 @@ import { terrainArrays } from './geo/terrain-mesh.js';
 import { decodeLevel } from './geo/compress.js';
 import * as THREE from 'three';
 import { LAYER } from './depth.js';
+import { canvases, easel } from './pictures.js';
 import {
   AIRPORT,
   RADIUS,
@@ -554,18 +555,18 @@ export class World {
     return [...this.visible].map((key) => this.tiles.get(key)).filter((t) => t.sea && t.material);
   }
 
-  // The tile's colour picture as something a plain canvas can draw.
-  picture(tile) {
+  // The tile's colour picture as something a plain canvas can draw, about as wide as asked.
+  picture(tile, width) {
     const map = tile.material?.map;
     if (!map) return null;
     if (!map.isCompressedTexture) return map.image?.width ? map.image : null;
-    if (map.userData.picture) return map.userData.picture;
-    const level = map.mipmaps[Math.min(1, map.mipmaps.length - 1)],
-      canvas = document.createElement('canvas');
-    canvas.width = level.width;
-    canvas.height = level.height;
-    canvas.getContext('2d').putImageData(new ImageData(decodeLevel(level), level.width, level.height), 0, 0);
-    return (map.userData.picture = canvas);
+    const kept = map.userData,
+      level = map.mipmaps.findLast((m) => m.width >= Math.min(width, 512)) ?? map.mipmaps[0];
+    if (kept.picture?.width === level.width && kept.epoch === canvases.epoch) return kept.picture;
+    const ctx = easel(level.width, level.height);
+    ctx.putImageData(new ImageData(decodeLevel(level), level.width, level.height), 0, 0);
+    kept.epoch = canvases.epoch;
+    return (kept.picture = ctx.canvas);
   }
 
   disposeTexture(tile, keepMap = false) {

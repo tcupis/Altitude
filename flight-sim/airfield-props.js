@@ -2,6 +2,7 @@
 // light masts, signs and windsocks. One geometry per shape, drawn as instances.
 import * as T from 'three';
 import { mergeGeometries } from './vendor/BufferGeometryUtils.js';
+import { easel, finished } from './pictures.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
 
@@ -227,10 +228,7 @@ export function signs(holds) {
     }
   }
   if (!p.length) return null;
-  const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 1024;
-  const ctx = c.getContext('2d');
+  const ctx = easel(1024, 1024);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const { text, style, i } of boards.values()) {
@@ -247,9 +245,10 @@ export function signs(holds) {
     ctx.fillText(text, 0, 0, style === 'R' ? 235 : 100);
     ctx.restore();
   }
-  const map = new T.CanvasTexture(c);
+  const map = new T.CanvasTexture(ctx.canvas);
   map.colorSpace = T.SRGBColorSpace;
   map.anisotropy = 8;
+  finished(map);
   const g = new T.BufferGeometry();
   g.setAttribute('position', new T.Float32BufferAttribute(p, 3));
   g.setAttribute('normal', new T.Float32BufferAttribute(n, 3));

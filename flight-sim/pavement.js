@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { terrainUniforms } from './terrain-material.js';
 import { FAR_SHADOW } from './shadows.js';
+import { easel, finished } from './pictures.js';
 
 // Runway, taxiway and turf surfaces drawn from metre coordinates in the shader,
 // so paint edges, joints and grain stay sharp at any distance.
@@ -109,10 +110,7 @@ export function patch(material, key, head, colour) {
 
 // Painted numbers and letters only; everything else on the runway is computed.
 function numerals(ids) {
-  const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 1024;
-  const ctx = c.getContext('2d');
+  const ctx = easel(1024, 1024);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, 1024, 1024);
   ctx.fillStyle = '#fff';
@@ -133,9 +131,9 @@ function numerals(ids) {
     write(id.slice(0, 2), id[2] ? 660 : 260, 150);
     if (id[2]) write(id[2], 260, 150);
   });
-  const t = new THREE.CanvasTexture(c);
+  const t = new THREE.CanvasTexture(ctx.canvas);
   t.anisotropy = 16;
-  return t;
+  return finished(t);
 }
 
 export function runwayMaterial(ids, length) {

@@ -528,6 +528,16 @@ export class Windscreen {
     renderer.setClearColor(colour, alpha);
     renderer.autoClear = autoClear;
   }
+  /** The graphics context came back empty, and the maps with it. */
+  restored() {
+    if (this.maps) Object.assign(this.maps, { fresh: true, empty: false });
+  }
+  /** Gives the maps back while nobody looks through the glass. */
+  release() {
+    this.maps?.drops.dispose();
+    this.maps?.trails.dispose();
+    this.maps = null;
+  }
   /** Finds the glass in a flight deck and lays the weather over it. */
   fit(cockpit, jet, curved) {
     if (this.deck === cockpit && this.curved === curved) return;

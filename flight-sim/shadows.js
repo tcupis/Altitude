@@ -84,6 +84,19 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
    ${usual}
   #endif`);
 
+// A shadow map for a light. One depth buffer serves all maps of a size, because it is only
+// needed while one of them is drawn. Of its own accord three.js gives each map one, which is
+// half of the memory that shadows take.
+const depths = new Map();
+export function shadowTarget(shadow) {
+  const { x: size } = shadow.mapSize;
+  if (!depths.has(size)) depths.set(size, new THREE.DepthTexture(size, size, THREE.UnsignedIntType));
+  shadow.map = new THREE.WebGLRenderTarget(size, size, {
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthTexture: depths.get(size),
+  });
+  shadow.camera.updateProjectionMatrix();
+}
+
 export class WorldShadows {
   constructor(scene) {
     this.sun = scene.sun;
@@ -120,9 +133,13 @@ export class WorldShadows {
     this.moved = new THREE.Vector3();
   }
 
-  // The graphics context came back empty: draw both maps again.
+  // The graphics context came back empty: draw the maps again.
   restored() {
     for (const m of this.maps) m.at = null;
+  }
+  // Something was not ready when the last map was drawn.
+  redraw() {
+    for (const m of this.maps) if (m.fresh) Object.assign(m, { dirty: true, age: Infinity });
   }
 
   // from: the light that has just drawn the aircraft; spread: the half-width of
@@ -207,6 +224,7 @@ export class WorldShadows {
         cam.far = back * 2;
         cam.updateProjectionMatrix();
         shadow.normalBias = (R / shadow.mapSize.x) * m.normal;
+        if (!shadow.map) shadowTarget(shadow);
         shadow.needsUpdate = true;
         m.at = { lat: frame.lat, lon: frame.lon };
         m.R = R;

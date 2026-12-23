@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { GpuMemory } from './gpu-memory.js';
+import { Gate } from './gate.js';
 
 // Scene depth. Where the browser allows it, depth is stored reversed in floating
 // point: near the eye is 1, the far plane 0. That is precise at every range and,
@@ -58,10 +60,17 @@ export function createRenderer(canvas, first) {
   // neither antialiasing nor depth of its own.
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
   if (!gl) throw new Error('WebGL 2 is not available');
+  const memory = new GpuMemory(gl);
+  canvas.addEventListener('webglcontextlost', () => memory.lost());
   first?.(gl);
   const forced = new URLSearchParams(location.search).has('logdepth'),
     reversed = !forced && Boolean(gl.getExtension('EXT_clip_control'));
   const r = new T.WebGLRenderer({ canvas, context: gl, logarithmicDepthBuffer: !reversed, reverseDepthBuffer: reversed });
+  r.memory = memory;
+  const gate = (r.gate = new Gate(r, memory));
+  canvas.addEventListener('webglcontextrestored', () => gate.restored());
+  // Asking after every program whether it compiled holds the page up. Tests want to know.
+  r.debug.checkShaderErrors = /[?&](test|debug)/.test(location.search);
   // three r170 asks for the wrong clip range and leaves the clear value at the near plane.
   const reverse = () => {
     const clip = gl.getExtension('EXT_clip_control'),

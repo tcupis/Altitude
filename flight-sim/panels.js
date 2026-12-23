@@ -163,7 +163,7 @@ export class Panels {
     this.content.addEventListener('click', (e) => this.click(e.target.closest('button')));
   }
   close() {
-    if (this.name === 'graphics' && this.g.view.lost) return; // nothing to go back to yet
+    if (this.name === 'graphics' && (this.g.view.lost || this.g.view.returning)) return; // nothing to go back to yet
     if (this.name === 'fault') this.g.recover();
     if (this.backToPause) {
       this.open('pause');
@@ -871,7 +871,7 @@ export class Panels {
     }
   }
   map() {
-    const ctx = $('navmap').getContext('2d'),
+    const ctx = $('navmap').getContext('2d', { willReadFrequently: true }),
       { s, nav } = this.g;
     ctx.fillStyle = '#193448';
     ctx.fillRect(0, 0, 720, 610);
@@ -889,12 +889,12 @@ export class Panels {
     ctx.globalAlpha = 0.55;
     for (const key of world.visible) {
       const tile = world.tiles.get(key),
-        bitmap = world.picture(tile);
-      if (!bitmap) continue;
-      const n = 2 ** tile.z,
+        n = 2 ** tile.z,
         [cx, cy] = tileXY(s.lat, s.lon, tile.z);
       const width = (((40030173.6 * Math.cos(s.lat * DEG)) / n) * 280) / (this.zoom * NM);
       const dx = tile.x - cx - Math.round((tile.x - cx) / n) * n;
+      const bitmap = world.picture(tile, width);
+      if (!bitmap) continue;
       ctx.drawImage(bitmap, dx * width, (tile.y - cy) * width, width + 0.5, width + 0.5);
     }
     ctx.globalAlpha = 1;

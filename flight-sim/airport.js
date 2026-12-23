@@ -5,6 +5,7 @@ import { RADIUS, RAD, seededRandom } from './geo/geodesy.js';
 import { ParkedJets, livery } from './parked-jets.js';
 import { SolidList } from './geo/solids.js';
 import { aerodromeMaterial, runwayMaterial, tarmacMaterial } from './pavement.js';
+import { easel, finished } from './pictures.js';
 
 // Local tangent plane, +x east and -z north. Every surface and instance compensates
 // for the curvature of the 25 m AMSL airport surface.
@@ -71,16 +72,14 @@ function planeGeometry(width, depth, centerE, centerN, height, angle = 0) {
   return geometry;
 }
 function canvas(w, h) {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  return [c, c.getContext('2d', {})];
+  const ctx = easel(w, h);
+  return [ctx.canvas, ctx];
 }
 function texture(c) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 16;
-  return t;
+  return finished(t);
 }
 function drawPaths(ctx, paths, closed = false) {
   ctx.beginPath();
