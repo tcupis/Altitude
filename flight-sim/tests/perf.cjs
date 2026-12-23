@@ -43,7 +43,7 @@ const scenes = {
       if (only && !only.includes(name)) continue;
       await page.goto(url.href);
       await page.waitForFunction(() => window.sim?.frames > 2 && sim.nav.airports?.size);
-      if (!o.jet) await page.click('#next');
+      if (!o.jet) await page.click('[data-plane=c172]');
       await page.waitForFunction(() => !document.getElementById('launch').disabled);
       await page.evaluate((o) => {
         sim.view.autoScale = false;

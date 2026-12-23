@@ -22,10 +22,10 @@ const label = process.argv[4] || 'water';
     page.setDefaultTimeout(60000);
     await page.goto(url.href);
     await page.waitForFunction(() => window.sim?.view.active.imported);
-    await page.click('#next');
+    await page.click('[data-plane=c172]');
     await page.waitForFunction(() => sim.type === 'c172' && sim.view.active.imported);
     await page.click('[data-mode=air]');
-    await page.click('[data-air=sight]');
+    await page.click('[data-mode=sight]');
     for (const [id, lat, lon, alt, heading] of [
       ['dover', 51.128, 1.343, 360, 71],
       ['london', 51.506, -.059, 270, 265],
