@@ -134,6 +134,43 @@ const server = http.createServer((req, res) => {
       const now = await page.evaluate(() => ({ type: sim.type, dest: sim.nav.dest.id }));
       assert.deepEqual(now, left);
     });
+    await step('scenery workers that fail are replaced', async () => {
+      await page.close();
+      refuse = (url) => url.pathname.endsWith('/tile-worker.js');
+      page = await visit();
+      await page.click('#launch');
+      await page.waitForFunction(() => sim.view.world && (sim.view.world.failedAt || !sim.view.world.workers.length));
+      assert.equal(await page.evaluate(() => [...sim.view.world.tiles.values()].some((t) => t.dem)), false, 'no ground without workers');
+      refuse = () => false;
+      const full = () => page.waitForFunction(() => sim.view.world.workers.length >= 2 && sim.view.world.workers.every((w) => w.answered));
+      await full();
+      // The heights around Heathrow come with the simulator, so they load without the internet.
+      await page.waitForFunction(() => [...sim.view.world.tiles.values()].some((t) => t.dem));
+      // A worker that crashes later is replaced too, and its tiles wait.
+      const held = await page.evaluate(() => {
+        const w = sim.view.world,
+          worker = w.workers[0],
+          tile = [...w.tiles.values()].find((t) => !t.pending);
+        tile.pending = tile.attempted = true;
+        tile.job = ++w.jobId;
+        w.jobs.set(tile.job, tile);
+        worker.tasks.add(tile.job);
+        worker.dispatchEvent(new ErrorEvent('error', { message: 'test fault' }));
+        return { wait: tile.retryAt - performance.now(), pending: tile.pending, gone: !w.workers.includes(worker) };
+      });
+      assert.ok(held.gone && !held.pending && held.wait > 19000, JSON.stringify(held));
+      await page.waitForFunction(() => sim.view.world.workers.length === sim.view.world.crew);
+      // The airfield loader starts a new worker after a failure.
+      const answer = await page.evaluate(async () => {
+        const f = sim.nav.fields,
+          ask = () => f.ask({ type: 'locate', row: {} }).then(() => 'answered', (e) => e.message),
+          first = ask();
+        f.worker.dispatchEvent(new ErrorEvent('error', { message: 'test fault' }));
+        const dead = !f.worker;
+        return { first: await first, dead, second: await Promise.race([ask(), new Promise((r) => setTimeout(r, 30000, 'silent'))]) };
+      });
+      assert.ok(answer.dead && answer.first === 'test fault' && answer.second !== 'silent', JSON.stringify(answer));
+    });
     assert.deepEqual(errors, []);
     console.log('Browser checks passed.');
   } finally {

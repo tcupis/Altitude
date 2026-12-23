@@ -97,6 +97,10 @@ function placeTile(tile, frame, cf, sf) {
   tile.group.matrixWorldNeedsUpdate = true;
 }
 
+// Milliseconds before failed workers are replaced. Doubles while none answers.
+const WORKER_WAIT = 2000,
+  WORKER_WAIT_MAX = 60000;
+
 export class World {
   // compress: whether the graphics card reads block-compressed colour pictures.
   constructor(scene, compress = false) {
@@ -129,37 +133,59 @@ export class World {
     this.clip = new THREE.Matrix4();
     this.blending = new Map();
     this.workers = [];
-    const count = clamp(Math.floor((navigator.hardwareConcurrency || 4) / 2), 2, 4);
-    for (let i = 0; i < count; i++) {
+    this.crew = clamp(Math.floor((navigator.hardwareConcurrency || 4) / 2), 2, 4);
+    this.failedAt = 0;
+    this.workerWait = WORKER_WAIT;
+    this.hire();
+  }
+
+  // Start the workers that are missing.
+  hire() {
+    while (this.workers.length < this.crew) {
       try {
-        const worker = new Worker(new URL('./geo/tile-worker.js', import.meta.url), { type:'module', name:'Scenery ' + i });
+        const worker = new Worker(new URL('./geo/tile-worker.js', import.meta.url), { type:'module', name:'Scenery ' + this.workers.length });
         worker.tasks = new Set();
         worker.onmessage = ({data}) => {
           worker.tasks.delete(data.id);
+          worker.answered = true;
+          this.workerWait = WORKER_WAIT;
           if (!this.disposed) this.results.push(data);
           else {
             discard(data);
           }
         };
-        worker.onerror = e => {
-          console.warn('Scenery worker unavailable', e.message);
-          worker.terminate();
-          this.workers = this.workers.filter(w => w !== worker);
-          for (const id of worker.tasks) {
-            const tile = this.jobs.get(id);
-            this.jobs.delete(id);
-            if (tile?.job !== id) continue;
-            tile.pending = tile.attempted = false;
-            tile.job = null;
-          }
-          this.selectionTime = -Infinity;
-        };
+        worker.onerror = e => this.dismiss(worker, e.message);
         this.workers.push(worker);
       } catch (error) {
         console.warn('Scenery worker unavailable', error);
+        this.failedAt = performance.now();
         break;
       }
     }
+  }
+
+  // Stop a worker that failed and put its tiles back in the queue. update() replaces it.
+  dismiss(worker, reason) {
+    console.warn('Scenery worker unavailable', reason);
+    worker.terminate();
+    this.workers = this.workers.filter(w => w !== worker);
+    this.failedAt = performance.now();
+    for (const id of worker.tasks) {
+      const tile = this.jobs.get(id);
+      this.jobs.delete(id);
+      if (tile?.job !== id) continue;
+      tile.pending = false;
+      tile.job = null;
+      // One of these tiles may have crashed a worker that ran well, so they wait.
+      if (worker.answered) this.postpone(tile);
+      else tile.attempted = false;
+    }
+    this.selectionTime = -Infinity;
+  }
+
+  // Ask for a tile again later: after 20 s, then longer each time, up to 2 minutes.
+  postpone(tile) {
+    tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
   }
 
   setExclusions(exclusions = []) {
@@ -474,7 +500,7 @@ export class World {
     }
     if (result.error) {
       console.warn('Scenery tile fallback:', tile.key, result.error);
-      tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
+      this.postpone(tile);
       return;
     }
     if (!tile.dem || result.dem) {
@@ -524,7 +550,7 @@ export class World {
     tile.vector ||= result.vector;
     if (tile.vector && !this.visible.has(tile.key) && this.wanted.has(tile.key)) this.updateCoverage();
     if (!result.dem || !result.vector || !result.photo) {
-      tile.retryAt = performance.now() + 20000 * Math.min(6, 2 ** tile.retryCount++);
+      this.postpone(tile);
     } else tile.retryCount = 0;
   }
 
@@ -618,6 +644,11 @@ export class World {
     updateTerrainUniforms(frame, frame);
     const quality = clamp(Number(frame.quality ?? 1), 0, 2);
     const time = performance.now();
+    if (this.workers.length < this.crew && time - this.failedAt >= this.workerWait) {
+      this.workerWait = Math.min(WORKER_WAIT_MAX, this.workerWait * 2);
+      this.hire();
+      this.selectionTime = -Infinity;
+    }
     const moved =
       Math.abs(frame.lat - this.selectionLat) * 111195 +
       Math.abs(frame.lon - this.selectionLon) * 111195 * Math.cos(frame.lat * RAD);
