@@ -1,16 +1,21 @@
-// Builds a380-shade.webp: how much of the sky each point of the A380's skin sees past the
-// rest of the aircraft (white: all of it), laid out like the paint in a380.glb.
+// Builds a380-shade.webp or c172-shade.webp: how much of the sky each point of the skin sees
+// past the rest of the aircraft (white: all of it), laid out like the paint in the model.
 // Run again after changing the model, with sharp installed anywhere Node can find it:
-//   node --experimental-detect-module build-shade.mjs
+//   node --experimental-detect-module build-shade.mjs a380
+//   node --experimental-detect-module build-shade.mjs c172
 import fs from 'node:fs';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { triangles } from './read-glb.mjs';
+import { C172, triangles } from './read-glb.mjs';
 
-const SIZE = 1024, RAYS = 40, REACH = 13, SHARES = Math.max(1, Math.min(4, os.cpus().length - 1));
+const type = workerData?.type ?? process.argv[2] ?? 'a380', jet = type === 'a380';
+// How far a ray looks for something in its way, and how far off the skin it starts.
+const SIZE = 1024, RAYS = 40, REACH = jet ? 13 : 1.9, CLEAR = jet ? 0.035 : 0.006, SHARES = Math.max(1, Math.min(4, os.cpus().length - 1));
 
-const tris = await triangles(new URL('./a380.glb', import.meta.url));
+// Of the Cessna only the shell counts: not the windows, the fittings of the cabin or the
+// propeller, which is not always in the same place.
+const tris = (await triangles(new URL(`./${type}.glb`, import.meta.url), jet ? undefined : C172)).filter((t) => jet || (/^(Interior_)?Body_MAT$/.test(t.material) && !t.node.includes('_0.001_')));
 const count = tris.length;
 const corner = new Float32Array(count * 9), wheel = new Uint8Array(count);
 tris.forEach((t, i) => {
@@ -72,7 +77,7 @@ function cast(o, d, far, gear) {
       const qx = ty * uz - tz * uy, qy = tz * ux - tx * uz, qz = tx * uy - ty * ux, v = (d[0] * qx + d[1] * qy + d[2] * qz) / det;
       if (v < 0 || u + v > 1) continue;
       const t = (wx * qx + wy * qy + wz * qz) / det;
-      if (t > 0.02 && t < far) far = t;
+      if (t > CLEAR * 0.57 && t < far) far = t;
     }
   }
   return far;
@@ -89,7 +94,7 @@ function open(p, n, gear, turn) {
   const l = Math.hypot(...x);
   x = x.map((v) => v / l);
   const y = [n[1] * x[2] - n[2] * x[1], n[2] * x[0] - n[0] * x[2], n[0] * x[1] - n[1] * x[0]];
-  const o = p.map((v, a) => v + n[a] * 0.035), c = Math.cos(turn), e = Math.sin(turn);
+  const o = p.map((v, a) => v + n[a] * CLEAR), c = Math.cos(turn), e = Math.sin(turn);
   let sum = 0;
   for (const f of fan) {
     const u = f[0] * c - f[1] * e, v = f[0] * e + f[1] * c;
@@ -102,8 +107,13 @@ function open(p, n, gear, turn) {
 // Parts that share a piece of the picture share its shade too: the average of them all.
 const total = new Float32Array(SIZE * SIZE), hits = new Float32Array(SIZE * SIZE);
 for (const [i, t] of tris.entries()) {
-  if (i % SHARES !== workerData?.share) continue;
+  if (i % SHARES !== workerData?.share || !(jet || t.material === 'Body_MAT')) continue;
   const [a, b, c] = t.uv.map(([u, v]) => [u * SIZE - 0.5, v * SIZE - 0.5]);
+  // A few hidden triangles of the Cessna's flaps are laid right across the rest of the picture.
+  if (!jet && [0, 1, 2].some((k) => {
+    const j = (k + 1) % 3, on = Math.hypot(t.uv[k][0] - t.uv[j][0], t.uv[k][1] - t.uv[j][1]);
+    return on > 0.12 && on > 0.6 * Math.hypot(...t.p[k].map((v, i) => v - t.p[j][i]));
+  })) continue;
   const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
   if (Math.abs(area) < 1e-7) continue;
   const x0 = Math.max(0, Math.floor(Math.min(a[0], b[0], c[0]))), x1 = Math.min(SIZE - 1, Math.ceil(Math.max(a[0], b[0], c[0])));
@@ -124,7 +134,7 @@ if (!isMainThread) {
   process.exit();
 }
 await Promise.all(Array.from({ length: SHARES }, (_, share) => new Promise((done, fail) => {
-  const w = new Worker(new URL(import.meta.url), { workerData: { share } });
+  const w = new Worker(new URL(import.meta.url), { workerData: { share, type } });
   w.on('error', fail).on('message', ([t, h]) => {
     t.forEach((v, i) => (total[i] += v, hits[i] += h[i]));
     done();
@@ -148,5 +158,5 @@ for (let pass = 0; pass < 10; pass++) {
 }
 const sharp = createRequire(process.env.SHARP_FROM ?? import.meta.url)('sharp');
 const picture = Buffer.from(shade.map((v) => (v < 0 ? 255 : Math.round(255 * Math.min(1, v)))));
-await sharp(picture, { raw: { width: SIZE, height: SIZE, channels: 1 } }).webp({ quality: 82 }).toFile(new URL('./a380-shade.webp', import.meta.url).pathname);
-console.log('a380-shade.webp', fs.statSync(new URL('./a380-shade.webp', import.meta.url)).size, 'bytes');
+await sharp(picture, { raw: { width: SIZE, height: SIZE, channels: 1 } }).webp({ quality: 82 }).toFile(new URL(`./${type}-shade.webp`, import.meta.url).pathname);
+console.log(`${type}-shade.webp`, fs.statSync(new URL(`./${type}-shade.webp`, import.meta.url)).size, 'bytes');

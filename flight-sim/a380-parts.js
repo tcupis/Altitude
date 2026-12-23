@@ -6,12 +6,12 @@ import * as THREE from 'three';
 const V = (...p) => new THREE.Vector3(...p);
 const UP = V(0, 1, 0);
 
-function tube(a, b, r, r2 = r, sides = 8) {
+export function tube(a, b, r, r2 = r, sides = 8) {
   const d = b.clone().sub(a), g = new THREE.CylinderGeometry(r2, r, d.length(), sides);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.normalize()));
   return g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
 }
-const hose = (points, r = 0.014) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => V(...p))), points.length * 5, r, 6);
+export const hose = (points, r = 0.014) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => V(...p))), points.length * 5, r, 6);
 // A thin tapered blade standing on `foot`, along `up`, with its chord along the airflow.
 function blade(foot, up, height, chord, tip, sweep, thick) {
   const side = V(0, 0, 1).cross(up).normalize(), at = (h, z, s) => foot.clone().addScaledVector(up, h).add(V(0, 0, z)).addScaledVector(side, s);
@@ -28,7 +28,8 @@ function blade(foot, up, height, chord, tip, sweep, thick) {
 const PAINT = [0.62, 0.62, 0.61, 0.42, 0], STEEL = [0.36, 0.37, 0.38, 0.45, 0.3], CHROME = [0.82, 0.83, 0.85, 0.12, 1],
   RUBBER = [0.022, 0.022, 0.024, 0.7, 0], DARK = [0.05, 0.05, 0.055, 0.6, 0.2], BRASS = [0.42, 0.34, 0.2, 0.4, 0.8];
 
-function merge(list, frame) {
+// Joins shapes with a look each: colour, roughness and metalness.
+export function merge(list, frame = { axes: [1, 1, 1], origin: [0, 0, 0] }) {
   let count = 0;
   const flat = list.map(([g, look]) => {
     const n = g.index ? g.toNonIndexed() : g;
@@ -97,14 +98,17 @@ function leg(x, z, top, axle, r, long) {
   return out;
 }
 
+// Draws what merge() made.
+export function looks(shader) {
+  shader.vertexShader = 'attribute vec2 finish;varying vec2 vFinish;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vFinish=finish;');
+  shader.fragmentShader = 'varying vec2 vFinish;\n' + shader.fragmentShader
+    .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=vFinish.x;')
+    .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=vFinish.y;');
+}
+
 // frame: the rig's; finish: applies the weather, lamps and wing bend shared by the aircraft.
 export function addFittings(scene, frame, finish) {
-  const material = finish(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide }), (shader) => {
-    shader.vertexShader = 'attribute vec2 finish;varying vec2 vFinish;\n' + shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vFinish=finish;');
-    shader.fragmentShader = 'varying vec2 vFinish;\n' + shader.fragmentShader
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=vFinish.x;')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=vFinish.y;');
-  });
+  const material = finish(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide }), looks);
   const add = (name, list) => {
     const mesh = new THREE.Mesh(merge(list, frame), material);
     mesh.name = name;

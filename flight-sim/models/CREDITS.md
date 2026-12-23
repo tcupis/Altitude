@@ -41,7 +41,12 @@ Required notices from the downloads:
 - **c172.glb:** textures were reduced to 2048 px, and those that are not paint
   or panel lettering to 1024 px. Seats, belts, pedals, knobs and switches have
   fewer triangles, and stored tangents are dropped. In the simulator the model
-  is scaled by 0.875 to the real 11.0 m span.
+  is scaled by 0.875 to the real 11.0 m span. When it draws the model, the
+  simulator adds a livery with the invented registration G-ALTD, rivets, panels,
+  wear, small fittings and two people, and replaces the painted gauges.
+- **c172-shade.webp**, **c172-deck.light:** made from the shape of `c172.glb`,
+  by `build-shade.mjs c172` and `tools/bake-deck.cjs`: the light that reaches
+  each point outside and in the cabin.
 
 ## Rebuilding
 
