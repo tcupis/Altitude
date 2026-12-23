@@ -16,33 +16,9 @@ export function returns(cell, alt, hdg, tilt, gain) {
   return {forward,right,peak};
 }
 
-export function drawRadar(canvas,s) {
-  const ctx=canvas.getContext('2d'), r=s.wxRadar;
-  const h=Math.min(440,canvas.height), w=canvas.width;
-  ctx.save();
-  ctx.fillStyle='#020806';
-  ctx.fillRect(0,0,w,h);
-  ctx.font='bold 16px monospace';
-  ctx.fillStyle='#a6dfcf';
-  ctx.textAlign='left';
-  ctx.fillText('WX RADAR',16,26);
-  if(!r?.enabled || !s.electrical || !s.avionics || s.failures?.avionics) {
-    ctx.fillText(!r?.enabled?'OFF':'AVIONICS OFFLINE',16,58);
-    ctx.restore();
-    return;
-  }
-  const hdg=s.heading*rad, range=r.range*1852;
-  ctx.textAlign='right';
-  ctx.fillText(r.range+' NM   TILT '+r.tilt.toFixed(1)+'\u00b0   GAIN '+r.gain.toFixed(1),w-16,26);
-  const cx=w/2,cy=h-98,radius=Math.min(w*.47,cy-68),scale=radius/range;
-  ctx.save();
-  ctx.translate(cx,cy);
-  ctx.beginPath();
-  ctx.arc(0,0,radius,Math.PI,2*Math.PI);
-  ctx.closePath();
-  ctx.clip();
-  ctx.fillStyle='#081a19';
-  ctx.fillRect(-cx,-cy,w,cy);
+// The echoes alone, ahead of an aircraft at the origin, out to `radius` pixels.
+export function drawReturns(ctx,s,radius) {
+  const r=s.wxRadar, hdg=s.heading*rad, range=r.range*1852, scale=radius/range;
   // Broad stratiform precipitation appears as a weaker background return.
   // Sample the beam along its range so tilting below the ground cuts it off.
   if(r.rainAt) {
@@ -99,6 +75,35 @@ export function drawRadar(canvas,s) {
       ctx.fill();
     }
   }
+}
+
+export function drawRadar(canvas,s) {
+  const ctx=canvas.getContext('2d'), r=s.wxRadar;
+  const h=Math.min(440,canvas.height), w=canvas.width;
+  ctx.save();
+  ctx.fillStyle='#020806';
+  ctx.fillRect(0,0,w,h);
+  ctx.font='bold 16px monospace';
+  ctx.fillStyle='#a6dfcf';
+  ctx.textAlign='left';
+  ctx.fillText('WX RADAR',16,26);
+  if(!r?.enabled || !s.electrical || !s.avionics || s.failures?.avionics) {
+    ctx.fillText(!r?.enabled?'OFF':'AVIONICS OFFLINE',16,58);
+    ctx.restore();
+    return;
+  }
+  ctx.textAlign='right';
+  ctx.fillText(r.range+' NM   TILT '+r.tilt.toFixed(1)+'\u00b0   GAIN '+r.gain.toFixed(1),w-16,26);
+  const cx=w/2,cy=h-98,radius=Math.min(w*.47,cy-68);
+  ctx.save();
+  ctx.translate(cx,cy);
+  ctx.beginPath();
+  ctx.arc(0,0,radius,Math.PI,2*Math.PI);
+  ctx.closePath();
+  ctx.clip();
+  ctx.fillStyle='#081a19';
+  ctx.fillRect(-cx,-cy,w,cy);
+  drawReturns(ctx,s,radius);
   ctx.strokeStyle='rgba(178,233,223,.52)';
   ctx.setLineDash([4,5]);
   for(const f of [.25,.5,.75,1]) {

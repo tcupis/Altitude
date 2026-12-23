@@ -38,8 +38,10 @@ export const VERTEX_DEPTH = `
 #endif
 `;
 
-// Shadow maps keep ordinary depth, which is what their readers compare with.
-T.ShaderChunk.depth_frag = T.ShaderChunk.depth_frag.replace(
+// Shadow maps keep ordinary depth, which is what their readers compare with. The built-in
+// material has already copied its shader from the chunk, so that copy is the one to change.
+const DEPTH_SHADER = T.ShaderLib.depth.fragmentShader;
+T.ShaderChunk.depth_frag = T.ShaderLib.depth.fragmentShader = DEPTH_SHADER.replace(
   'float fragCoordZ = 0.5 * vHighPrecisionZW[0] / vHighPrecisionZW[1] + 0.5;',
   `#ifdef USE_REVERSEDEPTHBUF
     float fragCoordZ = 1. - vHighPrecisionZW[0] / vHighPrecisionZW[1];
@@ -47,6 +49,7 @@ T.ShaderChunk.depth_frag = T.ShaderChunk.depth_frag.replace(
     float fragCoordZ = 0.5 * vHighPrecisionZW[0] / vHighPrecisionZW[1] + 0.5;
   #endif`,
 );
+if (T.ShaderLib.depth.fragmentShader === DEPTH_SHADER) console.warn('Shadow depth is unavailable in this three.js build');
 
 // ?logdepth forces the older format, for testing.
 // first: called with the bare context, before the renderer takes it over.

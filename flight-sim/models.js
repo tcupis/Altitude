@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
 import { airframeUniforms, weatherproof, bendWithWing, bentDepth, lining, recoat, showDamage, SkinState, LAMPS } from './airframe.js';
+import { addFittings } from './a380-parts.js';
+import { shadeTexture, skinDetail, gearDetail, fanDetail } from './a380-skin.js';
 import { AIRFRAME, wingOffset, inRegion } from './structure.js';
 import { Cabin, COLUMNS } from './cabin.js';
+import { CABIN_PEOPLE } from './cabin-people.js';
 import { FLIGHT_DECK } from './flightdeck-glow.js';
 
 // Imported aircraft models (CC BY 4.0, see models/CREDITS.md). The files are
@@ -154,9 +157,9 @@ export const RIGS = {
       { nodes: ['rudder'], hinge: RUD, input: 'rudder', gain: 0.4 },
       // Nose gear folds forward, wing gear inward and body gear aft; each is
       // hidden once stowed, since the model has no gear bays.
-      { nodes: ['gear_nose'], hinge: [[0, 3.4, -24.1], [1, 3.4, -24.1]], input: 'retract', gain: 1.6, hideAt: 0.97 },
-      { nodes: ['gear_wing'], mirror: 'sym', hinge: [[6.05, 4.45, -0.5], [6.05, 4.45, 1]], input: 'retract', gain: -1.55, hideAt: 0.97 },
-      { nodes: ['gear_body'], mirror: 'sym', hinge: [[2.7, 4.3, 5.5], [3.7, 4.3, 5.5]], input: 'retract', gain: -1.6, hideAt: 0.97 },
+      { nodes: ['gear_nose', 'fit_nose'], hinge: [[0, 3.4, -24.1], [1, 3.4, -24.1]], input: 'retract', gain: 1.6, hideAt: 0.97 },
+      { nodes: ['gear_wing', 'fit_wing'], mirror: 'sym', hinge: [[6.05, 4.45, -0.5], [6.05, 4.45, 1]], input: 'retract', gain: -1.55, hideAt: 0.97 },
+      { nodes: ['gear_body', 'fit_body'], mirror: 'sym', hinge: [[2.7, 4.3, 5.5], [3.7, 4.3, 5.5]], input: 'retract', gain: -1.6, hideAt: 0.97 },
     ],
     lights: [
       ...[-.48,.48].map(x => ({ kind: 'landing', at: [x, 2.3, -24.1], color: 0xfff5da, size: .17 })),
@@ -536,34 +539,45 @@ const GLAZING = `
  float windshield=(1.-smoothstep(.045,.135,dot(livery,vec3(.2126,.7152,.0722))))
   *step(-3.45,vE.y)*step(vE.y,-1.70)*step(vE.z,-31.3)*step(-35.4,vE.z);
  float glazing=max(pane,windshield);
- roughnessFactor=mix(roughnessFactor,.085,glazing);
  vec3 eView=normalize(mat3(uToE)*inverseTransformDirection(normalize(vViewPosition),viewMatrix));
- if(pane>.004&&strip.x>0.&&strip.x<3072.){
+ if(strip.y>10.&&strip.y<310.&&(strip.y<70.||strip.y>245.)&&strip.x>0.&&strip.x<3072.){
   int deck=strip.y>157.?1:0;
   vec2 own=texelFetch(paneOwner,ivec2(int(strip.x),deck),0).rg*255.;
   int seat=int(own.x+.5)-1;
   if(seat>=0){
    int row=deck+(sideOffset>.5?2:0);
    vec4 cabinLight=texelFetch(paneLight,ivec2(seat,row),0);
-   vec4 guest=texelFetch(paneLight,ivec2(seat,row+4),0);
    cabinLight.rgb*=cabinLight.rgb;
    vec2 w=vec2(own.y-64.+fract(strip.x),strip.y-(deck==1?275.:40.))/vec2(8.,14.);
    float px=max(fwidth(atlas.x),fwidth(atlas.y));
+   // Close by, the outline is worked out here: the mask alone would show its pixels.
+   float rim=length(vec2(w.x*8.,max(0.,abs(w.y*14.-1.5)-8.2)))-7.6;
+   pane=mix(pane,1.-smoothstep(-px*.6,px*.6,rim),1.-smoothstep(1.,2.5,px));
+   glazing=max(pane,windshield);
+   float frame=(1.-smoothstep(1.5,3.,px))*(1.-pane)*(1.-smoothstep(2.3-px*.5,2.3+px*.5,rim));
+   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.50,.51,.52),frame);
+   roughnessFactor=mix(roughnessFactor,.34,frame);metalnessFactor=mix(metalnessFactor,.7,frame);skinCoat*=1.-frame;
+   // The glass sits a little inside the skin.
+   float ledge=exp(-pow((rim+.2)/1.1,2.))*(1.-smoothstep(.6,1.6,px));
+   diffuseColor.rgb*=1.-.45*ledge;
    float close=1.-smoothstep(3.,9.,px);
    float edge=1.-2.02*cabinLight.a;
    float blind=smoothstep(edge-px/14.-.03,edge+px/14.+.03,w.y+.01)*step(.003,cabinLight.a);
-   // Looking up into the cabin shows its lit ceiling, looking down the dark seats.
-   vec2 slide=w+vec2(eView.z,-eView.y)*vec2(.75,.55);
-   vec3 room=cabinLight.rgb*(.62+.38*clamp(slide.y+.2,-1.,1.));
-   vec2 face=(slide-vec2((guest.g-.5)*1.5,-.78))/vec2(.62,.66);
-   float head=guest.r*ebb(1.12,.88,length(face))*close;
-   room*=1.-.86*head;
-   room+=vec3(1.,.72,.4)*guest.b*.4*ebb(1.,0.,length(slide-vec2((guest.g-.5),.75)))*(1.-head);
+   // Through the glass into the cabin, in metres: x towards the nose, y up.
+   vec2 lean=vec2(eView.z,-eView.y)/max(abs(eView.x),.3);
+   vec2 into=vec2(-w.x*.148,(w.y*14.-1.5)*.0118);
+   vec3 lamp=cabinLight.rgb*cabin;
+   vec3 room=seatedGuest(into,lean,texelFetch(guests,ivec2(seat,row),0),texelFetch(guests,ivec2(seat,row+4),0),
+    texelFetch(guests,ivec2(seat,row+8),0),lamp,texelFetch(paneGlow,ivec2(seat,row),0).rgb*cabin,uDeck.z,px*.0185);
+   // The moulded lining round the window hides the edges from the side.
+   vec2 wall=into+lean*.075;
+   float reveal=smoothstep(-.012,.012,length(vec2(wall.x,max(0.,abs(wall.y)-.10)*1.57))-.150)*close;
+   room=mix(room,vec3(.62,.61,.58)*(lamp*1.1+vec3(.12)*uDeck.z),reveal);
    vec3 shade=vec3(.50,.485,.45)*(1.-.10*close*ebb(.10,.0,abs(w.y-edge-.12)));
    diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.018),shade,blind),pane);
    // A shut blind still leaks a thread of light round its edge.
    float leak=.035+.25*close*smoothstep(.80,.98,max(abs(w.x),abs(w.y)*.97));
-   totalEmissiveRadiance+=room*mix(1.,leak,blind)*pane*cabin;
+   totalEmissiveRadiance+=mix(room,lamp*leak,blind)*pane;
   }
  }
  if(windshield>.02){
@@ -574,13 +588,15 @@ const GLAZING = `
   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.02),blade);
   roughnessFactor=mix(roughnessFactor,.6,blade*windshield);
  }
+ roughnessFactor=mix(roughnessFactor,.085,glazing);
+ skinCoat=mix(skinCoat,1.,glazing);
  #include <lights_physical_fragment>
  material.specularColor=mix(material.specularColor,vec3(.085,.107,.13),glazing);
  material.clearcoatRoughness=mix(material.clearcoatRoughness,.065,glazing);`;
 
 // The A380 was exported as one diffuse atlas. Use the original UVs and
 // airframe coordinates to limit glazing to dark pixels on the two decks.
-function finishAirbus(scene) {
+function finishAirbus(scene, shade) {
   const skin = scene.getObjectByName(A380).material;
   const gear = skin.clone();
   gear.name = 'A380 undercarriage';
@@ -593,31 +609,38 @@ function finishAirbus(scene) {
   });
   skin.map.anisotropy = 16;
   const uniforms = airframeUniforms(true);
-  const life = new Cabin(PANES.map((p) => p.length));
-  const lightMap = new THREE.DataTexture(life.lights, COLUMNS, 8, THREE.RGBAFormat);
+  const life = new Cabin(PANES.map((p) => p.map((x) => x * 0.0185)));
+  const lightMap = new THREE.DataTexture(life.lights, COLUMNS, 4, THREE.RGBAFormat),
+    glowMap = new THREE.DataTexture(life.glow, COLUMNS, 4, THREE.RGBAFormat),
+    guestMap = new THREE.DataTexture(life.people.poses, COLUMNS, 12, THREE.RGBAFormat, THREE.FloatType);
   const { mask, owner } = windowMask();
   const glass = {
     cabin: { value: 0 },
     panes: { value: mask },
     paneOwner: { value: owner },
     paneLight: { value: lightMap },
+    paneGlow: { value: glowMap },
+    guests: { value: guestMap },
+    uCrew: { value: life.crew.out },
     uDeck: { value: new THREE.Vector4() },
     uAlert: { value: new THREE.Vector3() },
     uBlade: { value: new THREE.Vector4() },
   };
-  weatherproof(gear, uniforms, { jet: true, key: 'gear' });
+  const frame = RIGS.a380.frame;
+  weatherproof(gear, uniforms, { jet: true, key: 'gear', extra: (shader) => gearDetail(shader, frame, shade) });
   weatherproof(skin, uniforms, {
     jet: true,
     key: 'skin',
     extra(shader) {
       polish(shader);
       Object.assign(shader.uniforms, glass);
-      shader.fragmentShader = `uniform float cabin; uniform sampler2D panes, paneOwner, paneLight;\n${FLIGHT_DECK}\n` + shader.fragmentShader
+      shader.fragmentShader = `uniform float cabin; uniform sampler2D panes, paneOwner, paneLight, paneGlow; uniform highp sampler2D guests;\n${FLIGHT_DECK}\n${CABIN_PEOPLE}\n` + shader.fragmentShader
         .replace('#include <map_fragment>', '#include <map_fragment>\n vec3 livery=diffuseColor.rgb;')
         .replace('#include <lights_physical_fragment>', GLAZING);
+      skinDetail(shader, frame, shade);
     },
   });
-  return { uniforms, glass, life, lightMap, textures: [mask, owner, lightMap], depth: bentDepth(uniforms), inner: lining(uniforms, true) };
+  return { uniforms, glass, life, lightMap, glowMap, guestMap, textures: [mask, owner, lightMap, glowMap, guestMap, shade], depth: bentDepth(uniforms), inner: lining(uniforms, true) };
 }
 
 // The Cessna's paint outside, and again on the copy seen from its own cockpit.
@@ -649,7 +672,7 @@ function separateFans(scene, uniforms) {
   src.setIndex(rest);
   const metal = new THREE.MeshStandardMaterial({map:body.material.map, metalness:.72, roughness:.30, envMapIntensity:.78, side:THREE.DoubleSide});
   // The nacelles bend with the wing in the shader; the blades must go with them.
-  weatherproof(metal, uniforms, { jet: true, key: 'fan' });
+  weatherproof(metal, uniforms, { jet: true, key: 'fan', extra: fanDetail });
   blades.forEach((ids,k) => {
     const g = new THREE.BufferGeometry();
     for (const [name,attr] of Object.entries(src.attributes)) {
@@ -684,7 +707,7 @@ function prepare(type, rig) {
     const { cuts, parts } = expand(rig);
     cache.set(
       type,
-      loader.loadAsync(rig.url).then((gltf) => {
+      Promise.all([loader.loadAsync(rig.url), type === 'a380' ? shadeTexture() : null]).then(([gltf, shade]) => {
         // Paint needs the physical material; convert standard ones up front.
         gltf.scene.traverse((o) => {
           if (!o.isMesh) return;
@@ -700,9 +723,10 @@ function prepare(type, rig) {
         applyCuts(gltf.scene, cuts);
         let skin;
         if (type === 'a380') {
-          skin = finishAirbus(gltf.scene);
+          skin = finishAirbus(gltf.scene, shade);
           separateFans(gltf.scene, skin.uniforms);
           floorSpoilerBays(gltf.scene, skin.uniforms);
+          addFittings(gltf.scene, rig.frame, (m, extra) => weatherproof(m, skin.uniforms, { jet: true, key: 'fittings', extra }));
         } else {
           skin = { uniforms: airframeUniforms(false), textures: [], dials: [] };
           skin.depth = bentDepth(skin.uniforms, false);
@@ -878,9 +902,11 @@ export async function loadModel(type) {
       cabinTick += step;
       if (cabinTick >= 0.1) {
         life.update(s, { ...env, daylight }, cabinTick);
-        skin.lightMap.needsUpdate = true;
+        skin.lightMap.needsUpdate = skin.glowMap.needsUpdate = true;
         cabinTick = 0;
       }
+      life.move(s, step);
+      skin.guestMap.needsUpdate = true;
       glass.cabin.value = 0.95 - 0.8 * daylight;
       // Crews work in a dark flight deck. The dome is for the gate, and for
       // storms, when bright light protects their eyes from lightning.
@@ -942,12 +968,12 @@ export async function loadModel(type) {
     for (const l of lights) {
       const kind = l.light.kind;
       let on = s.lights ? 1 : 0;
-      if (kind === 'landing') on = s.landingLights && s.gear > .85 ? 1 : 0;
+      if (kind === 'landing') on = s.landingLights && s.gear > .85 && !(jet && lost.includes('gearNose')) ? 1 : 0;
       if (kind === 'beacon') on = s.beacon && (running || s.lights) ? Math.max(0, Math.sin(time * Math.PI * 2 * .95)) ** 8 : 0;
       if (kind === 'strobe') on = s.strobes && (!s.grounded || s.groundSpeed > 35) && (t < .065 || (t > .14 && t < .205)) ? 1 : 0;
       if (!s.electrical || (torn.length && !intact(l.place.x, l.place.y, l.place.z))) on = 0;
       // Fog and cloud scatter the light into a wide halo.
-      l.glow.material.opacity = on;
+      l.glow.material.opacity = on * (kind === 'landing' ? 1 - 0.7 * daylight : 1);
       l.glow.scale.setScalar(l.spread * (1 + 2.6 * mist));
       l.mesh.visible = on > 0.01;
       l.material.color.copy(l.colour).multiplyScalar(on * (l.light.power ?? 30));
@@ -962,7 +988,7 @@ export async function loadModel(type) {
       // Logo lights stay on below 10,000 ft; scan lights check the wing for ice.
       if (kind === 'logo') on = power && s.logoLights && night > 0.4 && s.alt < 3100 ? 1 : 0;
       if (kind === 'scan') on = power && s.wingLights && night > 0.4 && (s.ice > 0.03 || (wx?.icing ?? 0) > 0.2 || (s.grounded && (s.groundSpeed || 0) < 30)) ? 1 : 0;
-      lamp.out.set(lamp.colour.r, lamp.colour.g, lamp.colour.b).multiplyScalar(on * lamp.power);
+      lamp.out.set(lamp.colour.r, lamp.colour.g, lamp.colour.b).multiplyScalar(on * lamp.power * (kind === 'landing' ? 1 : 1 - 0.8 * daylight));
       uniforms.uLampAt.value[i].y = lamp.at.y + bend(lamp.at.x, lamp.at.z);
     });
   }

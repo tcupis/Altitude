@@ -13,10 +13,18 @@ const K = 0.00071,
 const X = (v) => (v - 575) * K,
   Y = (v) => (925 - v) * K;
 
-export function overhead({ centre, M, frame, plate, push, blank, knob, round, controls, animators, radioScreen }) {
+export function overhead({ centre, M, live, wiping, frame, plate, push, blank, knob, round, controls, animators, radioScreen }) {
   const { LIT } = kit;
   const OH = frame(centre, 0.585, 0.03, 1.33);
-  kit.slab(OH.s, -W / 2 - 0.02, W / 2 + 0.02, -H / 2 - 0.012, H / 2 + 0.02, -0.08, -0.004, M.trim);
+  kit.slab(OH.s, -W / 2 - 0.075, W / 2 + 0.075, -H / 2 - 0.012, H / 2 + 0.06, -0.08, -0.012, M.trim);
+  kit.slab(OH.s, -W / 2 - 0.006, W / 2 + 0.006, -H / 2 - 0.006, H / 2 + 0.006, -0.02, -0.0005, M.trim);
+  // Down each side of the panel runs a padded rail to hold on to, with a map light on it.
+  for (const side of [-1, 1]) {
+    const x = side * (W / 2 + 0.03);
+    kit.rod(OH.s, new THREE.Vector3(x, -0.42, 0.012), new THREE.Vector3(x, 0.4, 0.012), 0.011, M.padded);
+    for (const y of [-0.42, 0, 0.4]) kit.box(OH.s, 0.024, 0.03, 0.03, x, y, 0, M.trim);
+    kit.cylinder(OH.s, 0.0095, 0.0105, 0.018, x, -0.2, 0.026, M.grey, 20).rotation.x = Math.PI / 2;
+  }
   const words = [],
     shapes = [];
   const say = (text, x, y, mm = 3.1, align) => words.push([text, X(x), Y(y), mm < 3.2 ? mm * 1.32 : mm * 1.1, align]);
@@ -31,9 +39,26 @@ export function overhead({ centre, M, frame, plate, push, blank, knob, round, co
   const blanks = (list, y) => list.forEach((x) => blank(OH, X(x), Y(y)));
   const button = (x, y, r = 0.0085) => round(OH, r, 0.006, X(x), Y(y), M.cap);
   const fault = (name) => (s) => Boolean(s.failures?.[name]);
+  /** A button under a dark red guard, which is a frame with bars rather than a lid. */
   const guard = (x, y, w = 36, h = 36) => {
-    kit.box(OH.s, w * K, h * K, 0.006, X(x), Y(y), 0.003, M.red);
-    for (const s of [-1, 1]) kit.box(OH.s, 2 * K, h * K, 0.013, X(x) + (s * w * K) / 2, Y(y), 0.0065, M.red);
+    const [cx, cy, gw, gh] = [X(x), Y(y), w * K, h * K];
+    kit.box(OH.s, gw, gh, 0.004, cx, cy, 0.002, M.bezel);
+    kit.box(OH.s, gw * 0.8, gh * 0.8, 0.007, cx, cy, 0.005, M.cap);
+    for (const t of [-0.5, 0, 0.5]) {
+      kit.box(OH.s, 0.0024, gh, 0.0026, cx + t * (gw - 0.0024), cy, 0.0125, M.red);
+      kit.box(OH.s, gw, 0.0024, 0.0026, cx, cy + t * (gh - 0.0024), 0.0125, M.red);
+    }
+    for (const t of [-0.5, 0.5]) kit.box(OH.s, 0.0022, gh, 0.012, cx + t * (gw - 0.0022), cy, 0.006, M.red);
+  };
+  /** The fire buttons are shut under solid flaps with a tab to lift them by. */
+  const flap = (x, y, w, h) => {
+    const [cx, cy, gw, gh] = [X(x), Y(y), w * K, h * K];
+    kit.box(OH.s, gw + 0.003, gh + 0.003, 0.003, cx, cy, 0.0015, M.bezel);
+    kit.box(OH.s, gw, gh, 0.006, cx, cy, 0.004, M.red);
+    kit.box(OH.s, gw * 0.62, 0.005, 0.006, cx, cy + gh / 2 - 0.004, 0.0075, M.bezel);
+    round(OH, 0.0056, 0.007, cx, cy - gh / 2 - 0.0015, M.red, 20);
+    round(OH, 0.0024, 0.0074, cx, cy - gh / 2 - 0.0025, M.bezel, 14);
+    for (const t of [-0.42, 0.42]) round(OH, 0.0022, 0.0078, cx + t * gw, cy, M.metal, 10);
   };
   const dial = (x, y, r) => knob(OH, { x: X(x), y: Y(y), ...(r && { r }) });
   const group = (x0, y0, x1, y1, name) => shapes.push((p) => p.group(X(x0), Y(y1), X(x1), Y(y0), name, true));
@@ -55,6 +80,17 @@ export function overhead({ centre, M, frame, plate, push, blank, knob, round, co
   blanks([491, 534, 567, 649, 692, 725], 412);
   blanks([369, 411, 462, 510], 479);
   dial(704, 470);
+  // Battery voltage in red figures.
+  const volts = kit.canvas(96, 48);
+  kit.box(OH.s, 0.034, 0.018, 0.004, X(770), Y(472), 0.002, M.bezel);
+  kit.flatPlane(OH.d, 0.028, 0.013, X(770), Y(472), 0.0044, new THREE.MeshBasicMaterial({ map: volts.texture, toneMapped: false }));
+  const charge = (s) => (s.battery ? (23.6 + 4.6 * Math.min(1, Math.max(0, s.batteryCharge ?? 1))).toFixed(1) : '00.0');
+  live(10, 6, volts, charge, (ctx, s) => {
+    ctx.fillStyle = '#0c0605';
+    ctx.fillRect(0, 0, 96, 48);
+    kit.text(ctx, charge(s), 74, 26, 30, '#ff5a3c', 'right', 'bold');
+    kit.text(ctx, 'V', 90, 20, 14, '#ff5a3c', 'right', 'bold');
+  });
   says([['ENG  FADEC GND PWR', 432, 513], ['MAINT', 535, 513], ['AVIONICS', 608, 513], ['AIR', 715, 513]], 3);
   blanks([381, 415, 448, 482, 534, 672, 714, 760], 548);
   key('', 608, 548, { action: 'avionics', name: 'Avionics', lower: 'ON', upper: 'FAULT', upperOn: fault('avionics') });
@@ -67,7 +103,7 @@ export function overhead({ centre, M, frame, plate, push, blank, knob, round, co
   group(354, 768, 802, 914, 'FIRE');
   [410, 509, 641, 739].forEach((x, i) => {
     say('ENG ' + (i + 1), x, 780, 4.6);
-    guard(x, 818, 88, 52);
+    flap(x, 818, 88, 52);
     const lamp = new THREE.MeshBasicMaterial({ map: kit.legendTexture('FIRE', 1.8, 'bold'), transparent: true, toneMapped: false, color: LIT.dim.clone() });
     kit.flatPlane(OH.d, 0.036, 0.02, X(x), Y(818), 0.0066, lamp);
     animators.push((s) => lamp.color.copy(s.failures?.['engineFire' + (i + 1)] ? LIT.red : LIT.dim));
@@ -207,7 +243,7 @@ export function overhead({ centre, M, frame, plate, push, blank, knob, round, co
   say('ELT', 195, 785, 3.4);
   guard(268, 805, 50, 46);
   say('APU', 220, 847, 5);
-  guard(220, 884, 88, 46);
+  flap(220, 884, 88, 46);
   key('AGENT', 296, 895, null, 2.5);
   say('ADIRS', 219, 930, 4);
   [[156, 945, 999, 1], [220, 968, 1021, 3], [283, 945, 999, 2]].forEach(([x, b, k, n]) => {
@@ -268,10 +304,11 @@ export function overhead({ centre, M, frame, plate, push, blank, knob, round, co
   keys([['AVNCS', 876], ['EXTRACT', 916], ['CAB FANS', 966], ['COOLG', 1008]], 1542, 2.2);
   for (const [x, y] of [[853, 1612], [889, 1602], [924, 1602], [959, 1612], [1005, 1602]]) blank(OH, X(x), Y(y));
 
-  // ---- Wipers: one selector for each pilot, turning together -----------------------------------------------
+  // ---- Wipers: one selector for each pilot, turning together. The simulator can also work
+  // them by itself; the knob then shows what it has chosen  -----------------------------------------------
   for (const [x, y] of [[217, 1692], [932, 1692]]) {
     say('WIPER', x, y - 46, 4);
-    says([['AUTO', x - 34, y - 18], ['OFF', x, y - 31], ['SLOW', x + 34, y - 18], ['FAST', x + 33, y + 18]], 2.7);
+    says([['OFF', x, y - 31], ['SLOW', x + 34, y - 18], ['FAST', x + 33, y + 18]], 2.7);
     const pivot = new THREE.Group(),
       mat = kit.satin(0xb9c0c5, 0.5, 0.1);
     pivot.position.set(X(x), Y(y), 0);
@@ -280,13 +317,13 @@ export function overhead({ centre, M, frame, plate, push, blank, knob, round, co
     body.rotation.x = Math.PI / 2;
     const fin = kit.box(pivot, 0.0065, 0.026, 0.014, 0, 0, 0.014, mat),
       mark = kit.box(pivot, 0.0016, 0.011, 0.001, 0, 0.006, 0.0215, M.cap);
-    kit.tagAction('wipers', 'Wipers: auto, off, slow, fast', body, fin, mark);
+    kit.tagAction('wipers', 'Wipers', body, fin, mark);
     controls.push({
       action: 'wipers',
       mat,
       cap: body,
       set(on, highlight, pulse, s) {
-        pivot.rotation.z += ([1.05, 0, -1.05, -2.1][s.wipers || 0] - pivot.rotation.z) * 0.3;
+        pivot.rotation.z += ([0, 0, -1.05, -2.1][s.wipers || (wiping() ? 1 + wiping() : 0)] - pivot.rotation.z) * 0.3;
         kit.glowCap(mat, highlight, pulse);
       },
     });

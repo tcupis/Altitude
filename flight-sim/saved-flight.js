@@ -4,7 +4,7 @@ import { Flight, AIRCRAFT } from './physics.js';
 const KEY = 'altitudeFlight';
 const VERSION = 1;
 // Parts of the flight state that belong to live objects, and are rebuilt with them.
-const LIVE = new Set(['wing', 'lost', 'torn', 'dents', 'shed', 'strain', 'tyres', 'wxRadar', 'guideAction']);
+const LIVE = new Set(['wing', 'lost', 'torn', 'dents', 'shed', 'strain', 'tyres', 'wxRadar', 'guideAction', 'sense', 'plan']);
 const MOTION = ['velocity', 'rotation', 'angularVelocity', 'tanks'];
 const MEMORY = ['time', 'trimAlpha', 'autoThrottleIntegral', 'selected', 'vsCommand', 'autoSpoiler', 'spoilerTravel', 'lastGround'];
 const numbers = (list, n) => Array.isArray(list) && list.length === n && list.every(Number.isFinite);

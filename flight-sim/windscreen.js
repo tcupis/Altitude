@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { GlassWater, pane as makePane, toDeck } from './glass-water.js';
 
-// Weather on the cockpit glass. Drops bend the view behind them, run down the
-// pane when slow and up it in the slipstream, and are swept off by the wipers.
+// Weather on the cockpit glass. The drops are simulated (glass-water.js), drawn into a
+// flat map of the panes, and bend the view behind them; mist-fine beads fill in between.
 // Ice creeps in from the frame, snow settles when parked and breath mists cold glass.
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ease = (dt, seconds) => 1 - Math.exp(-dt / seconds);
@@ -22,8 +23,15 @@ void main(){
 const fragmentShader = `
 uniform sampler2D world; uniform vec2 uPixels;
 uniform vec4 uFall;  // rain, snow, streaming along the glass, clock
-uniform vec4 uCold;  // ice, settled snow, inside mist, whether drops run aft
-uniform float uRun;  // distance drops have run, signed
+uniform vec4 uCold;  // ice, settled snow, inside mist
+uniform sampler2D uDrops, uTrails; // slope, height and cover of the drops; where they lately ran
+uniform vec4 uPaneN[6]; // outward normal, and how hard it rains on the pane
+uniform vec3 uPaneU[6], uPaneV[6]; // level and rising directions along it
+uniform vec4 uPaneAt[6]; // from metres along the pane to its place in the maps
+uniform vec4 uPaneIn[6]; // that place
+uniform vec4 uDrift[6]; // way the film of water has gone; direction of the airflow
+uniform int uPanes;
+uniform float uMiddle;
 uniform vec3 uAmbient, uSpark;
 uniform vec4 uBladeA[2]; // pivot and whether it exists
 uniform vec4 uSweep; // position 0-1, direction, seconds per sweep, seconds parked
@@ -61,36 +69,6 @@ vec3 beads(vec2 p,float size,float amount,float seed,float since,float stretch){
  float d=length(at)*(1.+(vn(at*1.1+b.xy*60.)-.5)*.5*b.x);
  float m=ebb(1.,.74,d);
  return vec3(at*m,m);
-}
-// Drops that run, each leaving a broken trail and a path it has swept clean.
-float swept=0.;
-vec3 runners(vec2 p,float width,float amount,float seed,float since){
- float wander=(vn(vec2(p.x*9.,p.y*13.+seed))-.5)*.022+(vn(vec2(p.x*31.,p.y*47.))-.5)*.006;
- p.x+=wander;
- float lane=floor(p.x/width);
- vec3 a=h3(vec2(lane,seed));
- // They hesitate, then slip as they take in the drops below them.
- float run=uRun*(.45+1.*a.x)+.035*sin(uRun*9.*(.6+a.x)+a.y*40.);
- float along=p.y-run+a.y*7.;
- float tall=.17+.30*a.z;
- float n=floor(along/tall);
- vec3 b=h3(vec2(lane*3.1+seed,n));
- if(b.x>amount)return vec3(0.);
- float way=uRun>=0.?1.:-1.;
- float y=(fract(along/tall)-.5)*tall*way; // forwards is positive
- float x=p.x-(lane+.5+(b.y-.5)*.5)*width;
- // The slipstream tears drops into fine ones that run as hair-thin rivulets.
- float r=width*(.075+.14*b.z*b.z+.03*b.y)*mix(1.,.36,uFall.z);
- float front=.35*tall;
- float nose=y-front;
- float head=length(vec2(x,nose*mix(nose>0.?.95:.55,.42,uFall.z)))/r;
- float behind=step(nose,0.)*smoothstep(-.5*tall,front,y);
- float tail=abs(x)/(r*mix(.35,.75,behind)*mix(1.,1.35,uFall.z));
- float broken=smoothstep(.34,.66,vn(vec2(lane*7.+p.x*40.,p.y*170.))+uFall.z*.22);
- float m1=ebb(1.,.7,head),m2=ebb(1.,.45,tail)*behind*broken*.75;
- float keep=smoothstep(.15,.9,since);
- swept=max(swept,ebb(1.5,.9,abs(x)/r)*step(nose,0.)*step(-.5*tall,y)*keep);
- return vec3(x/r*(m1+m2),nose/r*m1*way,max(m1,m2))*vec3(1.,1.,keep);
 }
 // Hailstones burst and bounce off in a few hundredths of a second.
 float hits(vec2 p,float amount){
@@ -145,12 +123,18 @@ void main(){
  if(uCurved&&gl_FrontFacing)discard;
  vec3 n=normalize(vN);
  bool side=abs(n.x)>.72;
- // Metres across and up the glass. Side panes put "up" along the airflow at speed.
- vec3 N=uCurved?(side?vec3(sign(n.x),0.,0.):normalize(vec3(0.,.62,-.78))):n;
- vec3 T=normalize(cross(vec3(0.,1.,0.),N)),B=cross(N,T);
+ // Which pane this is, and where on it, in metres.
+ int k=0; float best=-9.;
+ for(int i=0;i<6;i++){
+  if(i>=uPanes)break;
+  float fit=abs(dot(n,uPaneN[i].xyz));
+  if(abs(uPaneN[i].x)>.02&&uPaneN[i].x*(vP.x-uMiddle)<0.)fit-=5.;
+  if(fit>best){best=fit;k=i;}
+ }
+ vec3 T=uPaneU[k],B=uPaneV[k];
  vec2 p=vec2(dot(vP,T),dot(vP,B));
+ vec2 drift=uDrift[k].xy;
  float ahead=uFall.z;
- if(side&&uCold.w>.5)p=vec2(vP.y,vP.z);
  // Seconds since a wiper last crossed this point.
  float since=900.;
  float body=0.,ridge=0.,lines=0.,push=0.,pushWay=0.;
@@ -158,7 +142,7 @@ void main(){
   if(uBladeA[i].w<.5)continue;
   vec3 o=vP-uBladeA[i].xyz;
   if(abs(dot(o,n))>.03)continue;
-  vec2 q=vec2(dot(o,T)*sign(T.x),dot(o,B)*sign(B.y));
+  vec2 q=vec2(dot(o,T),dot(o,B));
   float r=length(q)/uReach,angle=(atan(q.x,q.y)-uArc.x)/(uArc.y-uArc.x);
   if(r<.10||r>.445||angle<0.||angle>1.)continue;
   float gap=uSweep.y>0.?uSweep.x-angle:angle-uSweep.x;
@@ -177,25 +161,28 @@ void main(){
    pushWay=-uSweep.y*(before-.006)/.007;
   }
  }
- float rain=uFall.x,snow=uFall.y;
+ float rain=uPaneN[k].w,snow=uFall.y;
  vec3 w=vec3(0.);
- float wet=0.;
+ float wet=0.,film=0.;
  if(rain>.003){
   float refill=clamp(since*(.35+rain*1.5),0.,1.);
-  // The Cessna's smaller pane is nearer, so it carries fewer, larger drops.
-  float few=uCurved?.50:1.,scale=(uCurved?1.25:1.)*mix(1.,.5,ahead);
-  float lanes=uCurved?1.25:1.;
-  vec3 c=runners(p,.038*lanes,rain*.85*refill,5.,since);
-  vec3 d=runners(p+.011,.023*lanes,(rain-.25)*.8*refill,31.,since);
-  vec3 a=beads(p,.0085*scale,(.16+rain*.5)*few,1.,since,ahead)*(1.-.45*ahead);
-  vec3 b=beads(p+.31,.019*scale,(rain*.8-.02)*few,17.,since,ahead);
-  vec3 e=beads(p+.77,.036*scale,(rain-.15)*.5*few*(1.-.75*ahead),23.,since,ahead);
+  // Fine beads, too small to follow one by one, except where a drop has just run.
+  vec2 at=clamp(p*uPaneAt[k].xy+uPaneAt[k].zw,uPaneIn[k].xy,uPaneIn[k].zw);
+  float trail=texture2D(uTrails,at).r;
+  float scale=mix(1.,.55,ahead);
+  vec3 a=beads(p,.0062*scale,(.14+rain*.42),1.,since,0.)*(1.-.5*ahead);
+  vec3 b=beads(p+.31,.0105*scale,(rain*.55-.02),17.,since,0.)*(1.-.4*ahead);
   w=a;
-  if(b.z>w.z){w=b;body=.75;}
-  if(e.z>w.z){w=e;body=1.;}
-  w*=1.-swept*.94;
-  if(d.z>w.z){w=d;body=.9;}
-  if(c.z>w.z){w=c;body=1.;}
+  if(b.z>w.z){w=b;body=.45;}
+  w*=1.-smoothstep(.05,.55,trail)*.92;
+  // The simulated drops lie over them.
+  vec4 drop=texture2D(uDrops,at);
+  if(drop.a>.02){
+   vec3 d=vec3((drop.rg/drop.a-.5)*2.*drop.a,drop.a);
+   float size=drop.b/drop.a;
+   if(d.z>w.z*.6){w=d;body=mix(.55,1.,size);}
+  }
+  film=smoothstep(.15,.9,trail)*(1.-drop.a)*smoothstep(.0,1.5,since);
   wet=clamp((rain-.35)*1.3,0.,1.)*refill;
  }
  float damp=min(1.,rain*3.+snow*2.);
@@ -203,19 +190,19 @@ void main(){
  vec2 uv=gl_FragCoord.xy/uPixels;
  // Slope of the drops, on screen.
  vec3 slope=(viewMatrix*vec4(T*w.x+B*w.y,0.)).xyz;
- float sheet=wet*(.35+.65*fbm(vec2(p.x*24.,(p.y-uRun*1.2)*5.)));
- vec2 ripple=(vec2(fbm(vec2(p.x*34.,(p.y-uRun*1.2)*7.)),fbm(vec2(p.x*34.+9.,(p.y-uRun*1.2)*7.+4.)))-.5)*.035*sheet;
+ float sheet=wet*(.35+.65*fbm((p-drift)*vec2(17.,9.)));
+ vec2 ripple=(vec2(fbm((p-drift)*24.),fbm((p-drift)*24.+vec2(9.,4.)))-.5)*(.035*sheet+.045*film);
  // A drop is a tiny lens: it shows the scene beyond it upside down.
- vec3 seen=textureLod(world,clamp(uv-slope.xy*vec2(uPixels.y/uPixels.x,1.)*(uCurved?.075:.13)+ripple,.002,.998),w.z>.02?1.6:1.2+sheet).rgb;
+ vec3 seen=textureLod(world,clamp(uv-slope.xy*vec2(uPixels.y/uPixels.x,1.)*(uCurved?.10:.16)*(.7+.9*body)+ripple,.002,.998),w.z>.02?1.6:1.2+sheet).rgb;
  // Part of the light still comes straight through, so a drop is never a black dot.
- seen=mix(seen,textureLod(world,uv,2.5).rgb,.42);
+ seen=mix(seen,textureLod(world,uv,2.5).rgb,.45-.30*body);
  float rim=w.z*smoothstep(.35,1.,length(w.xy));
- float glint=smoothstep(.55,.95,w.y*sign(B.y))*w.z*.25;
+ float glint=smoothstep(.55,.95,w.y)*w.z*.25;
  vec3 past=textureLod(world,uv,2.).rgb;
  seen=mix(seen,max(seen,past*1.04),uHeat.z);
- vec3 drop=seen*(1.-.34*rim*(1.-.85*uHeat.z))+uAmbient*(.01+glint*.55)+uSpark*w.z*(.012+.05*glint);
+ vec3 drop=seen*(1.-.42*rim*(1.-.85*uHeat.z))+uAmbient*(.01+glint*.75)+uSpark*w.z*(.012+.05*glint);
  // Clear in the middle, with the bending strongest at the edge. Specks hardly show.
- float cover=max(w.z*mix(.40,.50+.45*rim+glint,body)*(1.-.4*uHeat.z)*(1.-.35*ahead),sheet*.55);
+ float cover=max(w.z*mix(.40,.62+.34*rim+glint,body)*(1.-.4*uHeat.z)*(1.-.2*ahead),max(sheet*.55,film*.45));
  vec3 colour=drop;
  // Streaks behind the wiper, and a greasy smear when there is little to wipe.
  float fresh=ebb(1.7,.0,since)*step(since,60.);
@@ -224,8 +211,8 @@ void main(){
  cover=max(cover,smear);
  // Flakes strike, cling for a moment as slush and melt.
  if(snow>.003){
-  vec3 f=beads(p+.17,.009,snow*.20,41.,since,ahead*.7);
-  vec3 g=beads(p+.53,.018,snow*.12,57.,since,ahead*.7);
+  vec3 f=beads(p+.17,.009,snow*.20,41.,since,ahead*.4);
+  vec3 g=beads(p+.53,.018,snow*.12,57.,since,ahead*.4);
   // Ragged clumps of crystals, melting to a clear wet patch at the edge.
   float flake=max(f.z,g.z);
   flake*=smoothstep(.18,.75,vn(p*620.)*.6+vn(p*1500.)*.35+flake*.35);
@@ -312,6 +299,53 @@ void main(){
 
 // Wiper sweep from its parked place low on the glass.
 const ARC = [1.42, -0.6];
+// Texels to the metre on the panes in front of the pilots, and on the others.
+const FINE = 820,
+  COARSE = 430,
+  MARGIN = 4,
+  DROPS = 1800;
+
+// One square per drop, laid along the way it runs: round at the nose, drawn out behind.
+const dropVertex = `
+attribute vec4 drop; attribute vec4 motion;
+uniform vec2 uSize; uniform vec4 uPlace[6]; uniform vec4 uKeep[6]; uniform float uTail;
+varying vec2 vQ; varying vec4 vWay; varying vec4 vKeep; varying float vSeed;
+void main(){
+ int k=int(motion.z+.5);
+ float speed=length(motion.xy),r=drop.z*(uTail>0.?1.:1.3);
+ vec2 way=speed>1e-4?motion.xy/speed:vec2(0.,-1.);
+ // Water on the move is stretched by its speed; at rest it only sags.
+ float tail=uTail>0.?1.+speed*uTail/max(r,1e-4):1.+min(3.2,speed*2.6+.12*drop.w);
+ vQ=position.xy;
+ vec2 at=drop.xy+way*r*(position.y>0.?1.:-tail)+vec2(-way.y,way.x)*r*position.x*(1.-.12*min(speed,1.));
+ vWay=vec4(way,drop.z,tail); vSeed=drop.w; vKeep=uKeep[k];
+ gl_Position=vec4((at*uPlace[k].xy+uPlace[k].zw)*2.-1.,0.,1.);
+}`;
+const dropFragment = `
+uniform vec2 uSize;
+varying vec2 vQ; varying vec4 vWay; varying vec4 vKeep; varying float vSeed;
+void main(){
+ vec2 uv=gl_FragCoord.xy/uSize;
+ if(any(lessThan(uv,vKeep.xy))||any(greaterThan(uv,vKeep.zw)))discard;
+ // No two are the same shape: a lobed outline, slimmer towards the tail.
+ float a=atan(vQ.x,vQ.y),slim=vQ.y<0.?mix(1.,1.+.5*min(1.,vWay.w-1.),-vQ.y):1.;
+ vec2 q=vec2(vQ.x*slim,vQ.y);
+ float lobe=1.+.10*sin(a*2.+vSeed*40.)+.07*sin(a*3.+vSeed*90.);
+ float d=length(q)*lobe*1.08;
+ float m=1.-smoothstep(.78,1.,d);
+ if(m<.004)discard;
+ vec2 s=normalize(q+1e-5)*d*d;
+ vec2 slope=vWay.xy*s.y+vec2(-vWay.y,vWay.x)*s.x;
+ gl_FragColor=vec4((slope*.5+.5)*m,smoothstep(.0008,.0032,vWay.z)*m,m);
+}`;
+const trailFragment = `
+uniform vec2 uSize;
+varying vec2 vQ; varying vec4 vWay; varying vec4 vKeep; varying float vSeed;
+void main(){
+ vec2 uv=gl_FragCoord.xy/uSize;
+ if(any(lessThan(uv,vKeep.xy))||any(greaterThan(uv,vKeep.zw)))discard;
+ gl_FragColor=vec4(1.-smoothstep(.5,1.,abs(vQ.x)));
+}`;
 
 export class Windscreen {
   constructor() {
@@ -321,7 +355,16 @@ export class Windscreen {
       uPixels: { value: new THREE.Vector2(1, 1) },
       uFall: { value: new THREE.Vector4() },
       uCold: { value: new THREE.Vector4() },
-      uRun: { value: 0 },
+      uDrops: { value: null },
+      uTrails: { value: null },
+      uPaneN: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
+      uPaneU: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
+      uPaneV: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) },
+      uPaneAt: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
+      uPaneIn: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
+      uDrift: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) },
+      uPanes: { value: 0 },
+      uMiddle: { value: 0 },
       uAmbient: { value: new THREE.Vector3() },
       uSpark: { value: new THREE.Vector3() },
       uBladeA: { value: [new THREE.Vector4(), new THREE.Vector4()] },
@@ -346,9 +389,144 @@ export class Windscreen {
       toneMapped: false,
     });
     this.panes = new Map();
+    this.waters = new Map();
+    this.makeBrushes();
     this.wiper = { angle: ARC[0], sweep: 0, way: 1, parked: 900, rate: 0 };
-    this.rain = this.snow = this.ice = this.pile = this.mist = this.run = this.warm = this.hail = 0;
+    this.rain = this.snow = this.ice = this.pile = this.mist = this.warm = this.hail = 0;
     this.active = false;
+  }
+  makeBrushes() {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    for (const name of ['drop', 'motion']) g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(DROPS * 4), 4).setUsage(THREE.DynamicDrawUsage));
+    const shared = { uSize: { value: new THREE.Vector2() }, uPlace: this.uniforms.uPaneAt, uKeep: this.uniforms.uPaneIn };
+    const brush = (fragment, tail, options) =>
+      new THREE.ShaderMaterial({ uniforms: { ...shared, uTail: { value: tail } }, vertexShader: dropVertex, fragmentShader: fragment, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, side: THREE.DoubleSide, ...options });
+    this.brush = {
+      size: shared.uSize,
+      geometry: g,
+      drops: brush(dropFragment, 0, { blendDst: THREE.OneMinusSrcAlphaFactor }),
+      trails: brush(trailFragment, 0.02, { blendDst: THREE.OneFactor, blendEquation: THREE.MaxEquation }),
+      // Trails dry by taking a little away everywhere.
+      dry: new THREE.ShaderMaterial({ vertexShader: 'void main(){gl_Position=vec4(position.xy,0.,1.);}', fragmentShader: 'void main(){gl_FragColor=vec4(5./255.);}', transparent: true, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendEquation: THREE.ReverseSubtractEquation, side: THREE.DoubleSide }),
+      camera: new THREE.Camera(),
+      scene: new THREE.Scene(),
+      owed: 0,
+      lapse: 0,
+    };
+    this.brush.mesh = new THREE.Mesh(g, this.brush.drops);
+    this.brush.mesh.frustumCulled = false;
+    this.brush.scene.add(this.brush.mesh);
+    const square = new THREE.BufferGeometry();
+    square.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+    square.setIndex([0, 1, 2, 0, 2, 3]);
+    this.brush.wash = new THREE.Mesh(square, this.brush.dry);
+    this.brush.wash.frustumCulled = false;
+    this.brush.scene.add(this.brush.wash);
+  }
+  /** The panes as flat rectangles, side by side in one picture. */
+  layPanes(cockpit, glass) {
+    const { screen } = cockpit.userData;
+    let list, middle;
+    if (screen) {
+      middle = screen.centre;
+      list = screen.panes.map((corners) => {
+        const [a, b, c, d] = corners.map((q) => new THREE.Vector3(...q)),
+          n = c.clone().sub(a).cross(d.clone().sub(b));
+        if (n.dot(a.clone().sub(new THREE.Vector3(middle, 0, 0))) < 0) n.negate();
+        return makePane(n.toArray(), corners);
+      });
+    } else {
+      // The Cessna's glass is one curved shell: a front pane and two sides.
+      const points = [[], [], []], sides = [], q = new THREE.Vector3(), n = new THREE.Vector3(), box = new THREE.Box3();
+      cockpit.updateWorldMatrix(true, false);
+      const inverse = cockpit.matrixWorld.clone().invert();
+      for (const g of glass) {
+        const { position, normal } = g.geometry.attributes,
+          m = inverse.clone().multiply(g.matrixWorld);
+        for (let i = 0; i < position.count; i++) {
+          q.fromBufferAttribute(position, i).applyMatrix4(m);
+          n.fromBufferAttribute(normal, i).transformDirection(m);
+          if (q.z > (Math.abs(n.x) > 0.72 ? 0.9 : 0)) continue; // not the rear windows
+          box.expandByPoint(q);
+          (Math.abs(n.x) > 0.72 ? sides : points[0]).push(q.toArray());
+        }
+      }
+      middle = (box.min.x + box.max.x) / 2 || 0;
+      for (const p of sides) points[p[0] > middle ? 1 : 2].push(p);
+      if (!points[0].length) points[0] = [[-1, 0, -1], [1, 0.6, 0]];
+      list = [makePane([0, 0.62, -0.78], points[0])];
+      for (const [i, x] of [[1, 1], [2, -1]]) if (points[i].length) list.push(makePane([x, 0, 0], points[i]));
+    }
+    // Shelves: the front panes in the first row, the rest below them.
+    const fine = (p) => Math.abs(p.n[0]) < 0.72,
+      places = [];
+    let [x, y, high, width] = [0, 0, 0, 0];
+    for (const k of list.map((_, i) => i).sort((a, b) => fine(list[b]) - fine(list[a]))) {
+      const p = list[k], scale = fine(p) ? FINE : COARSE,
+        w = Math.ceil((p.high[0] - p.low[0]) * scale) + 2 * MARGIN, h = Math.ceil((p.high[1] - p.low[1]) * scale) + 2 * MARGIN;
+      if (x && x + w > 1900) [x, y, high] = [0, y + high, 0];
+      places[k] = { x: x + MARGIN, y: y + MARGIN, w: w - 2 * MARGIN, h: h - 2 * MARGIN, scale };
+      x += w;
+      high = Math.max(high, h);
+      width = Math.max(width, x);
+    }
+    return { list, places, width, height: y + high, middle, water: new GlassWater(list, { most: DROPS }) };
+  }
+  /** Draws the drops into their maps. Call before the glass itself is drawn. */
+  paint(renderer) {
+    const { set, brush } = this;
+    if (!set || !this.active) return;
+    const { water, width, height } = set;
+    const target = () => new THREE.WebGLRenderTarget(width, height, { depthBuffer: false, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter });
+    if (!this.maps || this.maps.width !== width || this.maps.height !== height) {
+      this.maps?.drops.dispose();
+      this.maps?.trails.dispose();
+      this.maps = { width, height, drops: target(), trails: target(), fresh: true };
+      this.uniforms.uDrops.value = this.maps.drops.texture;
+      this.uniforms.uTrails.value = this.maps.trails.texture;
+    }
+    const { maps } = this,
+      raining = water.count > 0;
+    if (!raining && maps.empty) return;
+    maps.empty = !raining && brush.owed < 0.01;
+    const { drop, motion } = brush.geometry.attributes;
+    for (let i = 0; i < water.count; i++) {
+      drop.array.set([water.x[i], water.y[i], water.r[i], water.seed[i]], i * 4);
+      motion.array.set([water.vx[i], water.vy[i], water.of[i], 0], i * 4);
+    }
+    drop.needsUpdate = motion.needsUpdate = true;
+    brush.geometry.instanceCount = water.count;
+    brush.size.value.set(width, height);
+    const before = renderer.getRenderTarget(),
+      { autoClear } = renderer,
+      colour = renderer.getClearColor(new THREE.Color()),
+      alpha = renderer.getClearAlpha();
+    renderer.autoClear = false;
+    renderer.setClearColor(0, 0);
+    renderer.setRenderTarget(maps.trails);
+    if (maps.fresh) renderer.clear(true, false, false);
+    maps.fresh = false;
+    // Five steps of 255 at a time: a trail is gone in about four seconds, wiped or dry.
+    const washes = Math.min(4, Math.floor(brush.owed / 0.08));
+    brush.owed -= washes * 0.08;
+    brush.mesh.visible = false;
+    brush.wash.visible = true;
+    for (let i = 0; i < washes; i++) renderer.render(brush.scene, brush.camera);
+    brush.wash.visible = false;
+    brush.mesh.visible = raining;
+    brush.mesh.material = brush.trails;
+    brush.trails.uniforms.uTail.value = clamp(brush.lapse, 0.004, 0.12);
+    brush.lapse = 0;
+    renderer.render(brush.scene, brush.camera);
+    renderer.setRenderTarget(maps.drops);
+    renderer.clear(true, false, false);
+    brush.mesh.material = brush.drops;
+    renderer.render(brush.scene, brush.camera);
+    renderer.setRenderTarget(before);
+    renderer.setClearColor(colour, alpha);
+    renderer.autoClear = autoClear;
   }
   /** Finds the glass in a flight deck and lays the weather over it. */
   fit(cockpit, jet, curved) {
@@ -378,7 +556,29 @@ export class Windscreen {
       if (jet) this.makeWipers(holder, cockpit.userData.screen);
       cockpit.add(holder);
       this.panes.set(cockpit, holder);
+      this.waters.set(cockpit, this.layPanes(cockpit, glass));
     }
+    const set = (this.set = this.waters.get(cockpit)),
+      { uniforms: u } = this;
+    u.uPanes.value = set.list.length;
+    u.uMiddle.value = set.middle;
+    set.list.forEach((p, k) => {
+      const a = set.places[k];
+      u.uPaneN.value[k].set(...p.n, 0);
+      u.uPaneU.value[k].set(...p.u);
+      u.uPaneV.value[k].set(...p.v);
+      u.uPaneAt.value[k].set(a.scale / set.width, a.scale / set.height, (a.x - p.low[0] * a.scale) / set.width, (a.y - p.low[1] * a.scale) / set.height);
+      u.uPaneIn.value[k].set(a.x / set.width, a.y / set.height, (a.x + a.w) / set.width, (a.y + a.h) / set.height);
+    });
+    this.blades = jet
+      ? this.pivots.map((at) => {
+          const of = set.list.findIndex((p) => Math.abs(p.n[0]) < 0.72 && p.n[0] * (at.x - set.middle) > 0),
+            p = set.list[of],
+            along = (d) => at.x * d[0] + at.y * d[1] + at.z * d[2];
+          return { of, x: along(p.u), y: along(p.v), load: 0 };
+        })
+      : null;
+    if (this.maps) this.maps.fresh = true;
     this.holder = this.panes.get(cockpit);
     this.uniforms.uBladeA.value.forEach((v, i) => (jet ? v.set(...this.pivots[i].toArray(), 1) : v.set(0, 0, 0, 0)));
     this.reset();
@@ -440,16 +640,40 @@ export class Windscreen {
     const { wx, rainShare = 0, daylight = 1, flash = 0, spark, splash = 0, hail = 0, sun, glare = 0 } = env;
     const ias = s.ias || 0,
       jet = this.jet;
-    const amount = (wx ? wx.precip * rainShare : 0) + splash * 14,
+    const falling = wx ? wx.precip * rainShare : 0,
       frozen = wx ? clamp(wx.snow, 0, 1) : 0;
     const inCloud = wx && s.alt > wx.base && s.alt < wx.base + wx.thickness ? wx.cover : 0;
     const warm = clamp(((wx?.actualTemp ?? 10) + 1) / 3, 0, 1);
-    // Moving through rain sweeps up more of it, until the airflow blows it clear.
-    const blast = jet ? 0 : (s.rpm || 0) * 26;
-    const speed = ias + blast;
-    const gather = (1 + Math.min(speed, 160) / 110) * (jet ? 1 - 0.5 * clamp((ias - 220) / 110, 0, 1) : 1);
-    const rain = clamp(Math.sqrt(1 - Math.exp((-amount * (1 - frozen) * gather) / 9)) + inCloud * warm * 0.16, 0, 1);
-    const snow = clamp(Math.sqrt(1 - Math.exp((-amount * frozen * gather) / 2.2)), 0, 1);
+    const blast = jet ? 0 : (s.rpm || 0) * 26,
+      speed = ias + blast;
+    // The air over the glass and the push of gravity and movement, in deck axes.
+    const { sense } = s,
+      air = toDeck(sense?.air || [-ias * 0.514, 0, 0]),
+      felt = toDeck(sense?.felt || [0, 0, 9.8]);
+    air[2] += blast * 0.514;
+    // The propeller's wash turns as it comes back.
+    if (blast) air[0] += Math.min(3, blast * 0.07);
+    const [pitch, bank] = [s.pitch || 0, s.roll || 0].map((v) => (v * Math.PI) / 180),
+      down = toDeck([-Math.sin(pitch), Math.cos(pitch) * Math.sin(bank), Math.cos(pitch) * Math.cos(bank)]);
+    // Each pane takes the rain that drives against it: more ahead the faster it goes and on
+    // the side towards the wind, little in the lee. Fast air carries the drops round the nose.
+    const { set } = this,
+      shed = jet ? 1 - 0.5 * clamp((ias - 220) / 110, 0, 1) : 1,
+      melting = frozen * clamp(this.warm * 1.2, 0, 1) * 0.35;
+    let rain = 0,
+      snow = 0;
+    set.list.forEach((p, k) => {
+      const facing = Math.min(2.6, GlassWater.exposure(p, air, down)) * shed,
+        front = Math.abs(p.n[0]) < 0.72,
+        amount = falling * facing + (front ? splash * 14 : splash * 5);
+      const goal = clamp(Math.sqrt(1 - Math.exp((-amount * (1 - frozen + melting)) / 9)) + inCloud * warm * 0.16, 0, 1);
+      p.rain = this.fresh ? goal : p.rain + (goal - p.rain) * ease(dt, 0.8);
+      p.wet = this.fresh ? goal : p.wet + (goal - p.wet) * ease(dt, goal > p.wet ? 1.5 : 7 / (1 + speed / 50));
+      this.uniforms.uPaneN.value[k].w = p.wet;
+      if (!front) return;
+      rain = Math.max(rain, goal);
+      snow = Math.max(snow, clamp(Math.sqrt(1 - Math.exp((-amount * frozen) / 2.2)), 0, 1));
+    });
     // Heating films warm the A380's panes. The Cessna's defroster needs a running engine.
     const heating = s.windowHeat && (jet ? s.electrical : (s.rpm || 0) > 0.2);
     const iceGoal = clamp((s.ice || 0) * 1.9, 0, 1);
@@ -459,6 +683,7 @@ export class Windscreen {
     this.warm = clamp(this.warm + dt * (heating ? (jet ? 1 / 22 : 1 / 45) : -1 / 80), 0, 1);
     const heat = this.warm * (jet ? 1 : 0.5);
     this.hail += (hail - this.hail) * ease(dt, 1);
+    const fresh = this.fresh;
     if (this.fresh) {
       Object.assign(this, { rain, snow, ice: iceGoal, mist: mistGoal, pile: s.grounded && speed < 30 ? snow * (1 - heat) * 0.8 : 0 });
       this.fresh = false;
@@ -469,10 +694,6 @@ export class Windscreen {
     this.mist += (mistGoal - this.mist) * ease(dt, 12);
     const gone = heat * 0.02 + Math.max(0, speed - 30) * 0.004 + (warm > 0.9 ? 0.03 : 0);
     this.pile = clamp(this.pile + dt * (snow * 0.012 - gone), 0, 1);
-    // Gravity pulls drops down the pane; above about 40 kt the air pushes them up it.
-    const push = ((speed - 38) / 60) * (speed > 38 ? 1.1 : 0.16);
-    this.run += dt * clamp(push, -0.11, 4.5);
-    if (Math.abs(this.run) > 600) this.run -= Math.sign(this.run) * 600;
     // Wipers.
     const w = this.wiper;
     const mode = s.wipers || 0;
@@ -503,20 +724,39 @@ export class Windscreen {
         w.parked = 1e-3;
       }
     }
+    const was = w.angle;
     w.angle = ARC[0] + (ARC[1] - ARC[0]) * w.sweep;
+    this.wiping = w.parked && w.parked > 3 ? 0 : wanted;
+    // The drops themselves. After a jump they are given time to gather.
+    const forces = {
+      felt, air, warmth: this.warm * (jet ? 1 : 0.4), density: clamp(1.225 * Math.exp(-(s.alt || 0) / 9000), 0.3, 1.3),
+      wiper: jet ? { blades: this.blades, inner: 0.1 * this.uniforms.uReach.value, outer: 0.445 * this.uniforms.uReach.value, from: was, to: w.angle, turned: w.beat && w.lastWay !== w.way && w.parked === 0 && w.sweep > 0.5 ? { angle: w.angle, way: ARC[1] - ARC[0] } : null } : null,
+    };
+    w.lastWay = w.way;
+    // Nobody sees the drops from outside, so they wait, and catch up on the way back in.
+    this.away = env.inside === false ? (this.away || 0) + dt : 0;
+    if (fresh || (!this.away && this.wasAway > 1)) {
+      set.water.clear();
+      if (rain > 0.01) for (let i = 0; i < 40; i++) set.water.step(1 / 12, { ...forces, wiper: null });
+    }
+    this.wasAway = this.away;
+    const steps = this.away ? 0 : Math.min(4, Math.max(1, Math.ceil(dt * 70)));
+    for (let i = 0; dt > 0 && i < steps; i++) set.water.step(Math.min(dt, 0.1) / steps, i ? { ...forces, wiper: null } : forces);
+    this.brush.owed = Math.min(1, this.brush.owed + dt);
+    this.brush.lapse += dt;
     this.arms?.forEach((arm) => (arm.rotation.z = -w.angle));
     const night = 1 - daylight,
       lit = night * (s.electrical && s.avionics ? 1 : 0);
-    const wetOrCold = this.rain > 0.004 || this.snow > 0.004 || this.ice > 0.004 || this.pile > 0.004 || this.mist > 0.004 || this.hail > 0.004;
+    const wetOrCold = this.rain > 0.004 || this.snow > 0.004 || this.ice > 0.004 || this.pile > 0.004 || this.mist > 0.004 || this.hail > 0.004 || set.water.count > 0;
     this.active = wetOrCold || glare > 0.004 || lit > 0.15;
     const u = this.uniforms;
-    const air = clamp((speed - 38) / 110, 0, 1);
-    u.uFall.value.set(this.rain, this.snow, air, (u.uFall.value.w + dt) % 3600);
-    u.uCold.value.set(this.ice, this.pile, this.mist, speed > 38 ? 1 : 0);
+    const streaming = clamp((speed - 38) / 110, 0, 1);
+    u.uFall.value.set(this.rain, this.snow, streaming, (u.uFall.value.w + dt) % 3600);
+    u.uCold.value.set(this.ice, this.pile, this.mist, 0);
     u.uHeat.value.set(this.warm, this.hail, night, 0);
     if (sun) u.uSun.value.set(sun.x, sun.y, sun.z, glare);
     u.uPanel.value.set(lit * 0.1, jet ? -0.73 : -0.59, jet ? -0.5 : -0.26, jet ? 0.55 : -0.1);
-    u.uRun.value = this.run;
+    set.list.forEach((p, k) => u.uDrift.value[k].set(p.run[0], p.run[1], p.air[0], p.air[1]));
     u.uSweep.value.set(w.sweep, w.way, w.rate || 0.7, w.parked || (w.way > 0 ? w.rest : 0));
     const level = 0.012 + daylight * 0.62 + flash * 0.7;
     u.uAmbient.value.set(level * 0.95, level, level * 1.06);
