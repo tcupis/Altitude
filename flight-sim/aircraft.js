@@ -219,12 +219,13 @@ function lining(color, roughness = 0.8, metalness = 0.03) {
 }
 // Moulded plastic, crackle paint and fabric: fine relief, faint handling marks
 // and darker, duller creases. size is the grain in metres.
-function grain(material, size, relief, wear = 1) {
+// `at` is where on the part, in metres.
+export function grain(material, size, relief, wear = 1, at = 'position') {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uGrain = { value: new THREE.Vector3(1 / size, relief, wear) };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGrainAt;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGrainAt=position;');
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvGrainAt=${at};`);
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -265,7 +266,7 @@ if(gSeen>0.){
 }`,
       );
   };
-  material.customProgramCacheKey = () => 'deck-grain';
+  material.customProgramCacheKey = () => 'deck-grain' + (at === 'position' ? '' : '-scaled');
   return material;
 }
 const DECK_GRAIN = {
@@ -702,9 +703,8 @@ export function createAircraft(type) {
       displayTick++;
     }
   }
-  const release = flightdeck.dispose;
   function dispose() {
-    release?.();
+    flightdeck.dispose?.();
     const geometries = new Set(),
       materials = new Set(),
       textures = new Set();

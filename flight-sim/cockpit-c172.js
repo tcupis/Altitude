@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { canvas, text, path, circle, attitude, halo } from './aircraft.js';
+import { addCabinFittings, trim } from './c172-cabin.js';
+import { deckLight } from './deck-light.js';
 import { finishCessna } from './models.js';
 import { canvases, finished } from './pictures.js';
 import { shadowTarget } from './shadows.js';
@@ -28,7 +30,17 @@ export function fitCessna(root, controls, skin) {
   deck.name = 'C172S flight deck';
   deck.position.set(...C172_EYE).multiplyScalar(-1);
   deck.add(model);
-  // Cabin lamps in the exterior model are for people looking in.
+  // Flaps, ailerons, tail and propeller seen from the seat follow the ones outside,
+  // and the inside of the skin shows only when that one has holes.
+  const twins = [], copies = [];
+  model.traverse((o) => copies.push(o));
+  let at = 0;
+  root.traverse((o) => {
+    const copy = copies[at++];
+    if (/ pivot$|^inner skin$/.test(o.name) || / pivot$/.test(o.parent?.name)) twins.push([o, copy]);
+  });
+  // The people and the cabin lamps in the exterior model are for looking in.
+  model.getObjectByName('people aboard')?.removeFromParent();
   const lamps = [];
   model.traverse((o) => o.isLight && lamps.push(o));
   for (const l of lamps) l.removeFromParent();
@@ -57,7 +69,9 @@ export function fitCessna(root, controls, skin) {
     }
     if (/Dynamic|Static|Interior/.test(o.name) && o.material.isMeshStandardMaterial) {
       o.material = o.material.clone();
-      o.material.envMapIntensity = 0.45;
+      o.material.envMapIntensity = 0.9;
+      // The light volume knows better than the map, which is black on the doors.
+      o.material.aoMapIntensity = 0.35;
       o.material.emissiveIntensity = 0;
       // The knobs are pure white in the source and clip in daylight.
       if (/Interior_Buttons/.test(o.name)) o.material.color.setHex(0x1b1c1e);
@@ -70,6 +84,7 @@ export function fitCessna(root, controls, skin) {
       }
       o.material.metalness *= 0.5;
       o.material.roughness = Math.max(0.5, o.material.roughness);
+      trim(o.material);
       lit.push(o.material);
     }
     // Sun visors of smoked acrylic.
@@ -98,7 +113,7 @@ export function fitCessna(root, controls, skin) {
   };
 
   // --- Dials -----------------------------------------------------------------
-  const faces = [];
+  const faces = [], dials = [];
   // kept: the face is painted again and again.
   const disc = (x, y, z, r, paint, kept = false) => {
     const g = new THREE.Group();
@@ -137,6 +152,7 @@ export function fitCessna(root, controls, skin) {
     bezel.position.z = 0.001;
     g.add(bezel);
     lit.push(bezel.material);
+    dials.push({ g, r });
     return { g, t, r, face };
   };
   const needle = (dial, length, width, colour = 0xf2efe6, lift = 0.0015, tail = 0.22) => {
@@ -588,6 +604,27 @@ export function fitCessna(root, controls, skin) {
   };
   plate('TAXI    LAND    PUMP', -0.0845, -0.0532, -0.5815, 0.052, 0.0068);
   plate('DEFROST', 0.148, -0.1, -0.5855, 0.026, 0.0068);
+  // Placards: the speeds to keep to, and the registration.
+  const placard = (lines, x, y, z, w, h, size) => {
+    const t = canvas(Math.round((w / h) * 256), 256), { width } = t.texture.image;
+    t.ctx.fillStyle = '#1b1c1d';
+    t.ctx.fillRect(0, 0, width, 256);
+    path(t.ctx, [[8, 8], [width - 8, 8], [width - 8, 248], [8, 248], [8, 8]], '#8d8a80', 3);
+    lines.forEach(([a, b], i) => {
+      const line = (256 * (i + 0.75)) / (lines.length + 0.5);
+      text(t.ctx, a, b ? 26 : width / 2, line, size, INK, b ? 'left' : 'center', 'bold');
+      if (b) text(t.ctx, b, width - 26, line, size, INK, 'right', 'bold');
+    });
+    t.texture.anisotropy = 8;
+    const m = new THREE.MeshStandardMaterial({ map: finished(t.texture), roughness: 0.55 });
+    lit.push(m);
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
+    p.position.set(x, y, z);
+    p.rotation.x = TILT;
+    deck.add(p);
+  };
+  placard([['SPEEDS', 'KIAS'], ['NEVER EXCEED', '163'], ['MANOEUVRING', '105'], ['FLAPS 10', '110'], ['FLAPS 30', '85']], 0.3405, 0.151, -0.5905, 0.066, 0.043, 29);
+  placard([['G-ALTD']], 0.1006, 0.2655, -0.5945, 0.05, 0.0165, 150);
   plate('PARK BRAKE', -0.4335, -0.0650, -0.5805, 0.038, 0.0076);
 
   // A blanking plate closes the empty bay above the audio panel.
@@ -719,20 +756,32 @@ export function fitCessna(root, controls, skin) {
       targets.push(o);
       grips.push(o.material);
     });
-  const prop = find('Cessna_Exterior_Prop') || find('Prop');
 
   // Magnetic compass on the windscreen. Its card is read from behind, so the
   // numbers run right to left, and it swings before it settles.
   const compass = new THREE.Group();
   compass.position.set(0, 0.585, -0.375);
   deck.add(compass);
-  const housing = new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.55 });
+  const housing = new THREE.MeshStandardMaterial({ color: 0x1d1e20, roughness: 0.5, side: THREE.DoubleSide });
   lit.push(housing);
-  for (const [w, h, d, x, y, z] of [[0.066, 0.016, 0.05, 0, 0.0235, 0], [0.066, 0.018, 0.05, 0, -0.0245, 0], [0.008, 0.036, 0.05, -0.029, 0, 0], [0.008, 0.036, 0.05, 0.029, 0, 0], [0.05, 0.036, 0.006, 0, 0, -0.022], [0.014, 0.014, 0.076, 0, 0, -0.062]]) {
-    const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), housing);
-    part.position.set(x, y, z);
-    compass.add(part);
+  // A round case, open to the pilot over a third of its side.
+  const cap = [[0, 0.017], [0.024, 0.017], [0.031, 0.0145], [0.0335, 0.01], [0.034, 0], [0.026, 0]].map(([x, y]) => new THREE.Vector2(x, y));
+  for (const s of [1, -1]) {
+    const lid = new THREE.Mesh(new THREE.LatheGeometry(cap, 40), housing);
+    lid.position.y = 0.0155 * s;
+    if (s < 0) lid.rotation.x = Math.PI;
+    compass.add(lid);
   }
+  compass.add(new THREE.Mesh(new THREE.CylinderGeometry(0.0335, 0.0335, 0.032, 40, 1, true, 58 * DEG, 244 * DEG), housing));
+  const dome = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.033, 0.033, 0.032, 24, 1, true, -58 * DEG, 116 * DEG),
+    new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.05, transparent: true, opacity: 0.12, envMapIntensity: 1.2, depthWrite: false }),
+  );
+  compass.add(dome);
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.008, 0.07, 16), housing);
+  stem.rotation.x = Math.PI / 2;
+  stem.position.z = -0.064;
+  compass.add(stem);
   const pad = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.05, 0.005), housing);
   pad.position.z = -0.097;
   pad.rotation.x = 0.95;
@@ -766,6 +815,8 @@ export function fitCessna(root, controls, skin) {
     rose.rotation.y = cardAt;
   });
 
+  lit.push(addCabinFittings(deck, dials));
+
   // Sunshine through the windows, from where the sun really is.
   const sunlight = new THREE.DirectionalLight(0xfff1dc, 0);
   sunlight.target.position.set(0, 0.2, -0.1);
@@ -782,12 +833,19 @@ export function fitCessna(root, controls, skin) {
 
   // Interior light: daylight through the windows, or red-white panel flood at night.
   const sky = new THREE.HemisphereLight(0xdceeff, 0x8a7a66, 1.1),
-    flood = new THREE.PointLight(0xffd2a0, 0, 2.2, 1.6);
+    flood = new THREE.PointLight(0xffd2a0, 0, 2.2, 1.6),
+    shade = deckLight('c172');
   flood.position.set(0, 0.62, -0.1);
   deck.add(sky, flood);
+  const cool = sky.color.clone(), warm = new THREE.Color(0xffc489), ground = sky.groundColor.clone(), dim = new THREE.Color(0x7d5a3c);
+  deck.traverse((o) => {
+    if (o.isMesh && !/^(Body|Glass)_MAT$/.test(o.material.name) && !/^(fittings|inner skin|propeller disc)$/.test(o.name)) shade.apply(o.material);
+  });
+  shade.load().catch((e) => console.warn(e.message));
   const white = new THREE.Color();
   return {
     deck,
+    dispose: shade.dispose,
     targets,
     yokes,
     controls,
@@ -797,7 +855,11 @@ export function fitCessna(root, controls, skin) {
       const day = deck.userData.daylight ?? 1,
         power = s.battery || s.alternator ? 1 : 0;
       const { sun, beam = 0 } = deck.userData;
-      sky.intensity = 0.03 + (3.1 - 0.9 * beam) * day;
+      const lamps = (1 - day) * power * (s.cabinLights ? 1 : 0.3);
+      sky.intensity = 0.03 + (2.7 - 0.8 * beam) * day + 0.9 * lamps;
+      sky.color.lerpColors(warm, cool, day);
+      sky.groundColor.lerpColors(dim, ground, day);
+      shade.uniforms.uDeckMix.value.set(day, power * (1 - 0.8 * day) * 0.3, sun ? beam : 0, shade.uniforms.uDeckMix.value.w);
       sunlight.intensity = 4.4 * beam;
       sunlight.shadow.intensity = beam > 0.02 ? 1 : 0;
       if (sun && beam > 0.02) {
@@ -810,7 +872,7 @@ export function fitCessna(root, controls, skin) {
           sunlight.shadow.needsUpdate = true;
         }
       }
-      flood.intensity = (1 - day) * power * (s.cabinLights ? 0.5 : 0.16);
+      flood.intensity = (1 - day) * power * (s.cabinLights ? 0.2 : 0.06);
       // Painted dials follow the light in the cabin; at night they are backlit.
       const level = 0.10 + 0.78 * day + (1 - day) * power * 0.42;
       white.setRGB(level, level * (0.9 + 0.1 * day), level * (0.74 + 0.26 * day));
@@ -839,7 +901,11 @@ export function fitCessna(root, controls, skin) {
       if (mixture) mixture.position.z += (mixture.userData.home.z + (s.mixture ? -0.02 : 0.035) - mixture.position.z) * 0.2;
       if (mixture) mixRing.position.z = mixture.position.z + 0.06;
       if (lever) lever.position.y = lever.userData.home.y - ((s.flaps || 0) / 30) * 0.036;
-      if (prop) prop.visible = (s.rpm || 0) < 0.45;
+      for (const [from, to] of twins) {
+        to.position.copy(from.position);
+        to.quaternion.copy(from.quaternion);
+        to.visible = from.visible;
+      }
     },
   };
 }

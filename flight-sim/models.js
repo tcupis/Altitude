@@ -4,6 +4,9 @@ import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
 import { airframeUniforms, weatherproof, bendWithWing, bentDepth, lining, recoat, showDamage, SkinState, LAMPS } from './airframe.js';
 import { addFittings } from './a380-parts.js';
 import { shadeTexture, skinDetail, gearDetail, fanDetail } from './a380-skin.js';
+import { addFittings as addCessnaFittings } from './c172-parts.js';
+import { CessnaPeople } from './c172-people.js';
+import { finishGlass, markRest, marksTexture, skinDetail as cessnaDetail } from './c172-skin.js';
 import { AIRFRAME, wingOffset, inRegion } from './structure.js';
 import { Cabin, COLUMNS } from './cabin.js';
 import { CABIN_PEOPLE } from './cabin-people.js';
@@ -205,7 +208,7 @@ export const RIGS = {
       { nodes: ['Cessna_Exterior_Body_MAT_0001'], centre: [0, 1.54, 2.47], axis: [0, 0, 1], input: 'rpm', spin: 30, blur: 1.16 },
     ],
     lights: [
-      { kind: 'landing', at: [0, 1.25, 2.38], color: 0xfff5da, size: .07 },
+      { kind: 'landing', at: [0, .969, 2.24], color: 0xfff5da, size: .05 },
       { kind: 'nav', at: [6.31, 2.27, 0.17], color: 0xff2a1a, size: 0.05 },
       { kind: 'nav', at: [-6.31, 2.27, 0.17], color: 0x22ff66, size: 0.05 },
       { kind: 'nav', at: [0, 1.0, -6.62], color: 0xffffff, size: 0.04 },
@@ -643,8 +646,15 @@ function finishAirbus(scene, shade) {
 }
 
 // The Cessna's paint outside, and again on the copy seen from its own cockpit.
+const cessna = {};
 export function finishCessna(material, uniforms) {
-  return weatherproof(material, uniforms, { key: 'cessna', extra: polish });
+  return weatherproof(material, uniforms, {
+    key: 'cessna',
+    extra(shader) {
+      polish(shader);
+      cessnaDetail(shader, cessna.shade, cessna.marks);
+    },
+  });
 }
 
 // Intake centres in the baked airframe frame, in engine order from port to starboard.
@@ -706,7 +716,7 @@ function prepare(type, rig) {
     const { cuts, parts } = expand(rig);
     cache.set(
       type,
-      Promise.all([loader.loadAsync(rig.url), type === 'a380' ? shadeTexture() : null]).then(async ([gltf, shade]) => {
+      Promise.all([loader.loadAsync(rig.url), shadeTexture(type)]).then(async ([gltf, shade]) => {
         const pictures = [shade];
         gltf.scene.traverse((o) => pictures.push(...Object.values(o.material ?? {}).filter((v) => v?.isTexture)));
         await compressed(pictures);
@@ -730,7 +740,11 @@ function prepare(type, rig) {
           floorSpoilerBays(gltf.scene, skin.uniforms);
           addFittings(gltf.scene, rig.frame, (m, extra) => weatherproof(m, skin.uniforms, { jet: true, key: 'fittings', extra }));
         } else {
-          skin = { uniforms: airframeUniforms(false), textures: [], dials: [] };
+          cessna.shade = shade;
+          cessna.marks = marksTexture();
+          skin = { uniforms: airframeUniforms(false), textures: [shade, cessna.marks], dials: [] };
+          markRest(gltf.scene, rig.frame);
+          addCessnaFittings(gltf.scene, rig.frame, (m, extra) => weatherproof(m, skin.uniforms, { key: 'fittings', extra }));
           skin.depth = bentDepth(skin.uniforms, false);
           skin.inner = lining(skin.uniforms, false);
           const seen = new Set();
@@ -739,6 +753,7 @@ function prepare(type, rig) {
             if (!o.isMesh || seen.has(m)) return;
             seen.add(m);
             if (rig.paint.name.test(m.name)) finishCessna(m, skin.uniforms);
+            else if (m.name === 'Glass_MAT') finishGlass(m);
             // Dials and avionics glow through the windows at night.
             if (/^(Static_Display|Cessna_Interior_Meter)/.test(o.name) && m.map) {
               m.emissive.set(0xffffff);
@@ -811,6 +826,7 @@ export async function loadModel(type) {
       parts.push(p);
     }
   }
+  const people = type === 'c172' ? new CessnaPeople(model, rig.frame) : null;
   const lights = rig.lights.map(lightMarker);
   const dome = new THREE.PointLight(0xffca87,0,2.4);
   dome.position.set(0,1.82,.25);
@@ -876,6 +892,7 @@ export async function loadModel(type) {
       flight = s;
       state.reset();
       life?.reset();
+      people?.reset();
       cabinTick = 1;
       panels = s.spoiler ? (s.grounded ? 1 : 0.55) : 0;
     }
@@ -924,6 +941,7 @@ export async function loadModel(type) {
       else glass.uAlert.value.set(0, 0, 0);
       glass.uBlade.value.set(wiper ? wiper.angle : 1.45, 1, 0, 0);
     } else {
+      people.update({ ...s, agl: env.agl }, step);
       dome.intensity = power && s.cabinLights ? 0.25 + 1.35 * night : 0;
       const screens = power && s.avionics ? night : 0;
       panelGlow.intensity = screens * 0.16 + (power && s.warning && time % 1 < 0.55 ? 0.12 * night : 0);
@@ -1031,7 +1049,10 @@ export async function loadModel(type) {
         p = src.attributes.position,
         index = src.index,
         count = index ? index.count : p.count,
-        out = { position: [], normal: [], uv: [] };
+        out = { position: [], normal: [], uv: [] },
+        // Where paint and joints belong on the whole aircraft goes along with the piece.
+        noted = ['rest', 'restNormal'].filter((k) => src.attributes[k]);
+      for (const k of noted) out[k] = [];
       const at = [0, 0, 0].map(() => new THREE.Vector3());
       for (let i = 0; i + 2 < count; i += 3) {
         const ids = [0, 1, 2].map((k) => (index ? index.getX(i + k) : i + k));
@@ -1042,12 +1063,13 @@ export async function loadModel(type) {
           n.fromBufferAttribute(src.attributes.normal, id).applyMatrix3(normal).normalize();
           out.normal.push(n.x, n.y, n.z);
           if (src.attributes.uv) out.uv.push(src.attributes.uv.getX(id), src.attributes.uv.getY(id));
+          for (const k of noted) for (let c = 0; c < src.attributes[k].itemSize; c++) out[k].push(src.attributes[k].getComponent(id, c));
         });
         for (const q of at) if (mine || inside(q)) bounds.expandByPoint(q);
       }
       if (!out.position.length) continue;
       const g = new THREE.BufferGeometry();
-      for (const [k, size] of [['position', 3], ['normal', 3], ['uv', 2]]) if (out[k].length) g.setAttribute(k, new THREE.Float32BufferAttribute(out[k], size));
+      for (const [k, size] of [['position', 3], ['normal', 3], ['uv', 2], ['rest', 4], ['restNormal', 3]]) if (out[k]?.length) g.setAttribute(k, new THREE.Float32BufferAttribute(out[k], size));
       if (!materials.has(o.material)) materials.set(o.material, recoat(o.material, own));
       meshes.push([g, materials.get(o.material)]);
     }
@@ -1094,6 +1116,7 @@ export async function loadModel(type) {
     };
   }
   function dispose() {
+    people?.dispose();
     for (const l of lights) {
       l.mesh.geometry.dispose();
       l.glow.material.dispose();

@@ -1,10 +1,21 @@
 import * as THREE from 'three';
 
-// Soft light on the A380 flight deck. tools/bake-deck.cjs follows light from the windows,
-// the ceiling lamps, the panel floodlights and the displays through the finished room, and
+// Soft light on a flight deck. tools/bake-deck.cjs follows light from the windows,
+// the ceiling lamps, the panel floodlights and the displays through the finished A380 or Cessna, and
 // stores what reaches each point in a small 3D texture. So the footwell is dark, the sill is
 // bright, and at night the displays light what is in front of them.
 export const FIELD = { size: [36, 28, 38], low: [-0.9, -1.31, -1.42], span: [2.9, 2.12, 2.82] };
+// The Cessna's cabin back to the rear window, measured from the pilot's eye.
+export const CABIN = { size: [28, 32, 48], low: [-0.42, -1.16, -1.04], span: [1.28, 1.5, 2.84] };
+const ROOMS = {
+  a380: {
+    field: FIELD, off: 0.05, glow: 'vec3(4.2,5.6,6.4)',
+    // The console lamps, tucked under the sill beside each pilot.
+    lamps: `vec3 deckQ=vec3(abs(vDeckAt.x-.55)-1.10,vDeckAt.y+.47,vDeckAt.z+.05)/vec3(.26,.17,.46);
+  irradiance+=vec3(2.4,1.55,.85)*exp(-dot(deckQ,deckQ))*uDeckMix.y*(1.-uDeckMix.x)*(.5+.6*max(0.,deckN.y));`,
+  },
+  c172: { field: CABIN, off: 0.04, glow: 'vec3(6.,4.6,3.)', lamps: '' },
+};
 
 const GLSL = `
 uniform highp sampler3D uDeckDay,uDeckNight;
@@ -12,8 +23,9 @@ uniform vec4 uDeckMix; // daylight, displays, sunbeam, ready
 varying vec3 vDeckAt;
 `;
 
-export function deckLight() {
-  const [w, h, d] = FIELD.size, n = w * h * d * 4;
+export function deckLight(type = 'a380') {
+  const { field, off, glow, lamps } = ROOMS[type];
+  const [w, h, d] = field.size, n = w * h * d * 4;
   const volume = (data, x, y, z) => {
     const t = new THREE.Data3DTexture(data, x, y, z);
     t.format = THREE.RGBAFormat;
@@ -30,7 +42,7 @@ export function deckLight() {
     uniforms,
     /** Fetch the stored light. Without it the room is lit evenly, as before. */
     async load() {
-      const answer = await fetch(new URL('./models/a380-deck.light', import.meta.url));
+      const answer = await fetch(new URL(`./models/${type}-deck.light`, import.meta.url));
       if (!answer.ok) throw Error('Flight deck light: ' + answer.status);
       const data = new Uint8Array(await new Response(answer.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
       if (gone || data.length !== n * 2) return;
@@ -50,7 +62,7 @@ export function deckLight() {
       if (!material.isMeshStandardMaterial || material.userData.window || material.userData.deckLit) return;
       material.userData.deckLit = true;
       const before = material.onBeforeCompile, key = material.customProgramCacheKey();
-      material.customProgramCacheKey = () => key + '|deck-light';
+      material.customProgramCacheKey = () => `${key}|deck-light-${type}`;
       material.onBeforeCompile = (shader, renderer) => {
         before.call(material, shader, renderer);
         Object.assign(shader.uniforms, uniforms);
@@ -58,7 +70,7 @@ export function deckLight() {
         shader.fragmentShader = GLSL + shader.fragmentShader.replace('#include <lights_fragment_end>', `
  if(uDeckMix.w>.5){
   vec3 deckN=inverseTransformDirection(normal,viewMatrix);
-  vec3 deckP=(vDeckAt+deckN*.05-vec3(${FIELD.low.map((v) => v.toFixed(3))}))/vec3(${FIELD.span.map((v) => v.toFixed(3))});
+  vec3 deckP=(vDeckAt+deckN*${off}-vec3(${field.low.map((v) => v.toFixed(3))}))/vec3(${field.span.map((v) => v.toFixed(3))});
   vec4 sky=texture(uDeckDay,deckP),lamp=texture(uDeckNight,deckP);
   float around=sky.r*sky.r;
   float open=around*max(.12,1.+2.*dot(sky.gba*2.-1.,deckN));
@@ -68,10 +80,8 @@ export function deckLight() {
   irradiance*=soft;
   // Sunlight that came in and bounced; and the glow of the displays, which is behind the panel's own face.
   irradiance+=vec3(1.,.93,.82)*sqrt(around)*uDeckMix.z*.55;
-  irradiance+=vec3(4.2,5.6,6.4)*lamp.g*lamp.g*uDeckMix.y*max(.15,.55-.75*deckN.z);
-  // The console lamps, tucked under the sill beside each pilot.
-  vec3 deckQ=vec3(abs(vDeckAt.x-.55)-1.10,vDeckAt.y+.47,vDeckAt.z+.05)/vec3(.26,.17,.46);
-  irradiance+=vec3(2.4,1.55,.85)*exp(-dot(deckQ,deckQ))*uDeckMix.y*(1.-uDeckMix.x)*(.5+.6*max(0.,deckN.y));
+  irradiance+=${glow}*lamp.g*lamp.g*uDeckMix.y*max(.15,.55-.75*deckN.z);
+  ${lamps}
   #if defined(RE_IndirectDiffuse)&&defined(USE_ENVMAP)
    iblIrradiance*=soft;
   #endif

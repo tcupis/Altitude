@@ -5,7 +5,7 @@ import * as THREE from 'three';
 // aircraft at rest, so they stay sharp from close by, fade before they are finer than a pixel,
 // and move with the flaps. `models/a380-shade.webp` darkens corners and undersides.
 
-const PLACE = `
+export const PLACE = `
 varying vec3 vR,vRn;
 `;
 // Model space to the aircraft frame, for pieces that were baked into model space.
@@ -16,7 +16,9 @@ const place = (rig) => {
  vRn=normalize(normal/${v(rig.axes)});`;
 };
 
-const TOOLS = `
+// `rivet` is the radius of a rivet head in metres; it is sunk flush, or stands `proud`.
+export const skinTools = (rivet = 0.0085, proud = false) => `
+#define RIVET ${rivet.toFixed(5)}
 uniform sampler2D shadeMap;
 float skinPx,skinShade,skinCoat;
 vec3 skinLean,skinTint;
@@ -26,24 +28,25 @@ float every(float x,float step){return (fract(x/step+.5)-.5)*step;}
 void seam(float d,vec3 across,float wide,float dark){
  float w=max(wide,skinPx*.7),k=exp(-d*d/(w*w)),s=wide/w;
  skinTint*=1.-k*s*dark;
- skinTint*=1.-.045*exp(-abs(d)/.09);
+ skinTint*=1.-.045*exp(-abs(d)/(RIVET*10.6));
  skinLean+=across*(d/w)*k*s*.5;
 }
 // Flush rivets in a row: q runs along it and across it, in metres.
 void rivets(vec2 q,vec3 along,vec3 across,float step){
- float seen=1.-smoothstep(.0035,.011,skinPx);
- if(seen<=0.||abs(q.y)>.02)return;
+ float seen=1.-smoothstep(RIVET*.41,RIVET*1.29,skinPx);
+ if(seen<=0.||abs(q.y)>RIVET*2.35)return;
  vec2 c=vec2(every(q.x,step),q.y);
- float r=length(c),k=exp(-pow(r/.0085,4.))*seen;
- skinLean-=(along*c.x+across*c.y)/.0085*k*.22;
- skinTint*=1.-.2*exp(-pow((r-.0095)/.0025,2.))*seen;
+ float r=length(c),k=exp(-pow(r/RIVET,4.))*seen;
+ skinLean${proud ? '+' : '-'}=(along*c.x+across*c.y)/RIVET*k*${proud ? '.6' : '.22'};
+ skinTint*=1.-.2*exp(-pow((r-RIVET*1.12)/(RIVET*.29),2.))*seen;
 }
 void riveted(float d,vec3 across,float s,vec3 along,float wide,float dark){
  seam(d,across,wide,dark);
- rivets(vec2(s,abs(d)-.034),along,across*sign(d),.042);
+ rivets(vec2(s,abs(d)-RIVET*4.),along,across*sign(d),RIVET*4.94);
 }
 bool within(vec2 a,vec4 box){return all(greaterThan(a,box.xy))&&all(lessThan(a,box.zw));}
 `;
+const TOOLS = skinTools();
 
 // Runs once colour, roughness and normal are known, before rain and snow cover them.
 const SKIN = `
@@ -228,7 +231,7 @@ const SKIN = `
 #include <emissivemap_fragment>`;
 
 // Corners get less skylight, and reflect the aircraft instead of the sky.
-const SHADED = `
+export const SHADED = `
 #include <aomap_fragment>
 {
  float seen=saturate(dot(geometryNormal,geometryViewDir));
@@ -239,13 +242,13 @@ const SHADED = `
  #endif
 }`;
 
-const COAT = `
+export const COAT = `
  #ifdef USE_CLEARCOAT
   material.clearcoat*=skinCoat;
  #endif`;
 
-export async function shadeTexture() {
-  const map = await new THREE.TextureLoader().loadAsync('flight-sim/models/a380-shade.webp');
+export async function shadeTexture(type = 'a380') {
+  const map = await new THREE.TextureLoader().loadAsync(`flight-sim/models/${type}-shade.webp`);
   map.flipY = false;
   map.anisotropy = 4;
   return map;
