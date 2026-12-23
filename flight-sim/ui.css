@@ -80,6 +80,9 @@ button {
     transform 0.18s,
     color 0.18s;
 }
+button[hidden] {
+  display: none;
+}
 button:active {
   transform: scale(0.97);
 }
@@ -1606,6 +1609,19 @@ dialog.paused {
 .pause-details summary, .options summary {
   cursor: pointer;
   padding: 5px 0;
+}
+.news {
+  background: #e3edf4;
+  color: #24455f;
+  border-radius: 11px;
+  padding: 11px 14px;
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+#content textarea {
+  width: 100%;
+  font: 11px/1.45 monospace;
+  color: #24455f;
 }
 .quality-box {
   padding: 14px 16px;

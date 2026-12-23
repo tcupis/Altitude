@@ -42,20 +42,28 @@ export class GpuMemory {
     };
     this.peak = 0;
     this.uploaded = 0; // pictures and shapes sent to the card since the start
-    this.lost();
+    this.forget();
     this.watch();
+  }
+  forget() {
+    this.sizes = new WeakMap();
+    for (const kind of KINDS) this[kind] = 0;
   }
   // A lost context takes everything with it. What is deleted afterwards no longer counts.
   lost() {
-    this.sizes = new WeakMap();
-    for (const kind of KINDS) this[kind] = 0;
+    this.before = this.megabytes();
+    this.forget();
+  }
+  megabytes() {
+    const { targets, textures, buffers, canvas, total, peak } = this;
+    return Object.fromEntries(Object.entries({ targets, textures, buffers, canvas, total: total + canvas, peak: peak + canvas }).map(([k, v]) => [k, Math.round(v / 2 ** 20)]));
   }
   get total() {
     return this.targets + this.textures + this.buffers;
   }
   // The finished picture itself: the one being drawn, the one on show and one in between.
   get canvas() {
-    return this.gl.drawingBufferWidth * this.gl.drawingBufferHeight * 4 * 3;
+    return this.gl.canvas.width * this.gl.canvas.height * 4 * 3;
   }
   // object: a WebGL object; bytes: what it takes from now on.
   set(object, kind, bytes) {

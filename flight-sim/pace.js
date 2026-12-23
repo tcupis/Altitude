@@ -9,11 +9,17 @@
 //
 // With those times the guard also knows what is slow, and first cuts back the part that
 // takes more than its share: clouds, reflections or shadows, in steps from 0 to TRIMS.
+//
+// Several very long frames in a row mean that the picture is far too much for the card.
+// Systems and browsers take a card that is busy for seconds for a broken one, and reset it.
+// So then everything goes down at once, without measuring first.
 const FLOOR = 0.6;
 const FRAME = 1000 / 60;
 const WINDOW = 90; // frames per measurement
 const HELPED = 0.92; // frames at the floor must be this much shorter to stay there
 const BUSY = 0.72; // share of a frame the graphics card must fill to be what holds it up
+const STALL = 250; // milliseconds; longer frames are not measurements
+const SWAMPED = 6; // so many of those in a row are no accident
 export const TRIMS = 2;
 const SHARES = { clouds: 0.34, reflections: 0.14, shadows: 0.2 };
 
@@ -30,11 +36,19 @@ export class Pacer {
     this.accepted = 0; // how long the present goal still stands
     this.patience = 60000;
     this.spare = this.short = 0; // measurements in a row with much time left, or far too little
+    this.stalls = 0; // very long frames in a row
+    this.swamped = false; // too much even with everything down: the caller lowers the profile
   }
   // One frame took ms; gpu holds the graphics card's median times by section, if known.
+  // light: too little is in the picture to judge the card by, unless it is swamped even so.
   // Returns the resolution scale to draw at.
-  add(ms, gpu = null) {
-    if (ms > 250) return this.scale;
+  add(ms, gpu = null, light = false) {
+    if (ms > STALL) {
+      if (++this.stalls >= SWAMPED) this.relieve();
+      return this.scale;
+    }
+    this.stalls = 0;
+    if (light) return this.scale;
     this.rest -= ms;
     if (this.trial > 0 && (this.trial -= ms) <= 0) this.cooldown = 20000;
     if (this.accepted > 0 && (this.accepted -= ms) <= 0) this.goal = FRAME;
@@ -57,6 +71,14 @@ export class Pacer {
       if (median < this.goal * 1.044 && !full && this.rest <= 0 && room) this.raise();
     }
     return this.scale;
+  }
+  relieve() {
+    this.swamped = this.scale <= FLOOR && Object.values(this.trims).every((t) => t === TRIMS);
+    this.scale = FLOOR;
+    for (const k in this.trims) this.trims[k] = TRIMS;
+    this.stalls = this.times.length = this.trial = 0;
+    this.descent = null;
+    this.rest = this.cooldown;
   }
   get trimmed() {
     return Object.values(this.trims).some(Boolean);

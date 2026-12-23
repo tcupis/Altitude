@@ -10,7 +10,13 @@ The launcher serves only the simulator on the loopback interface, opens your bro
 
 ## Renderer maintenance
 
-The bundled Three.js r170 has a local change in `vendor/three.module.min.js`. In the final render-target update of `WebGLRenderer.render`, the guard `null!==T` also checks `!T.deferResolve`. This lets `Atmosphere.draw` defer the multisample resolve and mipmap update between consecutive writes to the land target. Only the last draw publishes its colour and depth. Keep the flag off for any draw followed by a texture read. Stock Three.js ignores the flag and resolves after each draw. To install the patch again, or on a new version, run `node flight-sim/tools/patch-three.mjs` with the path of the stock file. The checks confirm that the bundled file is the stock release with this one change.
+The bundled Three.js r170 in `vendor/three.module.min.js` has five small local changes, listed with their reasons in `tools/patch-three.mjs`:
+
+- A render target with `deferResolve` set keeps its samples at the end of `WebGLRenderer.render`. `Atmosphere.draw` sets it between consecutive writes to the land target, so that only the last draw publishes its colour and depth. Keep the flag off for any draw followed by a texture read.
+- Three changes let `gate.js` put off making or using a shader program. The object is then left out of that draw.
+- A multisampled target whose depth is never read back gets no second depth buffer.
+
+To install them again, or on a new version, run `node flight-sim/tools/patch-three.mjs` with the path of the stock file. The checks confirm that the bundled file is the stock release with these changes and nothing else.
 
 The canvas, cockpit and instruments always have the selected resolution. The world is drawn at the share of it given by `render` in `graphics.js`, times the scale of the frame-rate guard, and `temporal.js` rebuilds the rest from earlier frames. Shaders drawn over the finished picture read the smaller depth through `landRange()` in `depth.js`. The performance harness records both sizes and the active depth mode.
 
@@ -19,6 +25,19 @@ The canvas, cockpit and instruments always have the selected resolution. The wor
 Ground pictures are compressed to BC1 in the scenery workers when the card reads that format (`geo/compress.js`). Terrain meshes also come from the workers. Far trees are single cards and small far buildings are boxes (`simplify` in `geo/buildings.js`). `near-trees.js` replaces up to 420 crowns within 350 m by detailed trees. `ground-maps.js` holds the close-up ground patterns. The terrain material uses all 16 texture units that WebGL2 guarantees, so another one needs a texture array.
 
 `ocean.js` adds up a JONSWAP wave spectrum with a Fourier transform on the graphics card. The displaced surface near the camera uses the terrain material, and only tiles close to it compile the test that leaves their own sea out.
+
+### Keeping the graphics
+
+A browser takes WebGL away from a page when the graphics card runs out of memory, or when it is kept busy for too long at a stretch. In Chrome, Edge and Safari one failed request for memory is enough. Windows resets a card that spends two seconds on one task, and Chrome ends its own graphics process when that hangs for 15 to 30 seconds. After a second loss within two minutes Chrome and Edge refuse graphics to the site until the two minutes are over. The browser's own reload button lifts that; `location.reload()` does not. The rules that follow from this:
+
+- **A little per frame.** `gate.js` lets at most three new shader programs and about 24 MB of new pictures into a frame, and a program only once the browser reports it ready. `Atmosphere.prepare` compiles the full-screen passes and fills the cloud noise in small steps before the first picture. After a change of view, aircraft or place the last picture stays up until the new one is whole (`View.settle` and `View.hold`), and the flight waits.
+- **Bounded memory.** `gpu-memory.js` counts what the page asks for, since browsers do not say how much there is. `memory` in `graphics.js` is the share of aircraft and scenery. When it is used up, `geo/keep.js` first drops ground tiles that are out of sight, then draws detailed scenery nearer. Painted pictures are compressed to BC7 where the card reads that (`pictures.js`). Targets that only one view needs are given back.
+- **Relief.** Six frames in a row over 250 ms lower the resolution and all effects at once, and then the quality profile (`pace.js`).
+- **Recovery.** `recovery.js` asks for the graphics back until they return, and says how long a refusal can last. Everything drawn on the card is drawn again, and the flight waits until the picture is whole. Each loss lowers quality by one level: the first for that visit, another within two weeks for good.
+
+Do not ask WebGL for errors or link states while drawing, and do not let lights start or stop casting shadows in flight: that compiles every lit material again. Fade `shadow.intensity` instead.
+
+**When it still happens**, choose **Copy report** in the message, or later under **Settings → Graphics options**. The report lists the last six losses with the graphics card, memory, frame times and view. It stays in the browser until somebody copies it. Adding `?debug` to the address shows the memory in use. In Chrome and Edge, `chrome://gpu` lists the driver's own messages at the end.
 
 ### Cloud rendering
 
@@ -127,7 +146,7 @@ npm test
 
 It runs all of `tests/*.mjs` side by side, including 126 full automatic landings, and checks the module list and the Three.js patch. Add names to run a few, such as `npm test -- weather starts`.
 
-The browser check starts its own server, blocks the internet and takes about a minute. It covers a failed airport download, frame errors, lost graphics, and settings and flights surviving a reload.
+The browser check starts its own server, blocks the internet and takes about a minute and a half. It covers a failed airport download, frame errors, lost graphics, a genuine crash of the browser's graphics process, and settings and flights surviving a reload.
 
 ```powershell
 npm install

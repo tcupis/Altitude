@@ -3,12 +3,14 @@
 // ratio and pixels bound the finished picture. The world is drawn at `render` of its width
 // and height, and temporal.js rebuilds the rest from earlier frames. clouds is their size
 // as a share of the world picture; a quarter of those pixels are marched in each frame.
+// memory is what aircraft and scenery together may take of the graphics card, in megabytes.
+// The pictures drawn on it come on top; their size follows from the other numbers.
 export const profiles = [
-  { id: 'minimum', label: 'Minimum', quality: 0, ratio: .8, pixels: 900000, render: .6, clouds: .4, steps: 20, shadow: 0 },
-  { id: '0', label: 'Performance', quality: 0, ratio: 1, pixels: 1800000, render: .65, clouds: .44, steps: 32, shadow: 0 },
-  { id: '1', label: 'Balanced', quality: 1, ratio: 1.25, pixels: 2800000, render: .7, clouds: .5, steps: 44, shadow: 1024 },
-  { id: 'detail', label: 'Detailed', quality: 1, ratio: 1.5, pixels: 4600000, render: .77, clouds: .54, steps: 56, msaa: true, shadow: 2048 },
-  { id: '2', label: 'High', quality: 2, ratio: 2, pixels: 8300000, render: .85, clouds: .6, steps: 96, msaa: true, shadow: 4096 },
+  { id: 'minimum', label: 'Minimum', quality: 0, ratio: .8, pixels: 900000, render: .6, clouds: .4, steps: 20, shadow: 0, memory: 180 },
+  { id: '0', label: 'Performance', quality: 0, ratio: 1, pixels: 1800000, render: .65, clouds: .44, steps: 32, shadow: 0, memory: 240 },
+  { id: '1', label: 'Balanced', quality: 1, ratio: 1.25, pixels: 2800000, render: .7, clouds: .5, steps: 44, shadow: 1024, memory: 320 },
+  { id: 'detail', label: 'Detailed', quality: 1, ratio: 1.5, pixels: 4600000, render: .77, clouds: .54, steps: 56, msaa: true, shadow: 2048, memory: 400 },
+  { id: '2', label: 'High', quality: 2, ratio: 2, pixels: 8300000, render: .85, clouds: .6, steps: 96, msaa: true, shadow: 4096, memory: 520 },
 ];
 
 const defaults = {
@@ -179,9 +181,9 @@ export function detectGraphicsQuality(gl, device = navigator) {
 }
 
 // Automatic starts the next visit one profile higher or lower than this one.
-export function rememberProfile(gl, current, change) {
+// info: what graphicsInfo said while the context worked.
+export function rememberProfile(info, current, change) {
   const next = profiles[profiles.indexOf(current) + change];
-  const info = graphicsInfo(gl);
   if (!next || SOFTWARE.test(info.name)) return null;
   // Weak hardware may move down, but only up to what its limits allow.
   if (change > 0 && profiles.indexOf(next) > profiles.indexOf(chooseProfile(info, Infinity))) return null;

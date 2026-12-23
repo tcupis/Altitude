@@ -1,6 +1,7 @@
 import { cities, leg, DEG, NM, clamp, bestEnd } from './navigation.js';
 import { icon } from './icons.js';
 import { profiles, saveGraphics } from './graphics.js';
+import { clock, REFUSED, RELOAD } from './recovery.js';
 import { tileXY } from './geo/geodesy.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
@@ -180,7 +181,8 @@ export class Panels {
     this.g.last = performance.now();
     this.g.input.clear();
   }
-  open(name) {
+  // note: something to say above the pause menu.
+  open(name, note = '') {
     const g = this.g,
       c = g.cfg,
       s = g.s;
@@ -192,6 +194,7 @@ export class Panels {
     const close = $('close');
     close.setAttribute('aria-label', this.backToPause ? 'Back to pause menu' : 'Close');
     close.innerHTML = '<i>' + icon(this.backToPause ? 'left' : 'close') + '</i>';
+    close.hidden = name === 'graphics'; // there is nothing to go back to yet
     this.modal.classList.toggle('paused', name === 'pause');
     g.paused = !live && g.playing;
     if (name === 'pause') g.keepFlight();
@@ -222,7 +225,9 @@ export class Panels {
           check('temporal','Temporal anti-aliasing',c.temporal) +
           check('reflections','Scenery and wet reflections',c.reflections) +
           check('multisampling','4× multisampling',c.multisampling) +
-          '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small></details>' +
+          '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small>' +
+          (g.losses.list.length ? '<p>The browser has interrupted the graphics lately. The report says when, and what they were doing.</p><button class="minor" id="copyReport">Copy report</button>' : '') +
+          '</details>' +
           '<details class="options"><summary>Flight and controls</summary>' +
           check('hud', 'Flight data overlay', c.hud) +
           check('assist', 'Stabilisation assist', c.assist) +
@@ -324,6 +329,7 @@ export class Panels {
         disclaimer = '<p>Use this simulator for entertainment only. Its instruments, scenery and systems are approximations.</p>';
       if (name === 'pause') {
         html =
+          (note && '<div class="news">' + note + '</div>') +
           '<button id="done" class="primary">Resume flight</button>' +
           '<div class="pause-tools">' + open('settings', 'Settings') + open('controls', 'Controls') + '</div>' +
           '<div class="pause-exit">' + actions + '</div>' +
@@ -349,8 +355,8 @@ export class Panels {
       html = name === 'fault'
         ? '<div class="alert">The simulator stopped after repeated errors.</div><p>Try again first. If it stops again, reload the page.' + kept + '</p>' +
           '<div class="switches"><button id="done">Try again</button><button id="reload">Reload page</button></div>'
-        : '<p>The browser has reset the graphics card connection. This usually clears by itself in a few seconds.</p><p>If it does not, reload the page. A lower graphics quality can help.' + kept + '</p>' +
-          '<button id="reload" class="primary">Reload page</button>';
+        : '<p id="news" role="status"></p>' + (kept && '<p>' + kept + '</p>') +
+          '<div class="switches"><button id="reload">Reload page</button><button id="copyReport">Copy report</button></div>';
     }
     if (name === 'systems') {
       const toggles = [
@@ -483,6 +489,7 @@ export class Panels {
         '</div><div id="navInfo"></div>';
     this.content.innerHTML = html;
     if (name === 'settings') this.showQuality(g.view.frame.profile, c.graphicsMode === 'auto');
+    if (name === 'graphics') this.graphicsNews();
     this.runwayList();
     this.results();
     if ($('devices'))
@@ -500,6 +507,19 @@ export class Panels {
     this.modal.focus({ focusVisible: false, preventScroll: true });
     this.refresh();
     this.modal.scrollTop = 0;
+  }
+  // What is happening to the graphics, once a second until they are back.
+  graphicsNews() {
+    if (this.name !== 'graphics') return;
+    const { view } = this.g, { recovery } = view, { refused, seconds, wait } = recovery;
+    $('news').innerHTML = view.returning
+      ? 'The graphics are back. Getting the picture ready…'
+      : refused
+        ? REFUSED + ' The game goes on by itself <b>' + (wait ? 'in ' + clock(wait) + ' at the latest' : 'as soon as it can') + '</b>.<br>' + RELOAD
+        : seconds < 15
+          ? 'The browser has reset its connection to the graphics card. It usually returns by itself within seconds.'
+          : 'The browser has not returned the graphics yet. The game keeps asking. If this lasts, close the browser completely and open it again.';
+    $('reload').hidden = refused; // the browser would refuse that as well
   }
   ready() {
     if (this.modal.open) this.results();
@@ -568,6 +588,21 @@ export class Panels {
     $('qualityHint').textContent = profile.quality === 0
       ? 'Shadows, bloom, reflections and anti-aliasing require Balanced or higher.'
       : profile.msaa ? '' : 'Multisampling requires Detailed or High.';
+  }
+  async copyReport(button) {
+    const text = this.g.losses.report();
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = 'Report copied';
+    } catch {
+      // Not allowed here: show it, ready to be copied by hand.
+      const box = document.createElement('textarea');
+      box.readOnly = true;
+      box.rows = 9;
+      box.value = text;
+      button.replaceWith(box);
+      box.select();
+    }
   }
   change(el) {
     const k = el.dataset.key,
@@ -654,6 +689,9 @@ export class Panels {
         g.input.calibrate();
         el.textContent = 'Centre saved';
         break;
+      case 'copyReport':
+        this.copyReport(el);
+        return;
       case 'reload':
         g.keepFlight();
         location.reload();

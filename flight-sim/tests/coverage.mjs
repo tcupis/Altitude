@@ -40,4 +40,16 @@ for (const key of children) {
   assert.deepEqual(visible, key === children.at(-1) ? new Set(children) : new Set([parent]));
 }
 assert.deepEqual(select(children, visible), visible);
+
+// Loading can fall behind the aircraft. Then only so many finer tiles stay for want of a
+// wider one, and the farthest are let go.
+const quarter = (z, x, y) => [[0,0],[1,0],[0,1],[1,1]].map(([i, j]) => tile(z + 1, x * 2 + i, y * 2 + j));
+const waiting = [tile(10,1,1,false), tile(10,9,1,false), tile(10,5,1,false)];
+const held = [quarter(10,1,1), quarter(10,9,1), quarter(10,5,1)];
+waiting.forEach((key, i) => (tiles.get(key).distance = [5000, 30000, 12000][i]));
+const show = (most) => readyCoverage(new Set(waiting), new Set(held.flat()), tiles, 'classic', most);
+assert.deepEqual(show(), new Set(held.flat()));
+assert.deepEqual(show(8), new Set([waiting[1], ...held[0], ...held[2]]));
+assert.deepEqual(show(7), new Set([waiting[1], waiting[2], ...held[0]]));
+assert.deepEqual(show(0), new Set(waiting));
 console.log('Terrain coverage passed');

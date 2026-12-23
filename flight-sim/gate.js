@@ -71,6 +71,7 @@ export class Gate {
       program.getUniforms(); // three.js checks the program and lists what it takes
       this.spent += this.now() - start;
       this.fresh++;
+      this.latest = start; // when the latest new one was used, for the report in losses.js
       this.used.add(program);
     }
     this.shown.add(material);

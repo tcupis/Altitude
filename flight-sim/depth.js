@@ -53,13 +53,18 @@ T.ShaderChunk.depth_frag = T.ShaderLib.depth.fragmentShader = DEPTH_SHADER.repla
 );
 if (T.ShaderLib.depth.fragmentShader === DEPTH_SHADER) console.warn('Shadow depth is unavailable in this three.js build');
 
+// The browser gives no graphics. The message says why, in its own words.
+export class NoGraphics extends Error {}
+
 // ?logdepth forces the older format, for testing.
 // first: called with the bare context, before the renderer takes it over.
 export function createRenderer(canvas, first) {
   // Only one full-screen picture is ever drawn to the canvas itself, so it needs
   // neither antialiasing nor depth of its own.
+  let words = 'WebGL 2 is not available';
+  canvas.addEventListener('webglcontextcreationerror', (e) => (words = e.statusMessage || words), { once: true });
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
-  if (!gl) throw new Error('WebGL 2 is not available');
+  if (!gl || gl.isContextLost()) throw new NoGraphics(words);
   const memory = new GpuMemory(gl);
   canvas.addEventListener('webglcontextlost', () => memory.lost());
   first?.(gl);
