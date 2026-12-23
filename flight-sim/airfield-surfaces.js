@@ -3,6 +3,7 @@ import * as T from 'three';
 import { patch } from './pavement.js';
 import { KIND } from './geo/airfield.js';
 import { terrainUniforms } from './terrain-material.js';
+import { easel, finished } from './pictures.js';
 
 // Far away the terrain is drawn with a coarser mesh. Lift paving clear of it, but
 // never by enough to show from low down.
@@ -76,10 +77,7 @@ const GLYPHS = '0123456789LRC';
 let sheet;
 function glyphSheet() {
   if (sheet) return sheet;
-  const c = document.createElement('canvas');
-  c.width = 128 * GLYPHS.length;
-  c.height = 384;
-  const ctx = c.getContext('2d');
+  const ctx = easel(128 * GLYPHS.length, 384);
   ctx.fillStyle = '#fff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
@@ -92,8 +90,9 @@ function glyphSheet() {
     ctx.fillText(g, (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2, 0);
     ctx.restore();
   });
-  const map = new T.CanvasTexture(c);
+  const map = new T.CanvasTexture(ctx.canvas);
   map.anisotropy = 16;
+  finished(map);
   const m = new T.MeshStandardMaterial({ map, color: 0xb4b4ae, roughness: 0.9, transparent: true, depthWrite: false });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uSnow = terrainUniforms.uSnow;

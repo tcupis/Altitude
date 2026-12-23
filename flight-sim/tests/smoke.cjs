@@ -46,6 +46,24 @@ const server = http.createServer((req, res) => {
   const frames = (page, n) => page.evaluate((n) => (window.until = sim.frames + n), n).then(() => page.waitForFunction(() => sim.frames >= until));
   try {
     let page;
+    // Count what is drawn in the cloud weather map, which is made once on the GPU.
+    const drawn = () => page.evaluate(() => {
+      const target = sim.view.atmos.weatherTarget, data = new Uint8Array(64 * 64 * 4);
+      sim.view.r.readRenderTargetPixels(target, 0, 0, 64, 64, data);
+      return data.filter(Boolean).length;
+    });
+    // The spread of brightness over the picture: an empty or black one has none.
+    const contrast = async () => {
+      const shot = (await page.locator('canvas').first().screenshot()).toString('base64');
+      return page.evaluate(async (shot) => {
+        const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + shot)).blob()),
+          c = new OffscreenCanvas(64, 40).getContext('2d');
+        c.drawImage(image, 0, 0, 64, 40);
+        const light = [...c.getImageData(0, 0, 64, 40).data].filter((_, i) => i % 4 === 1),
+          mean = light.reduce((a, b) => a + b) / light.length;
+        return Math.sqrt(light.reduce((a, b) => a + (b - mean) ** 2, 0) / light.length);
+      }, shot);
+    };
     await step('a failed airport download says so, and can be repeated', async () => {
       refuse = (url) => /airports-\w+\.json/.test(url.pathname);
       page = await visit();
@@ -71,6 +89,22 @@ const server = http.createServer((req, res) => {
       await frames(page, 3);
       assert.equal(await page.evaluate(() => sim.halted || sim.modal.open || false), false);
     });
+    await step('a graphics card that cannot keep up gets less to do', async () => {
+      const now = await page.evaluate(() => {
+        sim.setGraphicsMode('0');
+        sim.view.autoScale = true;
+        for (let i = 0; i < 12; i++) sim.pace(900);
+        sim.view.autoScale = false;
+        const now = { profile: sim.view.frame.profile.id, saved: localStorage.getItem('altitudeGraphicsQuality'), scale: sim.view.scale, said: document.getElementById('toast').textContent };
+        sim.view.scale = 0.3;
+        sim.view.resize();
+        return now;
+      });
+      assert.match(now.said, /cannot keep up/);
+      assert.ok(now.scale <= 0.6);
+      assert.equal(now.profile, 'minimum');
+      assert.equal(now.saved, '0', 'the choice returns on the next visit');
+    });
     await step('lasting errors stop the flight with a message', async () => {
       await page.evaluate(() => { const v = sim.view, draw = v.render; v.render = () => { throw new Error('test fault'); }; window.mend = () => (v.render = draw); });
       await page.waitForFunction(() => sim.modal.open && sim.panels.name === 'fault');
@@ -81,24 +115,6 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.evaluate(() => sim.modal.open || sim.paused || Boolean(sim.halted)), false);
     });
     await step('lost graphics come back complete', async () => {
-      // Count what is drawn in the cloud weather map, which is made once on the GPU.
-      const drawn = () => page.evaluate(() => {
-        const target = sim.view.atmos.weatherTarget, data = new Uint8Array(64 * 64 * 4);
-        sim.view.r.readRenderTargetPixels(target, 0, 0, 64, 64, data);
-        return data.filter(Boolean).length;
-      });
-      // The spread of brightness over the picture: an empty or black one has none.
-      const contrast = async () => {
-        const shot = (await page.locator('canvas').first().screenshot()).toString('base64');
-        return page.evaluate(async (shot) => {
-          const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + shot)).blob()),
-            c = new OffscreenCanvas(64, 40).getContext('2d');
-          c.drawImage(image, 0, 0, 64, 40);
-          const light = [...c.getImageData(0, 0, 64, 40).data].filter((_, i) => i % 4 === 1),
-            mean = light.reduce((a, b) => a + b) / light.length;
-          return Math.sqrt(light.reduce((a, b) => a + (b - mean) ** 2, 0) / light.length);
-        }, shot);
-      };
       const before = await drawn(),
         spread = await contrast();
       assert.ok(before > 1000);
@@ -115,6 +131,29 @@ const server = http.createServer((req, res) => {
       const after = await contrast();
       assert.ok(spread > 10 && Math.abs(after - spread) < spread * 0.4, `picture ${spread.toFixed(1)} -> ${after.toFixed(1)}`);
       if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'restored.png') });
+    });
+    await step('a crash of the graphics process costs one quality level, not the flight', async () => {
+      await page.evaluate(() => { sim.view.autoScale = false; sim.view.scale = 0.3; sim.setGraphicsMode('0'); });
+      await page.waitForFunction(() => !sim.view.stale);
+      const before = await contrast(), time = await page.evaluate(() => sim.flight.time);
+      await (await browser.newBrowserCDPSession()).send('Browser.crashGpuProcess');
+      await page.waitForFunction(() => sim.panels.name === 'graphics' && sim.paused);
+      await page.waitForFunction(() => sim.panels.name === 'pause' && !sim.view.lost);
+      const now = await page.evaluate(() => ({
+        profile: sim.view.frame.profile.id, saved: localStorage.getItem('altitudeGraphicsQuality'), said: document.getElementById('content').innerText,
+        report: sim.losses.report(), memory: sim.view.r.memory.megabytes(), time: sim.flight.time,
+      }));
+      assert.equal(now.profile, 'minimum');
+      assert.equal(now.saved, 'minimum', 'remembered, because it is the second loss');
+      assert.match(now.said, /Quality is now Minimum/);
+      assert.match(now.report, /\n2\. .*\n.*Performance[^]*Back after \d[^]*Quality lowered to Minimum\n1\. /);
+      assert.ok(now.memory.textures + now.memory.buffers < 180, `${now.memory.textures + now.memory.buffers} MB of scenery and aircraft`);
+      assert.ok(Math.abs(now.time - time) < 3, 'the flight waited');
+      await page.click('#done');
+      await frames(page, 4);
+      const after = await contrast();
+      assert.ok(before > 10 && Math.abs(after - before) < before * 0.4, `picture ${before.toFixed(1)} -> ${after.toFixed(1)}`);
+      if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'crashed.png') });
     });
     let left;
     await step('settings and the flight survive a reload', async () => {
@@ -170,6 +209,51 @@ const server = http.createServer((req, res) => {
         return { first: await first, dead, second: await Promise.race([ask(), new Promise((r) => setTimeout(r, 30000, 'silent'))]) };
       });
       assert.ok(answer.dead && answer.first === 'test fault' && answer.second !== 'silent', JSON.stringify(answer));
+    });
+    await step('a phone flies by thumb and by tilt', async () => {
+      await page.close();
+      const phone = await browser.newContext({ viewport: { width: 740, height: 360 }, hasTouch: true, isMobile: true });
+      await phone.route('**/*', (route) => (new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort()));
+      page = await phone.newPage();
+      page.setDefaultTimeout(60000);
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.goto(base);
+      await page.waitForFunction(() => window.sim?.view.active?.imported && sim.frames > 2);
+      await page.evaluate(() => { sim.view.autoScale = false; sim.view.scale = 0.3; sim.view.resize(); });
+      await page.tap('#launch');
+      await page.waitForFunction(() => sim.playing && !sim.staging);
+      // Every control is on the screen, and none covers another.
+      const clash = await page.evaluate(() => {
+        const boxes = ['#where', '#hud', '#tools', '#hints', '#stick', '#rudder', '#levers', '#power'].map((q) => [q, document.querySelector(q).getBoundingClientRect()]);
+        return boxes.flatMap(([a, r], i) => [
+          ...(r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight || !r.width ? [a + ' is cut off'] : []),
+          ...boxes.slice(i + 1).filter(([, q]) => r.left < q.right - 1 && q.left < r.right - 1 && r.top < q.bottom - 1 && q.top < r.bottom - 1).map(([b]) => a + ' covers ' + b),
+        ]);
+      });
+      assert.deepEqual(clash, []);
+      // Two thumbs at once: stick and power.
+      const at = (q, x, y) => page.evaluate(([q, x, y]) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + r.width * x, y: r.y + r.height * y }; }, [q, x, y]);
+      const hands = await phone.newCDPSession(page);
+      const stick = { ...(await at('#stick', 0.95, 0.5)), id: 1 }, power = { ...(await at('#power', 0.5, 0.02)), id: 2 };
+      await hands.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [stick, power] });
+      await page.waitForFunction(() => sim.input.analog.roll > 0.5 && sim.input.throttle === 1);
+      await hands.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForFunction(() => Math.abs(sim.input.analog.roll) < 0.1);
+      assert.equal(await page.evaluate(() => sim.input.throttle), 1, 'power stays where it was put');
+      // The sensor answers, so tilt takes over from the stick.
+      const tilt = (beta, gamma) => page.evaluate(([beta, gamma]) => {
+        window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta, gamma }));
+      }, [beta, gamma]);
+      const grip = await page.evaluate(() => (screen.orientation.angle === 90 ? [0, -45] : screen.orientation.angle === 270 ? [0, 45] : [45, 0]));
+      await tilt(...grip);
+      await page.waitForFunction(() => sim.touch.tilting && sim.touch.level.lean !== null);
+      assert.ok(Math.abs(await page.evaluate(() => sim.touch.read(sim.s).roll)) < 0.01, 'the first grip counts as level');
+      await tilt(grip[0] + (grip[1] ? 25 : 0), grip[1] || 25);
+      const banked = await page.evaluate(() => sim.touch.read(sim.s));
+      assert.ok(Math.abs(banked.roll) > 0.3, 'tilting banks');
+      assert.deepEqual(await page.evaluate(() => { const { pitch, roll } = sim.touch.read({ ap: true }); return [pitch, roll]; }), [0, 0], 'the autopilot is not disturbed');
+      if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'phone.png') });
+      await phone.close();
     });
     assert.deepEqual(errors, []);
     console.log('Browser checks passed.');

@@ -1,9 +1,11 @@
 import { readyCoverage } from './geo/coverage.js';
+import { forget } from './geo/keep.js';
 import { sceneryDetails } from './geo/streaming.js';
 import { terrainArrays } from './geo/terrain-mesh.js';
 import { decodeLevel } from './geo/compress.js';
 import * as THREE from 'three';
 import { LAYER } from './depth.js';
+import { canvases, easel } from './pictures.js';
 import {
   AIRPORT,
   RADIUS,
@@ -24,7 +26,7 @@ export const SCENERY_ATTRIBUTION =
   '© OpenStreetMap contributors · OpenFreeMap · © OpenMapTiles · Elevation: Mapzen/AWS Terrain Tiles · ' +
   'Imagery: Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016 and 2025) · ' +
   'Aerial photos: USGS/USDA NAIP, IGN France, PNOA scne.es, swisstopo, Beeldmateriaal.nl/PDOK';
-const CACHE_LIMIT = 156;
+const HELD = 64; // tiles that may stay on show for want of a wider one
 
 function terrainGeometry({ positions, normals, uv, index, sphere }) {
   const geometry = new THREE.BufferGeometry();
@@ -123,6 +125,8 @@ export class World {
     this.selectionAltitude = -Infinity;
     this.imagery = 'enhanced';
     this.tick = 0;
+    this.thrift = 1; // how far detailed scenery reaches, as a share of the usual distance
+    this.thriftTime = 0;
     this.stats = 'Scenery preparing';
     this.fallbackMaterial = makeFallbackMaterial();
     this.wanted = new Set();
@@ -279,11 +283,11 @@ export class World {
     const radius = clamp((horizon + 48000) * weatherScale, 30000, 620000);
     const rootZ = clamp(Math.floor(Math.log2(scale / radius)), 3, 8);
     const maxZ = quality === 0 ? 13 : 14;
-    const lod = quality === 2 ? 1.5 : quality === 1 ? 2.15 : 2.7;
+    const lod = (quality === 2 ? 1.5 : quality === 1 ? 2.15 : 2.7) / this.thrift;
     // Bound the extra ring by local Mercator tile width near the poles.
     const unit = Math.min(1, scale / (8192 * 3000));
-    const far = [5400,7900,11200][quality] * unit * weatherScale;
-    const near = [0,2200,3100][quality] * unit * weatherScale;
+    const far = [5400,7900,11200][quality] * unit * weatherScale * this.thrift;
+    const near = [0,2200,3100][quality] * unit * weatherScale * this.thrift;
     this.targetRange = far;
     this.range ??= far;
     const heading = frame.heading * RAD;
@@ -314,6 +318,8 @@ export class World {
       const tile = this.tiles.get(key) || this.createTile(z, x, y);
       newVisible.add(key);
       tile.lastUsed = this.tick;
+      tile.distance = distance;
+      tile.holds = 0;
       if (this.workers.length && !tile.pending && (!tile.attempted || performance.now() >= tile.retryAt)) {
         const east = (unwrappedX + .5 - ox) * span, south = (y + .5 - oy) * span;
         const ahead = east * eastward - south * northward;
@@ -329,9 +335,18 @@ export class World {
     for (let j = -count; j <= count; j++) {
       for (let i = -count; i <= count; i++) visit(rootZ, Math.floor(ox) + i, Math.floor(oy) + j);
     }
+    // Finer tiles stay on show until the wider one that replaces them has loaded. The more
+    // of them wait for it, the sooner it has its turn.
+    for (const key of this.visible) {
+      let { z, x, y } = this.tiles.get(key);
+      while (z > 3 && !newVisible.has(tileKey(z, x, y))) z--, (x >>= 1), (y >>= 1);
+      const tile = this.tiles.get(tileKey(z, x, y));
+      if (tile && tile.key !== key) tile.holds++;
+    }
+    const urgency = ({ tile, priority }) => priority - tile.holds * 700;
     this.wanted = newVisible;
     this.updateCoverage();
-    this.queue = nextQueue.sort((a, b) => a.priority - b.priority).map((item) => item.tile);
+    this.queue = nextQueue.sort((a, b) => urgency(a) - urgency(b)).map((item) => item.tile);
     this.selectionLat = frame.lat;
     this.selectionLon = frame.lon;
     this.selectionAltitude = frame.alt;
@@ -364,7 +379,7 @@ export class World {
   }
 
   updateCoverage() {
-    const next = readyCoverage(this.wanted, this.visible, this.tiles, this.imagery);
+    const next = readyCoverage(this.wanted, this.visible, this.tiles, this.imagery, HELD * this.thrift ** 2);
     if (next.size === this.visible.size) {
       let same = true;
       for (const key of next) if (!this.visible.has(key)) { same = false; break; }
@@ -580,18 +595,18 @@ export class World {
     return [...this.visible].map((key) => this.tiles.get(key)).filter((t) => t.sea && t.material);
   }
 
-  // The tile's colour picture as something a plain canvas can draw.
-  picture(tile) {
+  // The tile's colour picture as something a plain canvas can draw, about as wide as asked.
+  picture(tile, width) {
     const map = tile.material?.map;
     if (!map) return null;
     if (!map.isCompressedTexture) return map.image?.width ? map.image : null;
-    if (map.userData.picture) return map.userData.picture;
-    const level = map.mipmaps[Math.min(1, map.mipmaps.length - 1)],
-      canvas = document.createElement('canvas');
-    canvas.width = level.width;
-    canvas.height = level.height;
-    canvas.getContext('2d').putImageData(new ImageData(decodeLevel(level), level.width, level.height), 0, 0);
-    return (map.userData.picture = canvas);
+    const kept = map.userData,
+      level = map.mipmaps.findLast((m) => m.width >= Math.min(width, 512)) ?? map.mipmaps[0];
+    if (kept.picture?.width === level.width && kept.epoch === canvases.epoch) return kept.picture;
+    const ctx = easel(level.width, level.height);
+    ctx.putImageData(new ImageData(decodeLevel(level), level.width, level.height), 0, 0);
+    kept.epoch = canvases.epoch;
+    return (kept.picture = ctx.canvas);
   }
 
   disposeTexture(tile, keepMap = false) {
@@ -711,15 +726,7 @@ export class World {
       this.root.remove(tile.group);
       this.retiring.delete(tile);
     }
-    const limit = Math.max(CACHE_LIMIT, this.wanted.size + 16);
-    if (this.tiles.size > limit && (this.tick % 15 === 0 || this.tiles.size > limit + 32)) {
-      const sampled = new Set([...this.blending.values()].flat());
-      const stale = [...this.tiles.values()]
-        .filter((tile) => !this.visible.has(tile.key) && !this.wanted.has(tile.key) && !this.retiring.has(tile) && !sampled.has(tile) && !tile.pending)
-        .sort((a, b) => a.lastUsed - b.lastUsed);
-      const remove = Math.min(stale.length, this.tiles.size - limit, 8);
-      for (let i = 0; i < remove; i++) this.disposeTile(stale[i]);
-    }
+    forget(this, frame.room ?? 1);
     this.stats =
       `${terrain}/${this.visible.size} DEM · ${mapped} map · ${buildings} bldgs · ${trees} trees` +
       (this.jobs.size || this.queue.length ? ' · streaming' : this.workers.length ? '' : ' · fallback');

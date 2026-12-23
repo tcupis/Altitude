@@ -107,7 +107,9 @@ export class Atmosphere {
     // The world is composed without multisampling: its edges are already resolved.
     // Only the cockpit, drawn over it, needs a multisampled target and depth.
     this.composed = hdrTarget();
-    this.hdr = hdrTarget({ depthBuffer: true, samples: 4 });
+    this.hdr = hdrTarget({ depthBuffer: true, samples: 4, resolveDepthBuffer: false });
+    this.speck = hdrTarget();
+    this.speck.setSize(4, 4);
     this.vapour = new T.Scene();
     this.chain = Array.from({ length: LEVELS }, () => hdrTarget());
     this.lut = new T.WebGLRenderTarget(4, 1, { type: T.HalfFloatType, depthBuffer: false });
@@ -311,19 +313,44 @@ export class Atmosphere {
     this.envSun = new T.Vector3(0, -1, 0);
     this.envKey = '';
     this.envTime = -1e9;
-    // Compile the heavy programs in parallel where the browser supports it;
-    // the first draw waits only for whatever is still compiling.
-    this.compiled = Promise.all(
-      [this.noiseMesh, this.lutPass, this.skyViewPass, this.apPass, this.sky, this.resolve, this.opticsPass, this.shadowPass, this.volumePass,
-        this.final, this.meterPass, this.resolvedCopy, this.copy, this.down, this.up, this.out, this.envScene,
-        this.temporal.mesh, new T.Mesh(this.temporal.geometry, this.temporal.sharpMaterial)].map((o) =>
-        renderer.compileAsync ? renderer.compileAsync(o, this.flat) : null,
-      ),
-    ).catch(() => {});
+    this.restored();
+    this.warm();
   }
-  // Generates the cloud noise volume and the weather map on the GPU.
+  // Has the browser compile every full-screen program, in parallel where it can.
+  warm() {
+    const { r, temporal } = this, saved = r.getRenderTarget();
+    this.queue = [this.noiseMesh, this.lutPass, this.skyViewPass, this.apPass, this.sky, this.resolve, this.opticsPass, this.shadowPass, this.volumePass,
+      this.final, this.meterPass, this.resolvedCopy, this.copy, this.down, this.up, this.envScene,
+      new T.Mesh(temporal.geometry, temporal.material), new T.Mesh(temporal.geometry, temporal.sharpMaterial)];
+    // three.js writes one program for the screen and another for pictures that stay on the
+    // card. Only the last pass draws to the screen; compiling the others for it is no use.
+    r.setRenderTarget(this.speck);
+    for (const o of this.queue) r.compile(o, this.flat);
+    r.setRenderTarget(null);
+    r.compile(this.out, this.flat);
+    r.setRenderTarget(saved);
+  }
+  // Gets ready what the first picture takes, a little per frame, so that neither the page nor
+  // the browser's graphics process is held up. Nothing can be drawn until this returns true.
+  prepare() {
+    if (this.prepared) return true;
+    const { r } = this, saved = r.getRenderTarget();
+    if (!this.queue) this.warm();
+    // Many drivers finish a program only when it is first drawn with. A few pixels will do.
+    while (this.queue.length) {
+      const before = r.gate.refused;
+      r.setRenderTarget(this.speck);
+      r.render(this.queue[0], this.flat);
+      if (r.gate.refused > before) break;
+      this.queue.shift();
+    }
+    const last = r.properties.get(this.out.material).currentProgram;
+    this.prepared = !this.queue.length && last.isReady() && this.generateNoise();
+    r.setRenderTarget(saved);
+    return this.prepared;
+  }
   // Targets for the cloud noise volume and the weather map, and the program
-  // that fills them on the first draw.
+  // that fills them before the first picture.
   noiseTargets() {
     const field = new T.WebGL3DRenderTarget(NOISE, NOISE, NOISE, { depthBuffer: false });
     const weather = new T.WebGLRenderTarget(512, 512, { depthBuffer: false });
@@ -343,24 +370,26 @@ export class Atmosphere {
         depthWrite: false,
       }),
     );
-    this.noiseStale = true;
     this.fieldTarget = field;
     this.weatherTarget = weather;
     return { field: field.texture, weather: weather.texture };
   }
-  // Generates the noise on the GPU, one layer of the volume per draw.
+  // Generates the noise on the GPU, one layer of the volume per draw and a few per frame.
+  // Returns whether it is complete.
   generateNoise() {
     const { r, noiseU: u, noiseMesh: mesh, fieldTarget: field, weatherTarget: weather } = this;
-    const started = performance.now();
-    r.setRenderTarget(weather);
-    u.flatMap.value = true;
-    r.render(mesh, this.flat);
-    u.flatMap.value = false;
-    for (let z = 0; z < NOISE; z++) {
-      u.slice.value = (z + 0.5) / NOISE;
-      r.setRenderTarget(field, z);
+    if (!this.layer) {
+      r.setRenderTarget(weather);
+      u.flatMap.value = true;
+      r.render(mesh, this.flat);
+      u.flatMap.value = false;
+    }
+    for (const last = this.layer + 16; this.layer < last; this.layer++) {
+      u.slice.value = (this.layer + 0.5) / NOISE;
+      r.setRenderTarget(field, this.layer);
       r.render(mesh, this.flat);
     }
+    if (this.layer < NOISE) return false;
     // Mipmaps for distant clouds: the render target's texture is mutable, so
     // the chain can be generated in place after the layers are written.
     const gl = r.getContext(),
@@ -372,15 +401,16 @@ export class Atmosphere {
       r.state.unbindTexture();
       field.texture.minFilter = T.LinearMipmapLinearFilter;
     }
-    // Released once the parallel compile has stopped polling the program.
-    this.compiled.then(() => mesh.material.dispose());
-    this.noiseStale = false;
-    this.noiseTime = performance.now() - started;
+    mesh.material.dispose();
+    return true;
   }
-  // The graphics context came back empty. Everything kept from one frame to the next has
-  // to be drawn again: noise, sky tables, reflections, and the cloud and picture histories.
+  // The graphics context is empty. Everything kept from one frame to the next has to be
+  // drawn: noise, sky tables, reflections, and the cloud and picture histories.
   restored() {
-    this.noiseStale = true;
+    this.prepared = false;
+    this.queue = null;
+    this.layer = 0;
+    this.unfiltered = true;
     this.lastTableInputs.fill(NaN);
     this.envKey = '';
     this.envClear = false;
@@ -390,17 +420,30 @@ export class Atmosphere {
     this.cloudLight.restored();
     this.temporal.valid = false;
   }
+  // Gives back what only the view from the flight deck needs.
+  release() {
+    this.hdr.dispose();
+    this.behind.dispose();
+  }
   get environment() {
-    return this.envTarget?.texture ?? null;
+    return this.unfiltered ? null : this.envTarget.texture;
+  }
+  // Blurs the finished cube for rough surfaces. The first time its programs may not be ready.
+  filter() {
+    const { gate } = this.r, before = gate.refused;
+    this.envTarget = this.pmrem.fromCubemap(this.cube.texture, this.envTarget);
+    this.unfiltered = gate.refused > before;
   }
   refreshEnvironment(frame, preview) {
+    if (this.unfiltered && this.envKey && !this.nextFace) return this.filter();
     const local = frame.reflectScene;
     const key = frame.weather + (preview ? 'p' : local ? 'local' : 'sky');
     const age = frame.time - this.envTime;
     const distanceSq = local && key === this.envKey
       ? this.probePosition(frame).sub(this.probeOffset.set(0,frame.alt,0)).lengthSq() : Infinity;
     // One face of the cube every other frame.
-    if (this.nextFace && age >= 0 && distanceSq < 500 ** 2) return this.frames % (frame.trims?.reflections ? 3 : 2) ? undefined : this.captureFace(frame);
+    if (this.nextFace && age >= 0 && distanceSq < 500 ** 2)
+      return !this.unfiltered && this.frames % (frame.trims?.reflections ? 3 : 2) ? undefined : this.captureFace(frame);
     this.nextFace = 0;
     const patience = [1.1, 2, 3.5][frame.trims?.reflections ?? 0]; // by the frame-rate guard
     const moved = local ? age > patience && distanceSq > Math.max(35,frame.alt*.16) ** 2
@@ -441,7 +484,7 @@ export class Atmosphere {
     this.cubeCam.update(this.r, this.envScene);
     this.u.preview.value = preview;
     this.r.autoClear = autoClear;
-    this.envTarget = this.pmrem.fromCubemap(this.cube.texture, this.envTarget);
+    this.filter();
   }
   probePosition(frame) {
     const p = this.probeOrigin;
@@ -465,7 +508,7 @@ export class Atmosphere {
     this.r.setRenderTarget(null);
     if (this.nextFace < 6) return;
     this.nextFace = 0;
-    this.envTarget = this.pmrem.fromCubemap(this.cube.texture, this.envTarget);
+    this.filter();
   }
   // One stationary channel per flash. Return strokes reuse its branches and
   // produce a single thunder event even when the camera moves between pulses.
@@ -595,13 +638,13 @@ export class Atmosphere {
   // overlay is a [scene, camera] pair drawn over the composed image (the cockpit).
   draw(camera, scenes, frame, preview, overlay, scenery) {
     const { r, u, land, cloud, hdr } = this;
-    if (this.noiseStale) this.generateNoise();
     const { width: outputWidth, height: outputHeight } = r.domElement;
     const w = frame.worldWidth, h = frame.worldHeight;
     // The temporal filter smooths the world's edges by itself. The cockpit is drawn over
     // its result, and still needs samples of its own.
     const steady = !preview && frame.temporal && this.temporal.supported;
-    const msaa = frame.multisampling && frame.profile.msaa ? 4 : 0, samples = steady ? 0 : msaa;
+    // Small pixels hide the difference between four samples and two, which take half the memory.
+    const msaa = frame.multisampling && frame.profile.msaa ? (outputWidth * outputHeight > 5e6 ? 2 : 4) : 0, samples = steady ? 0 : msaa;
     for (const [t, n] of [[land, samples], [hdr, msaa]]) {
       if (t.samples === n) continue;
       t.dispose();
@@ -735,6 +778,9 @@ export class Atmosphere {
     frame.timer?.mark('reflections');
     this.updateAtmosphereTables();
     this.refreshEnvironment(frame, preview);
+    // The first picture waits for the light of the sky. Without it every material would be
+    // compiled for a scene without reflections first, and then again.
+    if (!frame.lit) return frame.hold(true);
     this.temporal.begin(camera,frame,w,h,steady,outputWidth,outputHeight);
     u.jitterUV.value.copy(this.temporal.jitterUV);
     u.groundMSL.value=frame.groundMSL??0;
@@ -759,6 +805,16 @@ export class Atmosphere {
     } finally {
       land.deferResolve = false;
       if (!preview) scenery.restoreDetails();
+    }
+    // With much still missing this picture will not be shown. Everything in it has had its
+    // turn, and the costly passes can wait.
+    if (frame.settling && r.gate.refused) {
+      if (overlay) {
+        r.setRenderTarget(hdr);
+        r.render(overlay[0], overlay[1]);
+      }
+      this.temporal.skip();
+      return frame.hold(true);
     }
     // Restart the cloud history after a cut: new size, weather or a jump.
     // In flight the conditions change continuously, whatever they are called.
@@ -848,6 +904,10 @@ export class Atmosphere {
       r.render(overlay[0], overlay[1]);
       picture = hdr;
     }
+    if (frame.hold()) {
+      this.temporal.skip();
+      return;
+    }
     // Adapt to the composed image. A lightning flash shouldn't cause the
     // entire scene to go dark on the following frame.
     const mu=this.mu, light=this.meterSun.copy(frame.sunDir).transformDirection(camera.matrixWorldInverse);
@@ -869,7 +929,7 @@ export class Atmosphere {
     this.ou.strength.value = bloom ? 0.045 : 0;
     r.setRenderTarget(null);
     r.clear();
-    r.render(this.out, this.flat);
+    r.gate.freely(() => r.render(this.out, this.flat));
   }
   bloom(src, w, h) {
     const { r, bu, chain } = this;

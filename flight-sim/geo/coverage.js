@@ -20,7 +20,10 @@ function descendants(keys, candidates, tiles) {
   return groups;
 }
 
-export function readyCoverage(wanted, visible, tiles, imagery) {
+// The tiles to show: the wanted ones, or what is on show in their place until they have loaded.
+// most: how many finer tiles may stay for want of a wider one. Loading can fall behind the
+// aircraft, and then the farthest go although there is no picture to follow them.
+export function readyCoverage(wanted, visible, tiles, imagery, most = Infinity) {
   const display = new Set(wanted);
   const incoming = descendants(wanted, visible, tiles);
   const outgoing = descendants(visible, wanted, tiles);
@@ -30,14 +33,15 @@ export function readyCoverage(wanted, visible, tiles, imagery) {
     for (const k of finer) display.delete(k);
     display.add(key);
   }
-  for (const [key, finer] of outgoing) {
+  for (const [key, finer] of [...outgoing].sort(([a], [b]) => tiles.get(a).distance - tiles.get(b).distance)) {
     const parent = tiles.get(key);
     if (parent.vector || !finer.some(k => tiles.get(k).vector)) continue;
     // At the edge of the old view only part of a parent may have been
     // selected. Never remove its fallback mesh for an incomplete footprint.
     let area = 0;
     for (const k of finer) area += 4 ** (parent.z - tiles.get(k).z);
-    if (area !== 1) continue;
+    if (area !== 1 || finer.length > most) continue;
+    most -= finer.length;
     display.delete(key);
     for (const k of finer) display.add(k);
   }

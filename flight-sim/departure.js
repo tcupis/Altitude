@@ -78,6 +78,7 @@ function prepare(game) {
   game.panels.close();
   game.sound.unlock();
   view.initWorld();
+  view.unload();
   view.world.clearings = (tile) => nav.clearings(tile);
   view.world.runwaysNear = (tile) => nav.runwaysNear(tile);
   view.frame.time = 0;
@@ -109,11 +110,13 @@ function enter(game, { gate, air, final }) {
   $('landing').hidden = true;
   game.onFinal = final;
   game.view.switchView(gate ? 1 : 0);
+  game.view.settle(8000);
   game.nextFault = game.flight.time + 120 + Math.random() * 480;
   game.savedAt = performance.now();
   $('menu').hidden = true;
   $('play').hidden = false;
-  $('identity').textContent = game.jet ? 'A380' : 'C172';
+  $('identity').textContent = game.jet ? 'A380' : 'Cessna 172';
+  game.touch.ready();
   $('launch').blur();
   game.last = performance.now();
   game.nav.solve(game.s);

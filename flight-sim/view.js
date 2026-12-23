@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { detectGraphicsQuality, profiles } from './graphics.js';
+import { detectGraphicsQuality, graphicsInfo, profiles } from './graphics.js';
 import { GpuTimer } from './gpu-timer.js';
 import { Ocean, NearSea } from './ocean.js';
 import { NearTrees } from './near-trees.js';
@@ -15,8 +15,11 @@ import { DEG, clamp, projector, offset, leg, cities } from './navigation.js';
 import { Landmarks } from './landmarks.js';
 import { loadModel } from './models.js';
 import { Contrails } from './contrails.js';
-import { WorldShadows } from './shadows.js';
+import { WorldShadows, shadowTarget } from './shadows.js';
 import { C172_EYE, fitCessna } from './cockpit-c172.js';
+import { canvases, easel, finished, packing, repaint } from './pictures.js';
+import { PAUSE } from './losses.js';
+import { Recovery } from './recovery.js';
 
 // The captain's eyes, 7.2 m above the ground and just behind the model's windscreen.
 const A380_EYE = [-0.55, -2.3, -33.2];
@@ -29,10 +32,9 @@ import { solarHour } from './cabin.js';
 const outlets = [[-25.73,-5.68,2.42],[-14.85,-6.74,-5.24],
   [14.85,-6.74,-5.24],[25.73,-5.68,2.42],[0,-.92,33.9]];
 const V = (...args) => new T.Vector3(...args);
+const LONGEST_HOLD = 8000; // milliseconds that a picture may stand still for missing parts
 function shadowMap(jet) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 512;
-  const ctx = canvas.getContext('2d');
+  const ctx = easel(512, 512);
   ctx.translate(256, 256);
   ctx.scale(5.9, 5.9);
   ctx.fillStyle = 'white';
@@ -75,7 +77,7 @@ function shadowMap(jet) {
         ctx.fillRect(x - 1.9, z - 3, 3.8, 8);
     ctx.restore();
   }
-  return new T.CanvasTexture(canvas);
+  return finished(new T.CanvasTexture(ctx.canvas));
 }
 export const views = ['Chase', 'Cockpit', 'Wing', 'Fly-by', 'Orbit'];
 // ambient scales the hemisphere fill: scenes lit by the sky environment map need less.
@@ -98,13 +100,19 @@ export class View {
   constructor(canvas, settings) {
     this.canvas = canvas;
     // Measured before three.js sets the context up its own way.
-    const r = (this.r = createRenderer(canvas, (gl) => (this.detectedQuality = detectGraphicsQuality(gl))));
+    const r = (this.r = createRenderer(canvas, (gl) => {
+      this.card = graphicsInfo(gl);
+      this.detectedQuality = detectGraphicsQuality(gl);
+    }));
+    this.recovery = new Recovery(r.getContext());
     r.autoClear = false;
     r.info.autoReset = false;
     r.toneMapping = T.ACESFilmicToneMapping;
     r.toneMappingExposure = 1;
     r.shadowMap.enabled = true;
     r.shadowMap.type = T.PCFSoftShadowMap;
+    packing.on = r.extensions.has('EXT_texture_compression_bptc');
+    canvases.blank = () => (this.stale = true); // a paused game shows its displays again
     this.timer = new GpuTimer(r.getContext());
     this.atmos = new Atmosphere(r);
     this.camera = new T.PerspectiveCamera(52, 1, NEAR, FAR);
@@ -159,33 +167,39 @@ export class View {
     this.index = 0;
     this.hit = new T.Raycaster();
     this.pointer = new T.Vector2();
-    this.frame = { time: 0, drift: V(), sunDir: V(), weather: 'scattered', sunDim: 0 };
+    this.frame = { time: 0, drift: V(), sunDir: V(), weather: 'scattered', sunDim: 0, hold: (now) => this.hold(now) };
+    this.settleFor = this.settleBy = this.heldSince = this.drawnAt = 0;
+    this.seenAt = Date.now(); // by the clock on the wall, which goes on while a computer sleeps
     this.planes = {};
     this.applyGraphics(settings);
-    window.addEventListener('resize', () => this.resize());
-    // Record what was loaded when the browser took the GPU away, for bug reports.
+    // Dragging a window's edge would have every picture made anew at each step, faster than
+    // the graphics card gives the old ones back. The browser stretches the last one meanwhile.
+    let settled;
+    window.addEventListener('resize', () => {
+      clearTimeout(settled);
+      settled = setTimeout(() => this.resize(), 160);
+    });
     canvas.addEventListener('webglcontextlost', () => {
       this.lost = true;
-      const w = this.world, m = r.info.memory;
-      console.warn('Altitude: WebGL context lost', {
-        textures: m.textures, geometries: m.geometries, scale: this.scale,
-        world: [this.frame.worldWidth, this.frame.worldHeight], quality: this.frame.quality,
-        scenery: w?.stats, tiles: w?.tiles.size, terrainTextures: w ? Math.round(w.textureBytes() / 2 ** 20) + ' MB' : null,
-      });
+      this.returning = false;
+      this.recovery.lost();
       this.onLost?.();
     });
     // three.js uploads textures and shapes again by itself. Pictures that were drawn on
     // the GPU are gone, and whatever keeps one has to draw it afresh.
     canvas.addEventListener('webglcontextrestored', () => {
       this.lost = false;
-      this.stale = true;
+      this.returning = true;
+      this.recovery.back();
+      this.settle(10000);
       this.timer.restored();
       this.atmos.restored();
       this.worldShadows?.restored();
       this.shadowKept.stale = true;
       this.ocean?.restored();
       this.nearSea?.restored();
-      this.onRestored?.();
+      this.windscreen.restored();
+      repaint();
     });
   }
   initWorld() {
@@ -260,6 +274,26 @@ export class View {
     this.showcase = 0;
     return this.importModel(this.active, type);
   }
+  // Gives back the graphics memory of the aircraft that stay behind. Their shapes and pictures
+  // are kept, and uploaded again when somebody picks them.
+  unload() {
+    for (const plane of Object.values(this.planes)) {
+      if (plane === this.active) continue;
+      const pictures = new Set();
+      for (const part of [plane.exterior, plane.cockpit]) {
+        part.traverse((o) => {
+          o.geometry?.dispose();
+          if (o.isInstancedMesh) o.dispose();
+          if (o.shadow?.map) {
+            o.shadow.map.dispose();
+            o.shadow.map = null;
+          }
+          for (const m of [o.material ?? []].flat()) for (const v of Object.values(m)) if (v?.isTexture && !v.isRenderTargetTexture) pictures.add(v);
+        });
+      }
+      for (const t of pictures) t.dispose();
+    }
+  }
   // Keep a single load promise per aircraft, including when switching types
   // during loading. A failed load can be retried by selecting the type again.
   importModel(active, type) {
@@ -274,6 +308,7 @@ export class View {
             }
             active.exterior.add(m.root);
             active.imported = m;
+            this.settle(4000);
             return m;
           } catch (error) {
             m.dispose();
@@ -298,7 +333,50 @@ export class View {
       for (let o = object; o; o = o.parent) if (o.userData.action) return o.userData.action;
     }
   }
+  // Something large is about to appear. Until all of it can be drawn the last picture stays,
+  // for ms at most.
+  settle(ms) {
+    this.settleFor = Math.max(this.settleFor, ms);
+    this.stale = true;
+  }
+  // What the graphics card was asked for when the browser took it away (losses.js).
+  figures() {
+    const { frame: f, canvas, world, timer } = this, { info, gate, memory } = this.r;
+    return {
+      card: this.card.name,
+      profile: f.profile.label,
+      size: [canvas.width, canvas.height],
+      world: [f.worldWidth, f.worldHeight],
+      scale: this.scale,
+      memory: memory.before,
+      programs: info.programs.length,
+      latest: gate.latest && Math.round(performance.now() - gate.latest),
+      aircraft: this.type,
+      tiles: world?.tiles.size,
+      reach: world?.thrift,
+      gpu: timer.reading && +timer.reading.total.toFixed(1),
+      idle: Date.now() - this.seenAt,
+      awake: this.wokeAt && Date.now() - this.wokeAt,
+      loading: this.holding,
+      hidden: document.hidden,
+    };
+  }
+  // Whether to leave the last picture up instead of showing one with holes in it. Later on
+  // only the absence of something that has been on show counts: new things may appear bit by bit.
+  hold(empty = false) {
+    const { gate } = this.r, now = performance.now();
+    if (empty || (now < this.settleBy ? gate.refused : gate.missing)) {
+      this.heldSince ||= now;
+      this.holding = empty || now - this.heldSince < LONGEST_HOLD;
+    } else {
+      this.holding = false;
+      this.heldSince = 0;
+      if (!gate.refused) this.settleBy = 0;
+    }
+    return this.holding;
+  }
   switchView(index) {
+    if (this.world) this.settle(2500);
     this.index = index;
     this.yaw = this.tilt = 0;
     // Rest the eyes a little lower in the Cessna, taking in the panel and the runway.
@@ -311,10 +389,23 @@ export class View {
       c = this.camera,
       jet = this.jet,
       plane = this.active.exterior;
+    const { gate } = this.r;
     this.r.info.reset();
+    gate.begin();
+    this.stale = false;
+    if (Date.now() - this.seenAt > PAUSE) this.wokeAt = Date.now();
+    this.seenAt = Date.now();
+    if (!this.atmos.prepare()) {
+      this.stale = this.holding = true;
+      return;
+    }
+    this.drawnAt = performance.now();
+    if (this.settleFor) {
+      this.settleBy = Math.max(this.settleBy, this.drawnAt + this.settleFor);
+      this.settleFor = 0;
+    }
     this.timer.begin();
     this.timer.mark('shadows');
-    this.stale = false;
     f.time += dt;
     Object.assign(f, {
       viewIndex: preview ? -1 : this.index,
@@ -387,6 +478,8 @@ export class View {
     this.model.environmentIntensity = 1.29 + .14*diffuse;
     if (this.active.fitted) this.active.fitted.deck.userData.daylight = clamp((f.sun - 0.05) * 1.6, 0, 1);
     const env = this.atmos.environment;
+    f.lit = Boolean(env);
+    f.settling = this.drawnAt < this.settleBy;
     // Reuse the last completed, filtered probe. The live cube being drawn
     // during scenery capture is a separate render target.
     f.waterEnvironment = !preview && f.reflections && f.quality > 0 ? env : null;
@@ -404,7 +497,7 @@ export class View {
     beam.target.position.set(0,-.105,-1).applyQuaternion(plane.quaternion).add(beam.position);
     let show = true;
     if (preview) {
-      const narrow = matchMedia('(max-width:790px),(max-aspect-ratio:9/10)').matches;
+      const narrow = matchMedia('(max-aspect-ratio:9/10)').matches;
       const setup = document.getElementById('setup').getBoundingClientRect();
       const fraction = narrow ? 0.5 : (setup.left / innerWidth) * (jet ? 0.47 : 0.52);
       c.fov = 37;
@@ -442,6 +535,8 @@ export class View {
       this.lastLocation.lat=s.lat;
       this.lastLocation.lon=s.lon;
       this.polar.visible = Math.abs(s.lat) > 83;
+      const { textures, buffers } = this.r.memory;
+      f.room = 1 - (textures + buffers) / (f.profile.memory * 2 ** 20);
       this.world.update(f, dt);
       this.airport.root.visible = Math.abs(s.lat - 51.47) < 0.43 && Math.abs(s.lon + 0.46) < 0.75;
       if (this.airport.root.visible) this.airport.update(f, dt);
@@ -458,9 +553,11 @@ export class View {
       if (this.nearTrees.update(f, ground, this.world, this.world.changed)) this.world.changed = true;
       // Drawn by a camera that sees nothing, apart from the picture that uses them.
       if (this.worldShadows.update(f, ground, this.world.changed, dt, (on) => this.world.castScenery(on))) {
+        const { refused } = gate;
         this.r.setRenderTarget(this.speck);
         this.r.render(this.scene, this.blind);
         this.r.setRenderTarget(null);
+        if (gate.refused > refused) this.worldShadows.redraw();
       }
       this.world.changed = false;
       // Skylight is also blocked right under the aircraft, in any weather.
@@ -565,6 +662,21 @@ export class View {
     if (!show) this.windscreen.paint(this.r);
     this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen], this.world);
     this.timer.end();
+    if (this.returning && !this.holding) {
+      this.returning = false;
+      this.onRestored?.();
+    }
+    if (gate.refused || this.holding) {
+      this.stale = true; // a paused game goes on drawing until the picture is complete
+      if (!show) (this.active.fitted?.deck ?? this.active.cockpit).userData.moved = true; // so are its shadows
+    }
+    // Leaving the flight deck for good gives back what only its picture needs.
+    if (!show) this.outsideSince = null;
+    else if ((this.outsideSince ??= f.time) !== Infinity && Math.abs(f.time - this.outsideSince) > 10) {
+      this.outsideSince = Infinity;
+      this.atmos.release();
+      this.windscreen.release();
+    }
     // Warm the fitted deck once the preview has its environment lighting.
     // Use the same HDR output format as flight, without allocating a cockpit target.
     if (preview && env && this.active.imported && !this.active.deckCompiled &&
@@ -728,14 +840,18 @@ export class View {
   // Fits the sun's shadow camera around the aircraft, draws the map, and lends it
   // to the ground below.
   shadowSetup(f, preview, s, show) {
+    // From inside only the shadow on the ground is in sight, and that is soft.
     const sun = this.model.sun,
-      size = f.shadows ? f.profile.shadow : 0,
+      size = !f.shadows ? 0 : show ? f.profile.shadow : Math.min(f.profile.shadow, 2048),
       on = Boolean(this.active.imported) && size > 0 && f.sun > 0.08 && f.sunDir.y > 0.02;
     if (!size && sun.shadow.map) {
       sun.shadow.map.dispose();
       sun.shadow.map = null;
     }
-    sun.castShadow = on;
+    // Night only fades the shadow out. A light that stops casting one would have every
+    // material of the aircraft compiled anew.
+    sun.castShadow = size > 0;
+    sun.shadow.intensity = on ? 1 : 0;
     if (!on) {
       this.worldShadows?.aircraft(sun, 0, 0);
       return;
@@ -782,11 +898,13 @@ export class View {
     if (kept.moving === 1.2) kept.pose = pose;
     if (kept.model !== this.active.imported || kept.map !== sh.map || !sh.map || kept.stale || radius > kept.radius || radius < kept.radius * .94 ||
         kept.aim.distanceToSquared(aim) > 6e-6 || s.wreck || kept.age > (kept.moving > 0 ? 0 : 1)) {
+      const { gate } = this.r, { refused } = gate;
+      if (!sh.map) shadowTarget(sh);
       sh.needsUpdate = true;
       this.r.setRenderTarget(this.speck);
       this.r.render(this.model, this.blind);
       this.r.setRenderTarget(null);
-      Object.assign(kept, { model: this.active.imported, map: sh.map, stale: false, radius, age: 0 });
+      Object.assign(kept, { model: this.active.imported, map: sh.map, stale: gate.refused > refused, radius, age: 0 });
       kept.aim.copy(aim);
       kept.matrix.copy(sh.matrix).multiply(plane.matrixWorld);
     } else sh.matrix.copy(kept.matrix).multiply(this.planeBack.copy(plane.matrixWorld).invert());

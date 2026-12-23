@@ -162,7 +162,7 @@ export class Ocean {
     if (this.drawn) this.wind.lerp(this.aim ??= new T.Vector2(), 0).addScaledVector(this.aim.set(x, y).sub(this.wind), 1 - Math.exp(-this.pending / 20));
     else this.wind.set(x, y);
     this.time += this.pending;
-    const { spectrum, butterfly, finish, r } = this, saved = r.getRenderTarget();
+    const { spectrum, butterfly, finish, r } = this, saved = r.getRenderTarget(), { refused } = r.gate;
     spectrum.uniforms.wind.value.copy(this.wind);
     spectrum.uniforms.time.value = this.time;
     let [from, to2] = this.work;
@@ -193,7 +193,7 @@ export class Ocean {
     }
     this.even = next;
     this.pending = 0;
-    this.drawn = true;
+    this.drawn = r.gate.refused === refused; // or start again once the programs are ready
     r.setRenderTarget(saved);
   }
   restored() {
@@ -310,10 +310,11 @@ export class NearSea {
         };
         this.scene.add(mesh);
       }
-      const saved = this.r.getRenderTarget();
+      const saved = this.r.getRenderTarget(), { refused } = this.r.gate;
       this.r.setRenderTarget(this.map);
       this.r.clear();
       this.r.render(this.scene, this.top);
+      if (this.r.gate.refused > refused) this.age = Infinity;
       this.r.setRenderTarget(saved);
       this.scene.clear();
     }

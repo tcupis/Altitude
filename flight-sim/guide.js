@@ -5,6 +5,25 @@ const kbd = (x) => '<kbd>' + x + '</kbd>';
 // Flight phases shown in the top bar and the guide card.
 export const phases = ['Start-up', 'Taxi', 'Takeoff', 'Climb', 'Cruise', 'Descent', 'Approach', 'Landing', 'Parked'];
 
+// Names of the failures, as the guide and the Systems panel show them.
+export const faultLabels = {
+  engine1: 'Engine 1',
+  engine2: 'Engine 2',
+  engine3: 'Engine 3',
+  engine4: 'Engine 4',
+  engineFire1: 'Engine fire',
+  fuel: 'Fuel loss',
+  hydraulic: 'Hydraulics',
+  green: 'Green circuit',
+  yellow: 'Yellow circuit',
+  pressurisation: 'Cabin pressure',
+  electrical: 'Electrical',
+  pitot: 'Pitot',
+  flaps: 'Flaps',
+  gear: 'Landing gear',
+  icing: 'Icing',
+};
+
 export function refusal(game, a) {
   const s = game.s,
     starting = /^start[1-4]?$/.test(a) && (a === 'start' ? !s.engineRunning.every(Boolean) : !s.engineRunning[a.slice(5) - 1]);
@@ -29,11 +48,14 @@ export function refusal(game, a) {
 
 export function guideStep(game) {
   const s = game.s,
-    vr = game.flight.spec.vr;
+    vr = game.flight.spec.vr,
+    // On a touch screen there are no keys to name.
+    touch = game.touch?.active,
+    steer = game.touch?.tilting ? 'tilt left or right' : 'move the stick left or right';
   if (game.shutdown)
     return [
       'Parked',
-      'Engines stopped. Open Systems to restart or ' + kbd('Esc') + ' to return to the menu.',
+      'Engines stopped. Restart them, or ' + (touch ? 'tap pause' : 'press ' + kbd('Esc')) + ' to return to the menu.',
       'ready',
       'Restart',
     ];
@@ -61,8 +83,8 @@ export function guideStep(game) {
   const failure = Object.keys(s.failures).find((k) => s.failures[k]);
   if (failure)
     return [
-      'Abnormal operation',
-      'Check ' + failure + ' in Systems. Maintain speed, isolate the failed equipment and plan a landing.',
+      'Something has failed',
+      (faultLabels[failure] || 'Equipment') + ' has failed. See Systems. Maintain speed, isolate the failed equipment and plan a landing.',
       'systems',
       'Inspect',
     ];
@@ -70,13 +92,15 @@ export function guideStep(game) {
     if (s.groundSpeed > 8)
       return [
         'Rollout',
-        'Reduce throttle and hold ' + kbd('Space') + ' for wheel brakes.' +
+        touch
+          ? 'Pull the power back and hold <b>Wheel brake</b>.' + (game.jet ? ' Reverse and speedbrake help you stop.' : '')
+          : 'Reduce throttle and hold ' + kbd('Space') + ' for wheel brakes.' +
           (game.jet ? ' Use ' + kbd('X') + ' for spoilers and ' + kbd('R') + ' for reverse.' : ''),
         'idle',
         'Idle power',
       ];
     if (!s.brake)
-      return ['Park', 'Taxi clear with ' + kbd('A') + ' ' + kbd('D') + ', reduce power and press ' + kbd('B') + ' to park.', 'brake', 'Set brake'];
+      return ['Park', touch ? 'Taxi clear of the runway, reduce power and set the parking brake.' : 'Taxi clear with ' + kbd('A') + ' ' + kbd('D') + ', reduce power and press ' + kbd('B') + ' to park.', 'brake', 'Set brake'];
     return ['Secure the aircraft', 'Shut down the engines and switch off power.', 'shutdown', 'Shut down'];
   }
   if (s.grounded) {
@@ -99,7 +123,7 @@ export function guideStep(game) {
     if (!s.engineRunning.every(Boolean))
       return s.engineStarting.some(Boolean)
         ? ['Starting engines', 'Monitor engine speed until it stabilises.']
-        : ['Engine start', 'Press ' + kbd('E') + ' to start the engines.', 'start', 'Start'];
+        : ['Engine start', touch ? 'Everything is ready. Start the engines.' : 'Press ' + kbd('E') + ' to start the engines.', 'start', 'Start'];
     if (!s.alternator)
       return ['Generator', 'Connect engine-driven electrical power.', 'alternator', 'Connect'];
     if (game.jet && !s.bleed)
@@ -110,7 +134,7 @@ export function guideStep(game) {
     if (s.brake)
       return [
         'Parking brake',
-        'Press ' + kbd('B') + ' to release the parking brake. ' + kbd('C') + ' changes camera.',
+        touch ? 'You are ready to go. Release the parking brake.' : 'Press ' + kbd('B') + ' to release the parking brake. ' + kbd('C') + ' changes camera.',
         'brake',
         'Release brake',
       ];
@@ -118,21 +142,21 @@ export function guideStep(game) {
       return [
         'Taxi to ' + game.taxiTo,
         game.taxi.auto
-          ? 'Following the blue arrows. Press ' + kbd('A') + ' ' + kbd('D') + ' or ' + kbd('Space') + ' to take control.'
-          : 'Follow the blue arrows. ' + kbd('W') + ' ' + kbd('S') + ' power, ' + kbd('A') + ' ' + kbd('D') + ' steer, ' + kbd('Space') + ' brake.',
+          ? touch ? 'Following the blue arrows for you.' : 'Following the blue arrows. Press ' + kbd('A') + ' ' + kbd('D') + ' or ' + kbd('Space') + ' to take control.'
+          : touch ? 'Follow the blue arrows. Add a little power and ' + steer + ' to turn.' : 'Follow the blue arrows. ' + kbd('W') + ' ' + kbd('S') + ' power, ' + kbd('A') + ' ' + kbd('D') + ' steer, ' + kbd('Space') + ' brake.',
         'taxi',
         game.taxi.auto ? 'Take control' : 'Assist taxi',
       ];
     if (game.jet && s.flapTarget < 15)
-      return ['Takeoff flaps', 'Press ' + kbd('F') + ' to select 15° for takeoff.', 'flapsDown', 'Extend flaps'];
+      return ['Takeoff flaps', touch ? 'Set 15° of flap for takeoff.' : 'Press ' + kbd('F') + ' to select 15° for takeoff.', 'flapsDown', 'Extend flaps'];
     if (s.ias < vr - 3)
       return [
         'Takeoff roll',
-        'Hold ' + kbd('W') + ' for full power. Keep straight with ' + kbd('A') + ' ' + kbd('D') + '. Rotate at ' + vr + ' kt.',
+        touch ? 'Slide the power up to full. To keep straight, ' + steer + '. Lift the nose at ' + vr + ' kt.' : 'Hold ' + kbd('W') + ' for full power. Keep straight with ' + kbd('A') + ' ' + kbd('D') + '. Rotate at ' + vr + ' kt.',
         game.input.throttle < 0.95 ? 'full' : null,
         'Full power',
       ];
-    return ['Rotate', 'Hold ' + kbd('↓') + ' gently to lift the nose. Aim for 8–12° of pitch, then ease off as you climb.'];
+    return ['Lift off', touch ? (game.touch.tilting ? 'Tip the top of the phone gently towards you' : 'Pull the stick gently down') + ' to raise the nose. Ease off as you climb.' : 'Hold ' + kbd('↓') + ' gently to lift the nose. Aim for 8–12° of pitch, then ease off as you climb.'];
   }
   if (s.ap && s.approach) {
     if (game.nav.info.blocked && game.nav.info.phase !== 'LOC')
@@ -150,7 +174,7 @@ export function guideStep(game) {
       }[game.nav.info.phase];
     return [
       game.nav.info.phase === 'GA' ? 'Going around' : 'Automatic landing',
-      (text || 'Joining the approach to ' + to + '.') + ' Any firm stick input takes control.',
+      (text || 'Joining the approach to ' + to + '.') + (game.touch?.tilting ? ' Tap Take control to fly it yourself.' : ' Any firm stick input takes control.'),
       'ap',
       'Take control',
     ];
@@ -165,9 +189,9 @@ export function guideStep(game) {
       'Assist landing',
     ];
   if (game.jet && s.gearTarget > 0.5 && s.vs > 0)
-    return ['Positive climb', 'Press ' + kbd('G') + ' to retract the landing gear.', 'gear', 'Gear up'];
+    return ['Positive climb', touch ? 'Raise the landing gear.' : 'Press ' + kbd('G') + ' to retract the landing gear.', 'gear', 'Gear up'];
   if (s.flapTarget > 0 && s.ias > vr + 20)
-    return ['Clean up', 'Press ' + kbd('V') + ' to retract flaps one step at a time.', 'flapsUp', 'Retract flaps'];
+    return ['Clean up', touch ? 'Retract the flaps one step at a time.' : 'Press ' + kbd('V') + ' to retract flaps one step at a time.', 'flapsUp', 'Retract flaps'];
   if (s.ap && s.nav)
     return [
       'On route',
@@ -177,7 +201,9 @@ export function guideStep(game) {
     ];
   return [
     'Free flight',
-    kbd('↑') + ' ' + kbd('↓') + ' pitch, ' + kbd('←') + ' ' + kbd('→') + ' bank, ' + kbd('W') + ' ' + kbd('S') + ' power. Open the flight computer to plan a route or approach.',
+    touch
+      ? (game.touch.tilting ? 'Tilt the phone to climb, descend and turn. Tap the circle to make your grip level.' : 'Use the stick to climb, descend and turn.') + ' Plan a route to let the autopilot fly.'
+      : kbd('↑') + ' ' + kbd('↓') + ' pitch, ' + kbd('←') + ' ' + kbd('→') + ' bank, ' + kbd('W') + ' ' + kbd('S') + ' power. Open the flight computer to plan a route or approach.',
     'fms',
     'Flight plan',
   ];

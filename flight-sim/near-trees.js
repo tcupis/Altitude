@@ -2,6 +2,7 @@ import * as T from 'three';
 import { terrainUniforms } from './terrain-material.js';
 import { FAR_SHADOW } from './shadows.js';
 import { LAYER } from './depth.js';
+import { easel, finished } from './pictures.js';
 
 // The trees closest to the aircraft as real ones: trunk, branches and sprays of leaves
 // that move in the wind. They stand exactly where the scenery's simple crowns are, which
@@ -16,10 +17,7 @@ const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 42
 // Sprays of leaves on a transparent ground: broad leaves left, needles right.
 function leafPicture() {
   seed = 7;
-  const size = 256, canvas = document.createElement('canvas');
-  canvas.width = size * 2;
-  canvas.height = size;
-  const c = canvas.getContext('2d');
+  const size = 256, c = easel(size * 2, size);
   const leaf = (x, y, a, length, width, tone) => {
     c.save();
     c.translate(x, y);
@@ -42,9 +40,9 @@ function leafPicture() {
       for (const q of [-1, 1]) leaf(px, py, s * 0.95 + q * 0.75, 12, 3, 105 + Math.floor(random() * 120));
     }
   }
-  const t = new T.CanvasTexture(canvas);
+  const t = new T.CanvasTexture(c.canvas);
   t.anisotropy = 4;
-  return t;
+  return finished(t);
 }
 
 class Shape {

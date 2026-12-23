@@ -1,4 +1,7 @@
-import { readGraphics, rememberProfile, saveGraphics } from './graphics.js';
+import { profiles, readGraphics, rememberProfile, saveGraphics } from './graphics.js';
+import { Losses } from './losses.js';
+import { NoGraphics } from './depth.js';
+import { standBy } from './recovery.js';
 import { readSettings, saveSettings } from './settings.js';
 import { readFlight, writeFlight, clearFlight, snapshot, intact } from './saved-flight.js';
 import { View, views } from './view.js';
@@ -10,6 +13,7 @@ import { hud, landingCard } from './hud.js';
 import { Pacer } from './pace.js';
 import { StartMenu } from './menu.js';
 import { Navigation } from './navigation.js';
+import { TouchControls } from './touch.js';
 import { Input } from './input.js';
 import { CockpitMouse } from './cockpit-mouse.js';
 import { Sound } from './sound.js';
@@ -37,6 +41,8 @@ class Game {
       upperSpeed: 22,
       assist: true,
       mouse: false,
+      steer: 'tilt',
+      invert: false,
       dead: 0.1,
       sens: 1,
       hud: true,
@@ -49,26 +55,23 @@ class Game {
     this.surroundings = new Surroundings();
     this.sound = new Sound();
     this.pacer = new Pacer();
+    this.losses = new Losses();
     this.faults = 0;
     this.view.onLost = () => this.graphicsLost();
     this.view.onRestored = () => this.graphicsBack();
     this.mouse = new CockpitMouse(this);
+    this.touch = new TouchControls(this);
     this.input = new Input(this);
     this.panels = new Panels(this);
     this.menu = new StartMenu(this);
     this.restoreChoices(remembered);
-    this.type = 'c172';
-    this.choose();
+    this.choose('a380');
     this.showResume();
     $('resume').onclick = () => this.resume();
     $('airportRetry').onclick = () => this.loadAirports();
-    $('prev').onclick = $('next').onclick = () => this.choose();
     $('launch').onclick = () => this.loadFailed ? this.loadAircraft() : this.start();
     $('sound').onclick = () => {
-      this.sound.on = !this.sound.on;
-      $('sound').innerHTML = icon(this.sound.on ? 'sound' : 'mute');
-      if (this.sound.on) this.sound.unlock();
-      this.saveSettings();
+      this.setSound(!this.sound.on);
     };
     $('weather').onchange = () => {
       this.cfg.weather = $('weather').value;
@@ -128,7 +131,17 @@ class Game {
     if (!$('hour').value) $('hour').value = String((this.cfg.hour = 9));
     $('guide').checked = guide;
     this.sound.on = sound;
-    $('sound').innerHTML = icon(sound ? 'sound' : 'mute');
+    this.showSound();
+  }
+  setSound(on) {
+    this.sound.on = on;
+    this.showSound();
+    if (on) this.sound.unlock();
+    this.saveSettings();
+  }
+  showSound() {
+    $('sound').innerHTML = '<i>' + icon(this.sound.on ? 'sound' : 'mute') + '</i>';
+    $('sound').setAttribute('aria-pressed', this.sound.on);
   }
   // The larger airports arrive first, then the small fields.
   async loadAirports() {
@@ -146,7 +159,17 @@ class Game {
     this.view.applyGraphics(this.cfg);
     saveGraphics('graphicsMode', mode);
   }
-  // ?debug: frame time, draw calls, triangles and GPU resource counts.
+  // Goes on in another profile; keep: also on later visits.
+  useProfile(profile, keep) {
+    const { view, cfg } = this, auto = cfg.graphicsMode === 'auto', before = view.frame.profile;
+    if (auto) view.detectedQuality = profile;
+    else cfg.graphicsMode = profile.id;
+    view.applyGraphics(cfg);
+    if (!keep) return;
+    if (auto) rememberProfile(view.card, before, profiles.indexOf(profile) - profiles.indexOf(before));
+    else saveGraphics('graphicsMode', profile.id);
+  }
+  // ?debug: frame time, draw calls, triangles, GPU resource counts and memory.
   debugPanel() {
     const el = document.createElement('pre');
     el.style.cssText =
@@ -164,11 +187,13 @@ class Game {
     requestAnimationFrame(tick);
     setInterval(() => {
       const t = [...times].sort((a, b) => a - b),
-        info = this.view.r.info;
+        { info, memory } = this.view.r,
+        mb = memory.megabytes();
       el.textContent =
         `${(1000 / (t[t.length >> 1] || 16.7)).toFixed(0)} fps · median ${(t[t.length >> 1] || 0).toFixed(1)} ms · p95 ` +
         `${(t[Math.floor(t.length * 0.95)] || 0).toFixed(1)} ms\n${info.render.calls} draws · ` +
-        `${(info.render.triangles / 1000).toFixed(0)}k tris · ${info.memory.geometries} geo · ${info.memory.textures} tex` +
+        `${(info.render.triangles / 1000).toFixed(0)}k tris · ${info.memory.geometries} geo · ${info.memory.textures} tex\n` +
+        `${mb.total} MB · pictures ${mb.targets} · textures ${mb.textures} · shapes ${mb.buffers} · most ${mb.peak} · ${this.view.frame.profile.label}` +
         (this.view.world ? '\n' + this.view.world.stats : '');
     }, 500);
   }
@@ -178,10 +203,9 @@ class Game {
   get s() {
     return this.flight.s;
   }
-  choose() {
-    this.type = this.jet ? 'c172' : 'a380';
+  choose(type = this.jet ? 'c172' : 'a380') {
+    this.type = type;
     $('planeTitle').textContent = this.jet ? 'Airbus A380' : 'Cessna 172';
-    $('count').textContent = this.jet ? '01 / 02' : '02 / 02';
     $('specs').innerHTML = [
       ['speed', this.jet ? '488 kt' : '124 kt'],
       ['route', this.jet ? '8,000 nm' : '640 nm'],
@@ -242,12 +266,13 @@ class Game {
     this.input.clear();
     $('play').hidden = true;
     $('menu').hidden = false;
-    this.type = this.jet ? 'c172' : 'a380';
-    this.choose();
+    this.choose(this.type);
     this.showResume();
+    this.touch.rest();
     this.view.switchView(0);
   }
   start() {
+    this.touch.begin();
     start(this);
   }
   // Continue the flight kept from an earlier visit.
@@ -255,6 +280,7 @@ class Game {
     const saved = readFlight();
     if (!saved || this.resuming) return;
     this.resuming = true;
+    this.touch.begin();
     $('resume').disabled = true;
     try {
       if (this.type !== saved.flight.type) this.choose();
@@ -296,7 +322,7 @@ class Game {
   tell(text) {
     clearTimeout(this.notice);
     $('toast').textContent = text;
-    this.notice = setTimeout(() => ($('toast').textContent = ''), 2600);
+    this.notice = setTimeout(() => ($('toast').textContent = ''), Math.max(2600, text.length * 55));
   }
   dispatch(a) {
     if (['pause', 'systems', 'fms', 'map'].includes(a)) {
@@ -405,12 +431,19 @@ class Game {
   pace(ms) {
     const { view, pacer } = this;
     if (view.autoScale === false || document.hidden) return;
-    const next = pacer.add(ms, view.timer.reading);
+    const next = pacer.add(ms, view.timer.reading, !this.playing);
     view.trims = pacer.trims;
-    // What a whole flight showed decides where Automatic starts next time.
-    if (pacer.verdict && !this.judged && this.cfg.graphicsMode === 'auto') {
+    const auto = this.cfg.graphicsMode === 'auto', lower = profiles[profiles.indexOf(view.frame.profile) - 1];
+    if (pacer.swamped && lower) {
+      this.useProfile(lower, auto);
+      this.pacer = new Pacer(next);
+      this.tell('The graphics card cannot keep up. Quality is now ' + lower.label + '.');
+    }
+    // What a whole flight showed decides where Automatic starts next time. It goes no higher
+    // while the browser has lately had to interrupt the graphics.
+    if (pacer.verdict && !this.judged && auto) {
       this.judged = true;
-      rememberProfile(view.r.getContext(), view.frame.profile, pacer.verdict);
+      if (pacer.verdict < 0 || !this.losses.own) rememberProfile(view.card, view.frame.profile, pacer.verdict);
     }
     if (Math.abs(next - view.scale) < 0.01) return;
     view.scale = next;
@@ -444,16 +477,43 @@ class Game {
     this.faults = 0;
   }
   graphicsLost() {
+    const { view, losses } = this, times = [...this.timings].sort((a, b) => a - b);
     if (this.playing) this.keepFlight();
     this.sound.hush();
     this.panels.open('graphics');
+    clearInterval(this.waiting);
+    this.waiting = setInterval(() => {
+      if (view.lost) view.recovery.tick();
+      this.panels.graphicsNews();
+    }, 1000);
+    // Go on with less, before anything is made anew.
+    losses.add({
+      ...view.figures(), mode: this.cfg.graphicsMode, view: this.playing ? views[view.index] : 'menu',
+      frame: times.length ? +times[times.length >> 1].toFixed(1) : undefined, longest: Math.round(times.at(-1) ?? 0), up: performance.now() / 1000,
+    });
+    const { profile } = view.frame, relief = losses.relief(profiles, profile);
+    this.eased = null;
+    if (relief) {
+      view.scale = Math.min(view.scale, 0.8); // the frame-rate guard raises it again
+      this.useProfile(relief.profile, relief.keep);
+      if (relief.profile !== profile) losses.amend({ lowered: (this.eased = relief.profile.label) });
+    }
+    this.pacer = new Pacer(view.scale);
+    console.warn('Altitude: ' + losses.report());
   }
+  // The first whole picture is up again.
   graphicsBack() {
-    if (this.panels.name !== 'graphics') return;
-    this.panels.name = null;
-    if (this.playing) this.panels.open('pause');
-    else this.panels.close();
-    this.tell('Graphics restored');
+    const { view, panels, eased } = this, { took, blocked } = view.recovery;
+    clearInterval(this.waiting);
+    this.losses.amend({ back: took, refused: blocked });
+    if (panels.name !== 'graphics') return;
+    panels.name = null;
+    const news = 'Graphics restored.' + (eased ? ' Quality is now ' + eased + ', which is easier on the graphics card.' : '');
+    if (this.playing) panels.open('pause', news);
+    else {
+      panels.close();
+      this.tell(news);
+    }
   }
   tick(now) {
     const elapsed = Math.max(0, (now - this.last) / 1000),
@@ -461,7 +521,8 @@ class Game {
     this.last = now;
     if (this.playing) this.input.pauseControl();
     if (!this.paused) {
-      if (this.playing) {
+      // The flight waits while the picture does.
+      if (this.playing && !this.view.holding) {
         const s = this.s,
           cfg = this.cfg,
           ctrl = this.input.read(dt),
@@ -520,9 +581,15 @@ class Game {
         }
         this.timings.push(elapsed * 1000);
         if (this.timings.length > 240) this.timings.shift();
-        this.pace(elapsed * 1000);
       }
-      this.draw(dt);
+      if (!this.view.holding && this.view.active.imported) this.pace(elapsed * 1000);
+      this.draw(this.view.holding ? 0 : dt);
+      // The last picture stays up while the next one is made ready. Say so if that takes long.
+      if (!this.playing || !this.view.holding) this.stillSince = now;
+      else if (now - this.stillSince > 900) {
+        this.tell('Preparing the picture\u2026');
+        this.stillSince = now + 900;
+      }
     } else if (this.view.stale) this.draw(0); // a resize clears the canvas
     this.sound.update(this.s, this.jet, this.playing && !this.paused, {
       dt,
@@ -553,10 +620,17 @@ class Game {
     this.mouse.frame(dt);
   }
 }
-try {
-  const game = new Game();
-  if (new URLSearchParams(location.search).has('test')) window.sim = game;
-} catch (e) {
-  $('ready').textContent = 'Unable to initialise WebGL 2 · ' + e.message;
-  console.error(e);
+async function begin() {
+  try {
+    const game = new Game();
+    if (new URLSearchParams(location.search).has('test')) window.sim = game;
+  } catch (e) {
+    console.error(e);
+    const canvas = $('sky');
+    if (!(e instanceof NoGraphics) && !canvas.getContext('webgl2')?.isContextLost()) return ($('ready').textContent = 'The simulator could not start · ' + e.message);
+    await standBy(e.message, new Losses().since);
+    canvas.replaceWith(canvas.cloneNode()); // one that has failed may be of no more use
+    begin();
+  }
 }
+begin();

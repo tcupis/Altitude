@@ -56,10 +56,34 @@ assert.ok(fly(new Pacer(), () => 28, 1200) > 0.95, 'processor bound');
   fly(p, (s) => 3 + 28 * s * s, 200);
   assert.ok(p.scale <= 0.8, 'notices the graphics card later: ' + p.scale);
 }
-// Pauses and stalls are not measurements.
+// Pauses and stalls now and then are not measurements.
 {
   const p = new Pacer();
-  for (let i = 0; i < 500; i++) p.add(900);
+  for (let i = 0; i < 1200; i++) p.add(i % 6 ? 900 : 16.7);
   assert.equal(p.scale, 1);
+  assert.ok(!p.trimmed && !p.swamped);
+}
+// But nothing except such frames means that the card is swamped. Everything goes down at once,
+// and if that does not help the caller is told to lower the profile.
+{
+  const p = new Pacer();
+  for (let i = 0; i < 6; i++) p.add(900);
+  assert.equal(p.scale, 0.6);
+  assert.ok(p.trimmed && !p.swamped);
+  const better = new Pacer(0.6);
+  Object.assign(better.trims, p.trims);
+  fly(better, vsync(60, light), 400);
+  assert.equal(better.scale, 1, 'full quality returns when there is time for it');
+  assert.ok(!better.trimmed);
+  for (let i = 0; i < 6; i++) p.add(900);
+  assert.ok(p.swamped);
+}
+// The menu shows little. It says nothing about a flight, unless even that is too much.
+{
+  const p = new Pacer();
+  for (let i = 0; i < 9000; i++) p.add(8, { total: 2 }, true);
+  assert.equal(p.verdict, 0);
+  for (let i = 0; i < 6; i++) p.add(900, null, true);
+  assert.equal(p.scale, 0.6);
 }
 console.log('Resolution scaling passed.');

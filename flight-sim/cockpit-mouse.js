@@ -395,7 +395,7 @@ export class CockpitMouse {
       inside = r && r.x1 > 30 && r.x0 < innerWidth - 30 && r.y1 > 84 && r.y0 < innerHeight - 70;
     mark.hidden = !this.goal;
     if (!this.goal) return;
-    const word = { full: 'Drag up: full power', idle: 'Drag down: idle' }[action] || 'Click: ' + (this.goal.name || CONTROLS[action]?.[0] || '');
+    const word = { full: 'Drag up: full power', idle: 'Drag down: idle' }[action] || (g.touch.active ? 'Tap: ' : 'Click: ') + (this.goal.name || CONTROLS[action]?.[0] || '');
     if (mark.dataset.text !== word) {
       mark.dataset.text = word;
       mark.querySelector('span').textContent = word;
@@ -406,7 +406,10 @@ export class CockpitMouse {
         h = Math.max(34, r.y1 - r.y0 + 14),
         x = (r.x0 + r.x1) / 2,
         y = (r.y0 + r.y1) / 2;
-      mark.style.cssText = `left:${x - w / 2}px;top:${y - h / 2}px;width:${w}px;height:${h}px`;
+      // Keep the label on the screen when the control is near its edge.
+      const half = mark.querySelector('button').offsetWidth / 2 + 8,
+        shift = clamp(x, half, Math.max(half, innerWidth - half)) - x;
+      mark.style.cssText = `left:${x - w / 2}px;top:${y - h / 2}px;width:${w}px;height:${h}px;--shift:${shift}px`;
       mark.classList.toggle('below', y - h / 2 < 130);
     } else {
       // Point from the middle of the picture towards it.

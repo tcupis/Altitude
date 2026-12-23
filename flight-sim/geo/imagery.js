@@ -51,8 +51,10 @@ function imageBlob(url, timeout = 7000) {
   return entry;
 }
 
-function canvas(size) {
-  return new OffscreenCanvas(size, size);
+// Every canvas in the workers stays in main memory. On the graphics card they would add to
+// what the scenery takes there, and be lost when the browser's graphics process crashes.
+export function easel(width, height = width) {
+  return new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
 }
 
 const LIFT_CLASSIC = Float32Array.from({ length: 256 }, (_, i) => (i / 255) ** 0.62 * 1.02);
@@ -105,7 +107,7 @@ async function sentinelPhoto(z, x, y, mode) {
     try {
       bitmap = await createImageBitmap(await imageBlob(`${provider}${iz}/${iy}/${ix}.jpg`));
       const size = bitmap.width / shift;
-      const photo = canvas(size), ctx = photo.getContext('2d', { willReadFrequently: true });
+      const ctx = easel(size), photo = ctx.canvas;
       ctx.drawImage(bitmap, (x - ix * shift) * size, (y - iy * shift) * size, size, size, 0, 0, size, size);
       grade(ctx, size, mode === 'classic' ? 'classic' : 'sentinel');
       return photo;
@@ -153,14 +155,14 @@ function clearFiller(d, size) {
 
 // Average colour on a coarse grid, in 0-255 values.
 function coarse(source, cells) {
-  const small = canvas(cells), ctx = small.getContext('2d', { willReadFrequently: true });
+  const ctx = easel(cells);
   ctx.imageSmoothingQuality = 'high';
   // Halve repeatedly so that every source pixel counts.
   let from = source;
   for (let size = source.width >> 1; size > cells; size >>= 1) {
-    const half = canvas(size), h = half.getContext('2d');
-    h.drawImage(from, 0, 0, size, size);
-    from = half;
+    const half = easel(size);
+    half.drawImage(from, 0, 0, size, size);
+    from = half.canvas;
   }
   ctx.drawImage(from, 0, 0, cells, cells);
   return ctx.getImageData(0, 0, cells, cells).data;
@@ -202,7 +204,7 @@ export async function terrainPhoto(z, x, y, mode) {
     return { photo: base, aerial: false };
   }
   const size = 256 * n;
-  const photo = canvas(size), ctx = photo.getContext('2d', { willReadFrequently: true });
+  const ctx = easel(size), photo = ctx.canvas;
   parts.forEach((part, i) => {
     if (!part) return;
     ctx.drawImage(part, (i % n) * 256, Math.floor(i / n) * 256, 256, 256);
