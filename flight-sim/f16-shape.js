@@ -270,8 +270,8 @@ function weld(pieces) {
 }
 
 // A surface with two sides between a front and a back line, closed all round. at(s, fs, side)
-// is a place on its skin; `nose` crowds the points towards a rounded front edge. Spans run
-// out to starboard, or up when `flip` is set.
+// is a place on its skin; `nose` crowds the points towards a rounded front edge; `ends` says
+// whether its first and last span get a wall. Spans run out to starboard, or up when `flip` is set.
 function foil(piece, at, spans, front, back, steps, { flip = false, nose = false, ends = [true, true] } = {}) {
   const ts = range(0, 1, steps).map((k) => (nose ? k * k * (1.6 - 0.6 * k) : k)),
     [top, under] = [1, -1].map((side) => spans.map((s) => ts.map((t) => at(s, mix(front(s), back(s), t), side))));
@@ -422,9 +422,11 @@ export function buildShape() {
   // --- Wings, with the flaps along both edges as pieces of their own.
   const spans = (a, b, n) => range(a, b, n);
   pair('wing', 'skin', 'wing', (p) => {
-    // The root reaches a little into the body. Panels that meet share their points and have no
-    // wall between them, or bright specks would show along the joint.
-    foil(p, wingAt, spans(53.7, 137.5, 7), WING.slat, WING.flap, 8, { ends: [false, false] });
+    // Panels that meet share their points and have no wall between them, or bright specks would
+    // show along the joint.
+    foil(p, wingAt, spans(54, 137.5, 7), WING.slat, WING.flap, 8, { ends: [false, false] });
+    // Within the body, a wall closes the root for when the wing is torn off.
+    p.sheet([0.94, -0.94].map((side) => range(0, 1, 8).map((t) => wingAt(51, mix(WING.slat(51), WING.flap(51), t), side))));
     foil(p, wingAt, spans(137.5, 180, 4), WING.slat, WING.flap, 8, { ends: [false, true] });
     foil(p, wingAt, spans(137.5, 180, 4), WING.flap, () => BACK, 3);
     seal(p, wingAt, spans(54.2, 137.2, 7), (bl) => WING.flap(bl) - 0.05, 0.3);
