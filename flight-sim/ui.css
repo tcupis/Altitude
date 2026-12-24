@@ -1434,6 +1434,32 @@ body:not(.touch) :is(.cockpit, .bare) #deck {
   text-align: center;
   cursor: pointer;
 }
+#bench {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  bottom: calc(var(--bottom) + 24px);
+  transform: translateX(-50%);
+  display: grid;
+  gap: 8px;
+  width: min(330px, calc(100vw - 24px));
+  padding: 14px 18px 16px;
+  border-radius: var(--r);
+  background: var(--board);
+  pointer-events: auto;
+}
+.bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--raised);
+  overflow: hidden;
+}
+.bar i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--sign);
+}
 #landing h3 {
   margin-bottom: 12px;
   font-size: 28px;

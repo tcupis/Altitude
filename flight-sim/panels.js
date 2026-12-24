@@ -17,6 +17,7 @@ const titles = {
   crash: 'Flight ended',
   fault: 'Something went wrong',
   graphics: 'Graphics interrupted',
+  speed: 'Speed test',
   systems: 'Aircraft systems',
   fms: 'Autopilot and route',
   map: 'Map',
@@ -148,6 +149,7 @@ const keys = [
     ['Speedbrake', 'X'],
     ['Reverse thrust', 'R'],
     ['Autothrottle', 'T'],
+    ['Time faster / slower', '. / ,'],
     ['Lights', 'L'],
     ['Wipers (A380)', 'J'],
     ['Window heat', 'O'],
@@ -204,7 +206,7 @@ export class Panels {
       s = g.s;
     const live = ['systems', 'fms', 'map', 'weather'].includes(name);
     if (this.modal.open && this.modal.classList.contains('live') !== live) this.modal.close();
-    this.backToPause = (name === 'settings' || name === 'controls') &&
+    this.backToPause = (name === 'settings' || name === 'controls' || name === 'speed') &&
       (this.name === 'pause' || this.backToPause);
     this.name = name;
     const close = $('close');
@@ -238,6 +240,7 @@ export class Panels {
         check('unlimited', 'Unlimited fuel', c.unlimited) +
         check('random', 'Random failures', c.random) +
         (g.touch.active ? '' : check('mouse', 'Steer by dragging the mouse', c.mouse)) +
+        (g.playing ? '<button class="minor" id="benchmark">Test the speed of this device</button>' : '') +
         fold('graphicsMore', 'Graphics details',
           select('resolution', 'Render scale', [50,65,80,100].map(n => [n,n + '%']), c.resolution) +
           select('imagery','Terrain imagery',[['enhanced','Enhanced'],['classic','Classic (2016)']],c.imagery) +
@@ -250,6 +253,14 @@ export class Panels {
           '<p id="qualityHint"></p><small>Enhanced imagery uses EOX 2025 satellite data (non-commercial licence).</small>' +
           (g.losses.list.length ? '<p>The browser has interrupted the graphics lately. The report says when, and what they were doing.</p><button class="minor" id="copyReport">Copy report</button>' : '')) +
         done;
+    if (name === 'speed') {
+      const { parts, text, lower } = g.benchmark, rate = (p) => rnd(1000 / p.frame) + ' fps';
+      html = '<p><b>' + text + '</b></p>' +
+        tiles(Object.values(parts).map((p) => [p.name, rate(p), p.frame > 34 ? 'bad' : p.frame > 19 ? 'warn' : 'ok'])) +
+        '<p>To get help with speed, copy the result and paste it into your message.</p>' +
+        '<div class="switches"><button id="copySpeed">Copy result</button>' +
+        (lower ? '<button id="lowerQuality">Use ' + lower.label + ' quality</button>' : '') + '</div>' + done;
+    }
     if (name === 'flight' || name === 'weather') {
       if (name === 'flight')
         html +=
@@ -460,7 +471,7 @@ export class Panels {
         stepper('targetAlt', 'Altitude (ft)', rnd(s.targetAlt), g.jet ? 43000 : 14500, g.jet ? 1000 : 500) +
         stepper('targetSpeed', 'Speed (kt)', rnd(s.targetSpeed), g.jet ? 340 : 160, g.jet ? 10 : 5) +
         '<div class="switches">' +
-        cmd('managed', 'Choose speed for me') +
+        cmd('managed', 'Choose speed for me') + cmd('warp', 'Time ×1') +
         '</div><h3>Destination</h3><div id="destination"></div><select data-key="dest" id="dest" aria-label="Landing runway"></select>' +
         '<input type="text" id="search" aria-label="Find another airport" placeholder="Find another airport" autocomplete="off"><div id="results"></div>' +
         '<h3>Progress</h3><div id="navInfo"></div>' +
@@ -589,8 +600,7 @@ export class Panels {
       ? 'Shadows, bloom, reflections and anti-aliasing require Balanced or higher.'
       : profile.msaa ? '' : 'Multisampling requires Detailed or High.';
   }
-  async copyReport(button) {
-    const text = this.g.losses.report();
+  async copyReport(button, text = this.g.losses.report()) {
     try {
       await navigator.clipboard.writeText(text);
       button.textContent = 'Report copied';
@@ -701,6 +711,16 @@ export class Panels {
         g.input.calibrate();
         el.textContent = 'Centre saved';
         break;
+      case 'benchmark':
+        g.startBenchmark();
+        return;
+      case 'copySpeed':
+        this.copyReport(el, g.benchmark.report);
+        return;
+      case 'lowerQuality':
+        g.setGraphicsMode(g.benchmark.lower.id);
+        el.replaceWith('Quality is now ' + g.benchmark.lower.label + '.');
+        return;
       case 'copyReport':
         this.copyReport(el);
         return;
@@ -814,8 +834,9 @@ export class Panels {
     for (const b of this.content.querySelectorAll('[data-do]')) {
       const k = b.dataset.do;
       if (k === 'wipers') b.textContent = wiperText(s);
+      if (k === 'warp') b.textContent = 'Time ×' + g.warp.rate;
       if (once.has(k)) continue;
-      b.setAttribute('aria-pressed', !!(k === 'fuel' ? s.fuelOn : k === 'managed' ? s.speedManaged : k.startsWith('start') ? s.engineRunning[+k.slice(-1) - 1] : s[k]));
+      b.setAttribute('aria-pressed', !!(k === 'fuel' ? s.fuelOn : k === 'managed' ? s.speedManaged : k === 'warp' ? g.warp.rate > 1 : k.startsWith('start') ? s.engineRunning[+k.slice(-1) - 1] : s[k]));
     }
     if ($('telemetry')) {
       const tanks = g.flight.tanks,

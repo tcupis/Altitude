@@ -32,6 +32,7 @@ import { solarHour } from './cabin.js';
 const outlets = [[-25.73,-5.68,2.42],[-14.85,-6.74,-5.24],
   [14.85,-6.74,-5.24],[25.73,-5.68,2.42],[0,-.92,33.9]];
 const V = (...args) => new T.Vector3(...args);
+const MOVING_SHADOW = 1 / 25; // seconds between drawings of the aircraft's shadow while a part of it moves
 const LONGEST_HOLD = 8000; // milliseconds that a picture may stand still for missing parts
 function shadowMap(jet) {
   const ctx = easel(512, 512);
@@ -160,6 +161,7 @@ export class View {
     this.lastLocation = null;
     this.offset = V();
     this.scale = 1; // lowered by the frame-rate guard in main.js
+    this.output = 1; // and so is the finished picture, where that is what costs most
     this.showcase = 0;
     this.yaw = 0;
     this.tilt = 0;
@@ -252,7 +254,7 @@ export class View {
   resize() {
     this.stale = true;
     const { ratio: limit, pixels } = this.frame.profile;
-    const ratio = Math.min(devicePixelRatio, limit, Math.sqrt(pixels / (innerWidth * innerHeight))) * this.resolution;
+    const ratio = Math.min(devicePixelRatio, limit, Math.sqrt(pixels / (innerWidth * innerHeight))) * this.resolution * this.output;
     // The finished picture, with cockpit and instruments, always has the full resolution.
     // Only the world behind it is drawn smaller and rebuilt.
     this.r.setDrawingBufferSize(innerWidth, innerHeight, ratio);
@@ -348,6 +350,7 @@ export class View {
       size: [canvas.width, canvas.height],
       world: [f.worldWidth, f.worldHeight],
       scale: this.scale,
+      output: this.output,
       memory: memory.before,
       programs: info.programs.length,
       latest: gate.latest && Math.round(performance.now() - gate.latest),
@@ -660,6 +663,7 @@ export class View {
     f.reflectScene = !preview && f.reflections && show && f.quality > 0 && s.alt-f.groundMSL < 4200 ? this.scene : null;
     updateLamps(f, c, f.worldHeight, this.atmos.land.depthTexture);
     if (!show) this.windscreen.paint(this.r);
+    f.windows = show || this.wholeWorld ? null : this.windscreen.view(this.deckCam);
     this.atmos.draw(c, scenes, f, preview, show ? null : [this.deck, this.deckCam, this.windscreen], this.world);
     this.timer.end();
     if (this.returning && !this.holding) {
@@ -834,8 +838,7 @@ export class View {
   // Everything on the aircraft that moves and is large enough to change its shadow.
   shadowPose(s) {
     const bend = s.wing?.bend ?? [0, 0];
-    return [s.gear, s.flaps / 10, s.spoiler ? 1 + s.grounded : 0, s.aileron, s.elevator, s.rudder, bend[0] * 0.2, bend[1] * 0.2, s.lost?.length ?? 0,
-      this.jet || !(s.engines?.[0] > 0.02) ? 0 : Math.floor(this.frame.time * 15)].map((v) => Number(v) || 0);
+    return [s.gear, s.flaps / 10, s.spoiler ? 1 + s.grounded : 0, s.aileron, s.elevator, s.rudder, bend[0] * 0.2, bend[1] * 0.2, s.lost?.length ?? 0].map((v) => Number(v) || 0);
   }
   // Fits the sun's shadow camera around the aircraft, draws the map, and lends it
   // to the ground below.
@@ -897,7 +900,7 @@ export class View {
     kept.moving = pose.some((v, i) => Math.abs(v - (kept.pose[i] ?? NaN)) > 0.03 || !(i in kept.pose)) ? 1.2 : Math.max(0, kept.moving - f.dt);
     if (kept.moving === 1.2) kept.pose = pose;
     if (kept.model !== this.active.imported || kept.map !== sh.map || !sh.map || kept.stale || radius > kept.radius || radius < kept.radius * .94 ||
-        kept.aim.distanceToSquared(aim) > 6e-6 || s.wreck || kept.age > (kept.moving > 0 ? 0 : 1)) {
+        kept.aim.distanceToSquared(aim) > 6e-6 || s.wreck || kept.age > (kept.moving > 0 ? MOVING_SHADOW : 1)) {
       const { gate } = this.r, { refused } = gate;
       if (!sh.map) shadowTarget(sh);
       sh.needsUpdate = true;

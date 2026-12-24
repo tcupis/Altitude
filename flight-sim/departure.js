@@ -98,6 +98,8 @@ function enter(game, { gate, air, final }) {
   game.playing = true;
   game.paused = false;
   game.acc = 0;
+  game.ahead = 0;
+  game.warp.reset();
   game.guide = $('guide').checked;
   game.hintMarkup = null;
   game.gate = gate;

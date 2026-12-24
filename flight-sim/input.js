@@ -20,6 +20,8 @@ export const actions = {
   KeyJ: 'wipers',
   KeyO: 'windowHeat',
   KeyK: 'trimUp',
+  Period: 'warpUp',
+  Comma: 'warpDown',
   Escape: 'pause',
   Digit1: 'cockpit',
   Digit2: 'chase',

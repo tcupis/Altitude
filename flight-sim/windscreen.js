@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WindowStrips } from './window-strips.js';
 import { GlassWater, pane as makePane, toDeck } from './glass-water.js';
 
 // Weather on the cockpit glass. The drops are simulated (glass-water.js), drawn into a
@@ -390,6 +391,9 @@ export class Windscreen {
     });
     this.panes = new Map();
     this.waters = new Map();
+    this.outlines = new Map();
+    this.toView = new THREE.Matrix4();
+    this.strips = new WindowStrips();
     this.makeBrushes();
     this.wiper = { angle: ARC[0], sweep: 0, way: 1, parked: 900, rate: 0 };
     this.rain = this.snow = this.ice = this.pile = this.mist = this.warm = this.hail = 0;
@@ -538,6 +542,36 @@ export class Windscreen {
     this.maps?.trails.dispose();
     this.maps = null;
   }
+  // The edges of the glass, as pairs of points in the cockpit's frame.
+  outline(cockpit, glass) {
+    const edges = [], seen = new Set(), at = new THREE.Vector3();
+    cockpit.updateWorldMatrix(true, false);
+    const inverse = cockpit.matrixWorld.clone().invert(), m = new THREE.Matrix4();
+    for (const g of glass) {
+      const { position } = g.geometry.attributes, { index } = g.geometry;
+      m.multiplyMatrices(inverse, g.matrixWorld);
+      // Points a few centimetres apart count as one: the margin of view() covers that.
+      const point = (i) => at.fromBufferAttribute(position, i).applyMatrix4(m).toArray().map((v) => Math.round(v / 0.04) * 0.04);
+      for (let i = 0, n = index?.count ?? position.count; i < n; i += 3) {
+        const p = [0, 1, 2].map((k) => point(index ? index.getX(i + k) : i + k));
+        for (let k = 0; k < 3; k++) {
+          const ends = [p[k], p[(k + 1) % 3]].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]), key = ends.join();
+          if (seen.has(key) || String(ends[0]) === String(ends[1])) continue;
+          seen.add(key);
+          edges.push(...ends[0], ...ends[1]);
+        }
+      }
+    }
+    return new Float32Array(edges);
+  }
+  // Where the windows are in the picture: see WindowStrips. null while that is not known.
+  view(camera) {
+    const edges = this.outlines.get(this.deck);
+    if (!edges?.length) return null;
+    camera.updateMatrixWorld();
+    this.toView.multiplyMatrices(camera.matrixWorldInverse, this.deck.matrixWorld);
+    return this.strips.update(edges, this.toView, camera.projectionMatrix);
+  }
   /** Finds the glass in a flight deck and lays the weather over it. */
   fit(cockpit, jet, curved) {
     if (this.deck === cockpit && this.curved === curved) return;
@@ -567,6 +601,7 @@ export class Windscreen {
       cockpit.add(holder);
       this.panes.set(cockpit, holder);
       this.waters.set(cockpit, this.layPanes(cockpit, glass));
+      this.outlines.set(cockpit, this.outline(cockpit, glass));
     }
     const set = (this.set = this.waters.get(cockpit)),
       { uniforms: u } = this;

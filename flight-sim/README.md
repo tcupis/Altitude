@@ -26,6 +26,19 @@ Ground pictures are compressed to BC1 in the scenery workers when the card reads
 
 `ocean.js` adds up a JONSWAP wave spectrum with a Fourier transform on the graphics card. The displaced surface near the camera uses the terrain material, and only tiles close to it compile the test that leaves their own sea out.
 
+### Finding what is slow
+
+**Settings → Test the speed of this device** is offered during a flight. The flight stands still for about 25 seconds while `benchmark.js` draws the same view in six ways: outside and cockpit, each also with fewer pixels, and once with simpler clouds. It then says whether the graphics card, the processor or something else sets the pace, offers a lower quality where that would help, and gives a text to copy with the time of every part. That text includes the graphics card, browser and screen size, and stays in the browser until somebody copies it.
+
+What is saved where nobody sees it:
+
+- Seen from a flight deck, the world is drawn only in the windows. `window-strips.js` cuts the picture into 24 upright strips and finds the glass in each. The rest is marked as near, so the card skips terrain behind the panel, and the sky, cloud and filter passes leave it out. That is about a third of the picture looking ahead.
+- The wide shadow maps wait longer for new scenery the higher the aircraft is, and carry no buildings above 3,000 m. The aircraft's own shadow is drawn at most 25 times a second.
+- The sky tables are redrawn once the sun, height or weather has really changed, not on every frame.
+- Below 60 % world scale the guard in `pace.js` also makes the finished picture smaller, down to 70 %, but keeps that only if frames get at least 8 % shorter.
+
+`tests/perf.cjs` gives a finer breakdown on a computer with Playwright and a real graphics card.
+
 ### Keeping the graphics
 
 A browser takes WebGL away from a page when the graphics card runs out of memory, or when it is kept busy for too long at a stretch. In Chrome, Edge and Safari one failed request for memory is enough. Windows resets a card that spends two seconds on one task, and Chrome ends its own graphics process when that hangs for 15 to 30 seconds. After a second loss within two minutes Chrome and Edge refuse graphics to the site until the two minutes are over. The browser's own reload button lifts that; `location.reload()` does not. The rules that follow from this:
@@ -58,6 +71,12 @@ Altitude is a set of static files with no build step and no server code. Serve t
 - Publish from a clean clone. `flight-sim/models/src/` holds raw downloads, is not committed and is not needed.
 - Keep it free and without ads or subscriptions: the 2025 satellite imagery and the free Open-Meteo service are for non-commercial use only.
 - Keep the credits line and `flight-sim/models/CREDITS.md`, which the licences require.
+
+## Time warp
+
+While the autopilot flies, **Time** at the bottom of the picture (keys `.` and `,`, also in **Autopilot and route**) runs the flight 2, 4, 8 or 16 times as fast. `warp.js` takes more of the same fixed physics steps per frame, so the path and the fuel used are those of a flight at normal speed. The clock, sun and weather keep up.
+
+Normal speed returns by itself for a warning, a failure, a storm ahead, heavy turbulence, low height, the start of the descent and the approach. Turns at waypoints are flown at normal speed, and time then runs on as before.
 
 ## Weather
 

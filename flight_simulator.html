@@ -29,6 +29,7 @@
     <link rel="modulepreload" href="flight-sim/airport-layout.js" />
     <link rel="modulepreload" href="flight-sim/airport.js" />
     <link rel="modulepreload" href="flight-sim/atmosphere.js" />
+    <link rel="modulepreload" href="flight-sim/benchmark.js" />
     <link rel="modulepreload" href="flight-sim/c172-cabin.js" />
     <link rel="modulepreload" href="flight-sim/c172-parts.js" />
     <link rel="modulepreload" href="flight-sim/c172-people.js" />
@@ -121,7 +122,9 @@
     <link rel="modulepreload" href="flight-sim/vendor/meshopt_decoder.module.js" />
     <link rel="modulepreload" href="flight-sim/vendor/three.module.min.js" />
     <link rel="modulepreload" href="flight-sim/view.js" />
+    <link rel="modulepreload" href="flight-sim/warp.js" />
     <link rel="modulepreload" href="flight-sim/weather.js" />
+    <link rel="modulepreload" href="flight-sim/window-strips.js" />
     <link rel="modulepreload" href="flight-sim/windscreen.js" />
     <link rel="modulepreload" href="flight-sim/world.js" />
     <link rel="modulepreload" href="flight-sim/wreckage.js" />
@@ -249,6 +252,12 @@
       <div id="hints"></div>
       <div id="status" role="alert"></div>
       <div id="landing" hidden title="Dismiss"></div>
+      <div id="bench" hidden>
+        <b>Testing the speed</b>
+        <small>The flight stands still for about 25 seconds.</small>
+        <div class="bar"><i id="benchShare"></i></div>
+        <button class="minor" id="benchStop">Stop</button>
+      </div>
       <div id="deck" aria-label="Flight controls">
         <div id="stick" aria-hidden="true"><i id="knob"></i><span id="stickText"></span></div>
         <div id="rudder" aria-hidden="true"><i></i><span>Rudder</span></div>

@@ -452,8 +452,8 @@ export class Atmosphere {
     const clearSky = !local && !u.deckMost.value && !u.midMost.value && !u.highMost.value &&
       !u.cellCount.value && !u.skyMix.value;
     // Without clouds, the sky cube depends only on sunlight and haze.
-    const reusable = clearSky && this.envClear && this.envSun.equals(frame.sunDir) &&
-      this.envLight === frame.sun && this.envHaze === u.haze.value;
+    const reusable = clearSky && this.envClear && this.envSun.distanceToSquared(frame.sunDir) < 1e-6 &&
+      Math.abs(this.envLight - frame.sun) < .003 && Math.abs(this.envHaze - u.haze.value) <= this.envHaze * .002;
     if (this.envTarget && key === this.envKey && age >= 0 &&
         (reusable || (!moved && age < (local ? 6 : 3) && this.envSun.distanceToSquared(frame.sunDir) < 1e-4)))
       return;
@@ -621,6 +621,18 @@ export class Atmosphere {
     u.fov.value.toArray(next, 26);
     let first = 0;
     while (first < next.length && Object.is(next[first], last[first])) first++;
+    // The sun creeps on with every frame, in level flight the height wanders by centimetres and
+    // the weather by thousandths. The sky is the same until that adds up to something.
+    if (first < 17) {
+      let same = true;
+      for (let i = first; i < 17 && same; i++)
+        same = Math.abs(next[i] - last[i]) <= (i < 3 ? 1.5e-4 : Math.abs(last[i]) * (i < 13 ? .0008 : .004));
+      if (same) {
+        for (let i = first; i < 17; i++) next[i] = last[i];
+        first = 17;
+        while (first < next.length && Object.is(next[first], last[first])) first++;
+      }
+    }
     if (first === next.length) return;
     if (first < 8) {
       r.setRenderTarget(this.lut);
@@ -661,6 +673,9 @@ export class Atmosphere {
     const opticsScale = Math.min(.25, 480 / Math.max(w, h));
     this.optics.setSize(Math.ceil(w * opticsScale), Math.ceil(h * opticsScale));
     for (const t of this.history) t.setSize(cw, ch);
+    // From the flight deck the world shows in the windows alone.
+    const windows = (overlay && frame.windows) || null, sheet = windows?.open ?? this.plane;
+    for (const pass of [this.sky, this.resolve, this.final]) pass.geometry = sheet;
     const f = Math.tan((camera.fov * Math.PI) / 360);
     camera.updateMatrixWorld();
     this.ou.heatCount.value = frame.heatCount || 0;
@@ -794,6 +809,7 @@ export class Atmosphere {
     // Nothing samples land between these draws. Keep all MSAA samples until
     // the final scene, including lightning when it is present.
     const lightning = u.flash.value > .003;
+    if (windows) r.render(windows.shut, this.flat);
     try {
       if (!preview) scenery.cullDetails(camera);
       for (let i = 0; i < scenes.length; i++) {
@@ -873,7 +889,7 @@ export class Atmosphere {
     frame.timer?.mark('compose');
     r.setRenderTarget(this.composed);
     r.render(this.final, this.flat);
-    const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value);
+    const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value,windows?.open);
     let picture = stable === this.composed.texture ? this.composed : this.temporal.sharp;
     const pw = picture.width, ph = picture.height;
     pictureSize.value.set(pw, ph);

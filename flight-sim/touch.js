@@ -213,7 +213,7 @@ export class TouchControls {
         lever('brake', 'Parking brake', 'B') +
         '<div data-lever="flaps"><button data-do="flapsUp" aria-label="Retract flaps" title="Retract flaps (V)">' + icon('minus') + '</button><span><small>Flaps</small><b></b></span><button data-do="flapsDown" aria-label="Extend flaps" title="Extend flaps (F)">' + icon('plus') + '</button></div>' +
         (jet ? lever('gear', 'Landing gear', 'G') + lever('spoiler', 'Speedbrake', 'X') + lever('reverse', 'Reverse', 'R') : '') +
-        lever('ap', 'Autopilot', 'P');
+        lever('ap', 'Autopilot', 'P') + lever('warp', 'Time', '.');
       this.levers = Object.fromEntries([...$('levers').children].map((el) => [el.dataset.lever, { el, text: el.querySelector('b') }]));
     }
     const running = s.engineRunning.every(Boolean);
@@ -233,6 +233,7 @@ export class TouchControls {
     set('spoiler', !s.grounded || s.groundSpeed > 15, s.spoiler ? 'Out' : 'In', s.spoiler);
     set('reverse', s.grounded && s.groundSpeed > 15, s.reverse ? 'On' : 'Off', s.reverse);
     set('ap', !s.grounded, s.ap ? s.mode : 'Off', s.ap);
+    set('warp', !s.grounded && s.ap, g.warp.rate + '×' + (g.warp.easing > 0 ? ' after turn' : ''), g.warp.rate > 1);
     const power = Math.round(g.input.throttle * 100);
     if (power !== this.power) {
       this.power = power;

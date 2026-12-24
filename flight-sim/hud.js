@@ -31,7 +31,7 @@ export function hud(game) {
   $('play').classList.toggle('bare', !game.cfg.hud);
   const phase = phaseOf(game);
   game.phaseIdx = phase;
-  put($('phase'), phases[phase]);
+  put($('phase'), phases[phase] + (game.warp.factor > 1 ? ' · ' + game.warp.factor + '×' : ''));
   const fpm = rnd(s.vs * 196.85),
     pad = (n) => String(n).padStart(3, '0');
   if (!cells) {
