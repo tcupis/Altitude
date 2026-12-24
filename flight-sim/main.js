@@ -1,3 +1,4 @@
+import { by, PLANES } from './kinds.js';
 import { profiles, readGraphics, rememberProfile, saveGraphics } from './graphics.js';
 import { Losses } from './losses.js';
 import { NoGraphics } from './depth.js';
@@ -238,20 +239,27 @@ class Game {
       nav: nav.info ?? {}, height: s.alt - (view.world?.ground(s.lat, s.lon) ?? 0),
     };
   }
+  // Turbine engines, hydraulics and a retractable gear.
   get jet() {
+    return this.type !== 'c172';
+  }
+  get airliner() {
     return this.type === 'a380';
+  }
+  get fighter() {
+    return this.type === 'f16';
+  }
+  // The value for this aircraft: airliner, light aircraft or fighter.
+  pick(airliner, light, fighter) {
+    return by(this.type, airliner, light, fighter);
   }
   get s() {
     return this.flight.s;
   }
-  choose(type = this.jet ? 'c172' : 'a380') {
+  choose(type) {
     this.type = type;
-    $('planeTitle').textContent = this.jet ? 'Airbus A380' : 'Cessna 172';
-    $('specs').innerHTML = [
-      ['speed', this.jet ? '488 kt' : '124 kt'],
-      ['route', this.jet ? '8,000 nm' : '640 nm'],
-      ['seats', this.jet ? '555 seats' : '4 seats'],
-    ]
+    $('planeTitle').textContent = PLANES[type].name;
+    $('specs').innerHTML = PLANES[type].specs
       .map(([i, text]) => '<span><i>' + icon(i) + '</i>' + text + '</span>')
       .join('');
     this.loadAircraft();
@@ -327,7 +335,7 @@ class Game {
     this.touch.begin();
     $('resume').disabled = true;
     try {
-      if (this.type !== saved.flight.type) this.choose();
+      if (this.type !== saved.flight.type) this.choose(saved.flight.type);
       await Promise.all([this.view.aircraft(this.type), this.nav.ready]);
       if (!this.playing && this.type === saved.flight.type) resume(this, saved);
     } catch (error) {
@@ -356,7 +364,7 @@ class Game {
     if (!saved) return;
     const { type, state } = saved.flight;
     $('resumeInfo').textContent = [
-      type === 'a380' ? 'A380' : 'Cessna 172',
+      PLANES[type].short,
       state.grounded ? 'on the ground' : (rnd(state.alt / 30.48) * 100).toLocaleString('en-US') + ' ft',
       'to ' + saved.nav.dest,
     ].join(' · ');
@@ -483,7 +491,7 @@ class Game {
         break;
       case 'windowHeat':
         this.flight.action(a);
-        this.tell((this.jet ? 'Window heat ' : 'Defroster ') + (this.s.windowHeat ? 'on' : 'off') + (!this.jet && this.s.windowHeat && this.s.rpm < 0.2 ? '. It needs the engine running.' : ''));
+        this.tell((this.airliner ? 'Window heat ' : 'Defroster ') + (this.s.windowHeat ? 'on' : 'off') + (!this.jet && this.s.windowHeat && this.s.rpm < 0.2 ? '. It needs the engine running.' : ''));
         break;
       case 'panelLights':
         this.flight.action(a);
@@ -491,7 +499,7 @@ class Game {
         break;
       case 'wipers':
         this.flight.action(a);
-        this.tell(this.jet ? 'Wipers ' + ['automatic', 'off', 'slow', 'fast'][this.s.wipers] : 'The Cessna has no wipers. The propeller blows the glass clear.');
+        this.tell(this.airliner ? 'Wipers ' + ['automatic', 'off', 'slow', 'fast'][this.s.wipers] : this.fighter ? 'The fighter has no wipers. The airflow clears the canopy.' : 'The Cessna has no wipers. The propeller blows the glass clear.');
         break;
       default:
         this.flight.action(a);
@@ -675,7 +683,7 @@ class Game {
         this.stillSince = now + 900;
       }
     } else if (this.view.stale) this.draw(0); // a resize clears the canvas
-    this.sound.update(this.s, this.jet, this.playing && !this.paused, {
+    this.sound.update(this.s, this.type, this.playing && !this.paused, {
       dt,
       inside: this.view.index === 1,
       height: this.s.alt - (this.view.world?.ground(this.s.lat, this.s.lon) ?? 0),

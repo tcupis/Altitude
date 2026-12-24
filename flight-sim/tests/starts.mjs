@@ -19,7 +19,7 @@ for (const [kind, list] of [['ground', RUNWAY_STARTS], ['air', AIR_STARTS]]) {
       assert.ok(['Europe', 'Asia', 'North America', 'South America', 'Africa', 'Oceania', 'Antarctica'].includes(p.continent), p.id);
       assert.ok(Math.abs(p.lat) <= 85 && Math.abs(p.lon) <= 180 && p.heading >= 0 && p.heading < 360, p.id);
       assert.ok(p.c172 || p.a380, p.id);
-      for (const type of ['c172', 'a380']) {
+      for (const type of ['c172', 'a380', 'f16']) {
         if (!p[type]) continue;
         const at = sightPoint(p, type);
         assert.ok(Math.abs(leg(at, p).distance - p[type][1]) < 5 && at.alt > 200, p.id);

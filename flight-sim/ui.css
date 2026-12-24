@@ -1400,6 +1400,13 @@ body:not(.touch) :is(.cockpit, .bare) #deck {
 #tip small {
   display: block;
 }
+/* What a pilot still sees while blood drains from the head under load. */
+#vision {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 46%, transparent var(--clear), rgb(6 6 8) var(--dark));
+}
 #mark {
   position: absolute;
   z-index: 3;

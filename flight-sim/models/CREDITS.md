@@ -19,6 +19,10 @@ Required notices from the downloads:
   (https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4)
   by KOG_THORNS (https://sketchfab.com/ioai25312) licensed under CC-BY-4.0.
 
+The F-16 uses no outside model or picture. Its shape, paint and cockpit are drawn
+by this project's own code. It is not affiliated with or endorsed by the
+manufacturer.
+
 ## Changes made
 
 - **Both:** recompressed with glTF-Transform 4 (meshopt geometry, WebP

@@ -27,6 +27,7 @@ assert.deepEqual(run({ r: 0.0009 }), [0, 0], 'small drops hold on');
 assert.ok(run({ air: [-20, 0, 0] })[1] < 0, 'a slow taxi does not hold up big drops');
 assert.ok(run({ air: [-60, 0, 0] })[1] > 0.3, 'the slipstream of the take-off run drives them up');
 assert.ok(run({ air: [-60, 0, 0], r: 0.0014 })[1] > 0.02, 'and smaller ones');
+for (const felt of [LEVEL, [0, 0, 88], [0, 0, -15]]) assert.ok(run({ felt, air: [-600, 0, 20] }).every((v) => !(Math.abs(v) > 50)), 'supersonic and under load it stays within reason');
 const side = run({ air: [-35, 0, 0], of: left });
 assert.ok(side[0] > 0.1 && Math.abs(side[1]) < side[0], 'and aft along the side windows ' + side);
 assert.ok(run({ felt: [4, 0, 9.8] })[1] < parked[1] * 1.15, 'braking throws them forwards, down the pane');

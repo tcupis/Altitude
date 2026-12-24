@@ -5,6 +5,7 @@
 // origin. Points sit close together where the aircraft meets an obstacle head on
 // (nose, leading edges, intakes, tips) and further apart elsewhere.
 import fs from 'node:fs';
+import { buildShape } from '../f16-shape.js';
 import { MeshoptDecoder } from '../vendor/meshopt_decoder.module.js';
 
 // The same frames as RIGS in models.js.
@@ -12,6 +13,7 @@ const AIRCRAFT = {
   a380: { scale: [79.8 / 79.68066, 24.1 / 24.68445, 72.7 / 72.99805], turn: 1, origin: [0, 0.02411 + (9.5 * 24.68445) / 24.1, 7.3], close: 1.5, loose: 4.2, use: () => true, gear: (name) => name === 'Object_7' },
   // The propeller (0.001) turns, so it is left out.
   c172: { scale: [0.875, 0.875, 0.875], turn: -1, origin: [0, 1.483, 0.1], close: 0.34, loose: 0.95, use: (name) => /^Cessna_Exterior/.test(name) && !/MAT_0\.001/.test(name), gear: (name, p) => p[1] < -0.72 },
+  f16: { scale: [1, 1, 1], turn: 1, origin: [0, 0, 0], close: 0.36, loose: 1.05, use: (name) => !/^(tub|seat|pilot|helmet|visor|mask|sill|bow|chamber|holder|duct|probe)/.test(name), gear: (name) => name.startsWith('gear') },
 };
 export const PARTS = ['fuselage', 'wingLeft', 'wingRight', 'tail', 'fin', 'engine1', 'engine2', 'engine3', 'engine4', 'gear'];
 const FANS = [[-25.69, -5.87, -4.29], [-14.83, -6.96, -12.02], [14.83, -6.96, -12.02], [25.69, -5.87, -4.29]];
@@ -23,6 +25,12 @@ function partOf(type, [x, y, z]) {
     if (z > 22 && y > 3.2 && Math.abs(x) < 1.2) return 'fin';
     if (z > 24 && Math.abs(x) > 1.6) return 'tail';
     if (Math.abs(x) > 4.1 && z < 22) return x < 0 ? 'wingLeft' : 'wingRight';
+    return 'fuselage';
+  }
+  if (type === 'f16') {
+    if (y > 1.02 && z > 2.6) return 'fin';
+    if (z > 3.9 && Math.abs(x) > 1) return 'tail';
+    if (Math.abs(x) > 1.1 && z > -3) return x < 0 ? 'wingLeft' : 'wingRight';
     return 'fuselage';
   }
   if (z > 3.6 && y > 0.25) return 'fin';
@@ -103,12 +111,20 @@ async function triangles(file) {
   return out;
 }
 
+// The fighter is made of numbers, not read from a file.
+function drawn() {
+  const out = [];
+  for (const { name, position: p, index } of buildShape())
+    for (let k = 0; k < index.length; k += 3) out.push([name, name, ...[0, 1, 2].map((c) => [0, 1, 2].map((r) => p[index[k + c] * 3 + r]))]);
+  return out;
+}
+
 const hull = {};
 for (const [type, a] of Object.entries(AIRCRAFT)) {
   // Aircraft frame: x starboard, y up, nose -z.
   const place = (p) => p.map((v, i) => (v - a.origin[i]) * a.scale[i] * (i === 1 ? 1 : a.turn));
   const samples = [];
-  for (const [mesh, node, ...corners] of await triangles(new URL(`./${type}.glb`, import.meta.url))) {
+  for (const [mesh, node, ...corners] of type === 'f16' ? drawn() : await triangles(new URL(`./${type}.glb`, import.meta.url))) {
     if (!a.use(mesh)) continue;
     const [p, q, r] = corners.map(place);
     const u = q.map((v, i) => v - p[i]),

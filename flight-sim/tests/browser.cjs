@@ -102,7 +102,7 @@ const channel = process.argv[3] || 'chrome';
     for (const type of ['c172', 'a380']) {
       await page.evaluate((type) => {
         sim.showMenu();
-        if (sim.type !== type) sim.choose();
+        if (sim.type !== type) sim.choose(type);
       }, type);
       await page.click('[data-mode=approach]');
       await page.fill('#placeSearch', 'EGLL');

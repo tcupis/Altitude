@@ -6,6 +6,7 @@ import { tileXY } from './geo/geodesy.js';
 const $ = (id) => document.getElementById(id),
   rnd = Math.round;
 import { faultLabels } from './guide.js';
+import { PLANES } from './kinds.js';
 import { drawRadar } from './radar.js';
 import { cloudNames, middleCover } from './weather.js';
 const titles = {
@@ -293,7 +294,7 @@ export class Panels {
         select('radarRange','Range (NM)',[10,20,40,80].map(n=>[n,n]),c.radarRange) +
         fold('radarMore', 'Radar settings',
           check('radarEnabled','Weather radar',c.radarEnabled) +
-          (g.jet ? check('radarCockpit','Show on A380 navigation displays',c.radarCockpit) : '') +
+          (g.jet ? check('radarCockpit',g.airliner ? 'Show on A380 navigation displays' : 'Show on the map in the cockpit',c.radarCockpit) : '') +
           num('radarTilt','Tilt (degrees)',c.radarTilt,-10,10,.5) +
           num('radarGain','Gain',c.radarGain,.5,2,.1) +
           '<p>Shows simulated rain, with live weather too. Negative tilt looks below the aircraft.</p>') +
@@ -365,7 +366,7 @@ export class Panels {
         avg = times.reduce((a, b) => a + b, 0) / times.length,
         fps = rnd(1000 / avg || 0),
         min = Math.floor(g.flight.time / 60),
-        aircraft = g.jet ? 'Airbus A380-800' : 'Cessna 172S',
+        aircraft = PLANES[g.type].full,
         phase = $('phase').textContent,
         position = s.lat.toFixed(4) + '°, ' + s.lon.toFixed(4) + '°',
         actions = '<button id="restart">Restart flight</button><button id="menuBtn">Main menu</button>',
@@ -415,7 +416,7 @@ export class Panels {
       const buttons = (items) => '<div class="switches">' + items.map(([a, b]) => cmd(a, b)).join('') + '</div>';
       const burning = s.fire.some((v) => v > 0.004);
       const faults = Object.entries(faultLabels).filter(
-        ([key]) => g.jet || !['hydraulic', 'engine2', 'engine3', 'engine4', 'gear', 'green', 'yellow', 'pressurisation'].includes(key),
+        ([key]) => g.airliner || !(g.fighter ? ['engine2', 'engine3', 'engine4', 'engineFire2', 'engineFire3', 'engineFire4', 'flaps'] : ['hydraulic', 'engine2', 'engine3', 'engine4', 'gear', 'green', 'yellow', 'pressurisation']).includes(key),
       );
       html =
         '<p id="faultHelp" class="alert" hidden></p><div id="brief"></div>' +
@@ -424,9 +425,9 @@ export class Panels {
         '<h3>Flying</h3>' +
         buttons([
           ['brake', 'Parking brake'],
-          ...(g.jet ? [['gear', 'Gear'], ['spoiler', 'Speedbrake'], ['reverse', 'Reverse'], ['autobrake', 'Autobrake']] : []),
-          ['flapsDown', 'Flaps +'],
-          ['flapsUp', 'Flaps −'],
+          ...(g.jet ? [['gear', 'Gear'], ['spoiler', 'Speedbrake']] : []),
+          ...(g.airliner ? [['reverse', 'Reverse'], ['autobrake', 'Autobrake']] : []),
+          ...(g.fighter ? [] : [['flapsDown', 'Flaps +'], ['flapsUp', 'Flaps −']]),
           ['trimUp', 'Trim +'],
           ['trimDown', 'Trim −'],
         ]) +
@@ -435,25 +436,26 @@ export class Panels {
           ['lights', 'Navigation'],
           ['landingLights', 'Taxi and landing'],
           ['strobes', 'Strobes'],
-          ['beacon', 'Beacon'],
+          ...(g.fighter ? [] : [['beacon', 'Beacon']]),
           ['cabinLights', 'Cabin'],
-          ...(g.jet ? [['logoLights', 'Logo'], ['wingLights', 'Wing'], ['panelLights', 'Panel'], ['seatBelts', 'Seat belt signs']] : []),
+          ...(g.airliner ? [['logoLights', 'Logo'], ['wingLights', 'Wing'], ['seatBelts', 'Seat belt signs']] : []),
+          ...(g.jet ? [['panelLights', 'Panel']] : []),
         ]) +
         '<h3>Ice and rain</h3>' +
-        buttons([['windowHeat', g.jet ? 'Window heat' : 'Defroster'], ...(g.jet ? [['antiIce', 'Anti-ice'], ['wipers', wiperText(s)]] : [])]) +
+        buttons([['windowHeat', g.pick('Window heat', 'Defroster', 'Canopy defog')], ...(g.jet ? [['antiIce', 'Anti-ice']] : []), ...(g.airliner ? [['wipers', wiperText(s)]] : [])]) +
         fold('fires', 'Engine fire',
-          '<p>' + (g.jet ? 'A fire handle cuts the fuel, hydraulics and air to one engine and empties its extinguisher.' : 'Close the fuel valve to starve a fire.') + '</p><div class="switches">' +
-          (g.jet ? s.engines.map((_, i) => '<button data-fire="' + (i + 1) + '">Fire handle ' + (i + 1) + '</button>').join('') : cmd('fuel', 'Fuel valve')) +
+          '<p>' + (g.airliner ? 'A fire handle cuts the fuel, hydraulics and air to one engine and empties its extinguisher.' : g.fighter ? 'There is no extinguisher. Close the fuel valve to starve a fire, then glide.' : 'Close the fuel valve to starve a fire.') + '</p><div class="switches">' +
+          (g.airliner ? s.engines.map((_, i) => '<button data-fire="' + (i + 1) + '">Fire handle ' + (i + 1) + '</button>').join('') : cmd('fuel', 'Fuel valve')) +
           '</div>', burning) +
         fold('power', 'Power, fuel and hydraulics',
           buttons([
             ['battery', 'Battery'],
-            ['alternator', g.jet ? 'Generators' : 'Alternator'],
+            ['alternator', g.pick('Generators', 'Alternator', 'Generator')],
             ['avionics', 'Avionics'],
             ['fuel', 'Fuel valve'],
             ['pump', 'Fuel pump'],
             ...(g.jet
-              ? [['apu', 'APU'], ['bleed', 'Bleed air'], ['hyd', 'Hydraulics'], ['greenPump', 'Green pump'], ['yellowPump', 'Yellow pump'],
+              ? [['apu', g.fighter ? 'Jet fuel starter' : 'APU'], ['bleed', 'Bleed air'], ['hyd', 'Hydraulics'], ['greenPump', g.fighter ? 'Electric pump A' : 'Green pump'], ['yellowPump', g.fighter ? 'Electric pump B' : 'Yellow pump'],
                 ['crossfeed', 'Crossfeed'], ['transferLeft', 'Transfer left'], ['transferRight', 'Transfer right']]
               : [['mixture', 'Rich mixture'], ['tank', 'Fuel tank']]),
           ])) +
@@ -479,8 +481,8 @@ export class Panels {
         '</div>' +
         '<p>Switch on <b>Autopilot</b> after takeoff. <b>Follow route</b> flies to the destination and lands there. <b>Land</b> turns on to final from wherever you are.</p>' +
         stepper('targetHdg', 'Heading (°)', rnd(s.targetHdg), 359, 10) +
-        stepper('targetAlt', 'Altitude (ft)', rnd(s.targetAlt), g.jet ? 43000 : 14500, g.jet ? 1000 : 500) +
-        stepper('targetSpeed', 'Speed (kt)', rnd(s.targetSpeed), g.jet ? 340 : 160, g.jet ? 10 : 5) +
+        stepper('targetAlt', 'Altitude (ft)', rnd(s.targetAlt), PLANES[g.type].ceiling, g.jet ? 1000 : 500) +
+        stepper('targetSpeed', 'Speed (kt)', rnd(s.targetSpeed), PLANES[g.type].top, g.jet ? 10 : 5) +
         '<div class="switches">' +
         cmd('managed', 'Choose speed for me') + cmd('warp', 'Time ×1') +
         '</div><h3>Destination</h3><div id="destination"></div><select data-key="dest" id="dest" aria-label="Landing runway"></select>' +
@@ -498,8 +500,8 @@ export class Panels {
         '<label class="row">Coordinates<input type="text" placeholder="51.50, -0.12" id="coordinates"></label>' +
         '<button class="minor" id="addPoint">Add coordinates</button> <small id="routeError"></small>' +
         '<p>Set a limit before you add a waypoint. It applies from the start of that leg.</p>' +
-        num('level', 'Altitude limit (ft)', 0, 0, g.jet ? 43000 : 14500, 100) +
-        num('speed', 'Speed limit (kt)', 0, 0, g.jet ? 340 : 160)) +
+        num('level', 'Altitude limit (ft)', 0, 0, PLANES[g.type].ceiling, 100) +
+        num('speed', 'Speed limit (kt)', 0, 0, PLANES[g.type].top)) +
         open('map', 'View map');
     }
     if (name === 'map')
@@ -550,7 +552,7 @@ export class Panels {
   runwayList() {
     const list = $('dest');
     if (!list) return;
-    const { nav, cfg, jet } = this.g,
+    const { nav, cfg, jet, airliner } = this.g,
       a = nav.airports.get(nav.dest.airport);
     const wx = this.g.weather.current;
     const wind = (e) => rnd(Math.cos(((wx?.surfaceWind ?? cfg.wind) - e.course) * DEG) * (wx?.surfaceSpeed ?? cfg.windSpeed));
@@ -569,7 +571,7 @@ export class Panels {
     $('destination').innerHTML =
       airportRow(a, '', []) +
       (nav.dest.approx ? '<small>The published data has no surveyed runway position here, so it may not match the imagery.</small>' : '') +
-      (jet && nav.dest.length < 2000 ? '<small class="caution">Short for an A380. It may run off the end.</small>' : '');
+      (jet && nav.dest.length < (airliner ? 2000 : 1500) ? '<small class="caution">Short for ' + (airliner ? 'an A380' : 'an F-16') + '. It may run off the end.</small>' : '');
   }
   results() {
     const box = $('results');
@@ -677,7 +679,7 @@ export class Panels {
       const value = (k) => clamp(+get(k).value, 0, +get(k).max);
       const speed = value('speed'),
         level = value('level');
-      if (speed && speed < (g.jet ? 125 : 45)) {
+      if (speed && speed < g.pick(125, 45, 150)) {
         $('routeError').textContent = 'Speed constraint below safe range.';
         return;
       }
@@ -865,23 +867,24 @@ export class Panels {
       ) + tiles([['Fuel', num1(s.fuel) + ' kg', s.fuel / g.flight.spec.maxFuel < 0.06 ? 'bad' : '', s.fuel / g.flight.spec.maxFuel], ['Burning', num1(s.fuelFlow) + ' kg/h']], 'engines');
       $('telemetry').innerHTML =
         tiles([
-          ...(g.jet ? [['APU', rnd(s.apuRpm * 100) + '%', s.apuRpm > 0.83 ? 'ok' : 'off', s.apuRpm]] : []),
+          ...(g.jet ? [[g.fighter ? 'Jet fuel starter' : 'APU', rnd(s.apuRpm * 100) + '%', s.apuRpm > 0.83 ? 'ok' : 'off', s.apuRpm]] : []),
           ['Battery', rnd(s.batteryCharge * 100) + '%', state(s.batteryCharge, 0.25), s.batteryCharge],
           ...(g.jet
             ? [
                 [
-                  'Hydraulics green',
+                  g.fighter ? 'Hydraulics A' : 'Hydraulics green',
                   rnd((s.greenPressure ?? s.hydraulicPressure) * 100) + '%',
                   state(s.greenPressure ?? s.hydraulicPressure, 0.5),
                   s.greenPressure ?? s.hydraulicPressure,
                 ],
                 [
-                  'Hydraulics yellow',
+                  g.fighter ? 'Hydraulics B' : 'Hydraulics yellow',
                   rnd((s.yellowPressure ?? s.hydraulicPressure) * 100) + '%',
                   state(s.yellowPressure ?? s.hydraulicPressure, 0.5),
                   s.yellowPressure ?? s.hydraulicPressure,
                 ],
-                ['Cabin altitude', num1(s.cabinAltitude || 0) + ' ft', (s.cabinAltitude || 0) > 8000 ? 'bad' : ''],
+                ['Cabin altitude', num1(s.cabinAltitude || 0) + ' ft', (s.cabinAltitude || 0) > (g.fighter ? 25000 : 8000) ? 'bad' : ''],
+                ...(g.fighter ? [['Emergency power', s.epuRunning ? 'Running, ' + rnd(s.epu / 60) + ' min' : 'Ready', s.epuRunning ? 'warn' : ''], ['Afterburner', rnd(s.burner * 100) + '%', '', s.burner]] : []),
               ]
             : [
                 ['Mixture', rnd(s.mixture * 100) + '%', '', s.mixture],

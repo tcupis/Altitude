@@ -8,6 +8,8 @@ import { addFittings as addCessnaFittings } from './c172-parts.js';
 import { CessnaPeople } from './c172-people.js';
 import { finishGlass, markRest, marksTexture, skinDetail as cessnaDetail } from './c172-skin.js';
 import { AIRFRAME, wingOffset, inRegion } from './structure.js';
+import { by } from './kinds.js';
+import { buildFighter, fighterSkin, Afterburner } from './f16-model.js';
 import { Cabin, COLUMNS } from './cabin.js';
 import { CABIN_PEOPLE } from './cabin-people.js';
 import { FLIGHT_DECK } from './flightdeck-glow.js';
@@ -218,6 +220,34 @@ export const RIGS = {
     ],
     throws: { nav: 0.55, strobe: 34, beacon: 5 },
   },
+  // Built from numbers in f16-shape.js, already in the aircraft frame.
+  f16: {
+    build: buildFighter,
+    frame: { scale: 1, yaw: 0, origin: [0, 0, 0] },
+    paint: { name: /^F16 skin$/, set: { clearcoat: 0.12, clearcoatRoughness: 0.5, roughness: 0.56, ior: 1.48 } },
+    cuts: [],
+    parts: [
+      { nodes: ['slat'], mirror: 'sym', hinge: [[1.13, 0.1, -1.21], [4.61, 0.1, 1.31]], input: 'slat', gain: -0.44 },
+      { nodes: ['flaperon'], mirror: 'sym', hinge: [[1.14, 0.1, 1.36], [3.45, 0.1, 1.86]], input: 'flaperon', gain: 0.35 },
+      { nodes: ['stab'], mirror: 'sym', hinge: [[0.8, -0.05, 5.62], [2.6, -0.367, 5.62]], input: 'stab', gain: -0.36 },
+      { nodes: ['rudder'], hinge: [[0, 1.15, 5.42], [0, 2.85, 6.13]], input: 'rudder', gain: 0.45 },
+      { nodes: ['brake_up'], mirror: 'sym', hinge: [[0.59, 0.08, 5.5], [0.99, 0.08, 5.5]], input: 'spoiler', gain: -0.95 },
+      { nodes: ['brake_down'], mirror: 'sym', hinge: [[0.59, -0.08, 5.5], [0.99, -0.08, 5.5]], input: 'spoiler', gain: 0.95 },
+      // The nose leg folds aft, the main legs forward and up beside the intake.
+      { nodes: ['gear_nose'], hinge: [[0, -0.98, -3.0], [1, -0.98, -3.0]], input: 'retract', gain: -1.62, hideAt: 0.97 },
+      { nodes: ['gear_main'], mirror: 'sym', hinge: [[0.45, -0.95, 0.42], [1.2, -0.75, 0.42]], input: 'retract', gain: 1.5, hideAt: 0.97 },
+    ],
+    lights: [
+      { kind: 'landing', at: [0, -1.36, -3.26], color: 0xfff5da, size: 0.045 },
+      { kind: 'nav', at: [4.86, 0.18, 1.2], color: 0x22ff66, size: 0.028 },
+      { kind: 'nav', at: [-4.86, 0.18, 1.2], color: 0xff2a1a, size: 0.028 },
+      { kind: 'nav', at: [0.86, -0.72, -2.9], color: 0x22ff66, size: 0.022 },
+      { kind: 'nav', at: [-0.86, -0.72, -2.9], color: 0xff2a1a, size: 0.022 },
+      { kind: 'nav', at: [0, 1.16, 6.52], color: 0xffffff, size: 0.028 },
+      { kind: 'strobe', at: [0, 3.12, 5.7], color: 0xffffff, size: 0.045, power: 60 },
+    ],
+    throws: { nav: 0.6, strobe: 40, beacon: 5 },
+  },
 };
 
 // Port twins of starboard entries.
@@ -369,8 +399,16 @@ function applyCuts(scene, cuts) {
   }
 }
 
-function input(s, part) {
+// Each side of the fighter's tail and wing flaps moves on its own: they roll it too.
+function input(s, part, side = 1) {
   switch (part.input) {
+    case 'stab':
+      return clamp((Number(s.elevator) || 0) + side * 0.22 * (Number(s.aileron) || 0), -1, 1);
+    case 'flaperon':
+      return clamp((Number(s.flaps) || 0) / 20 - side * 0.9 * (Number(s.aileron) || 0), -1, 1);
+    case 'slat':
+      // Droops by itself as the airflow comes from further below.
+      return s.grounded ? clamp((Number(s.flaps) || 0) / 60, 0, 1) : clamp(((Number(s.aoa) || 0) - 2) / 18 + (Number(s.flaps) || 0) / 45, 0, 1);
     case 'aileron':
       return clamp(Number(s.aileron) || 0, -1, 1);
     case 'elevator':
@@ -610,7 +648,7 @@ function finishAirbus(scene, shade) {
     if (node.isMesh && (node.name === GEAR || node.name.startsWith('gear_'))) node.material = gear;
   });
   skin.map.anisotropy = 16;
-  const uniforms = airframeUniforms(true);
+  const uniforms = airframeUniforms('a380');
   const life = new Cabin(PANES.map((p) => p.map((x) => x * 0.0185)));
   const lightMap = new THREE.DataTexture(life.lights, COLUMNS, 4, THREE.RGBAFormat),
     glowMap = new THREE.DataTexture(life.glow, COLUMNS, 4, THREE.RGBAFormat),
@@ -629,9 +667,9 @@ function finishAirbus(scene, shade) {
     uBlade: { value: new THREE.Vector4() },
   };
   const frame = RIGS.a380.frame;
-  weatherproof(gear, uniforms, { jet: true, key: 'gear', extra: (shader) => gearDetail(shader, frame, shade) });
+  weatherproof(gear, uniforms, { type: 'a380', key: 'gear', extra: (shader) => gearDetail(shader, frame, shade) });
   weatherproof(skin, uniforms, {
-    jet: true,
+    type: 'a380',
     key: 'skin',
     extra(shader) {
       polish(shader);
@@ -642,7 +680,7 @@ function finishAirbus(scene, shade) {
       skinDetail(shader, frame, shade);
     },
   });
-  return { uniforms, glass, life, lightMap, glowMap, guestMap, textures: [mask, owner, lightMap, glowMap, guestMap, shade], depth: bentDepth(uniforms), inner: lining(uniforms, true) };
+  return { uniforms, glass, life, lightMap, glowMap, guestMap, textures: [mask, owner, lightMap, glowMap, guestMap, shade], depth: bentDepth(uniforms), inner: lining(uniforms, 'a380') };
 }
 
 // The Cessna's paint outside, and again on the copy seen from its own cockpit.
@@ -681,7 +719,7 @@ function separateFans(scene, uniforms) {
   src.setIndex(rest);
   const metal = new THREE.MeshStandardMaterial({map:body.material.map, metalness:.72, roughness:.30, envMapIntensity:.78, side:THREE.DoubleSide});
   // The nacelles bend with the wing in the shader; the blades must go with them.
-  weatherproof(metal, uniforms, { jet: true, key: 'fan', extra: fanDetail });
+  weatherproof(metal, uniforms, { type: 'a380', key: 'fan', extra: fanDetail });
   blades.forEach((ids,k) => {
     const g = new THREE.BufferGeometry();
     for (const [name,attr] of Object.entries(src.attributes)) {
@@ -703,7 +741,7 @@ function separateFans(scene, uniforms) {
 // so that raising it does not open a hole onto the sky.
 function floorSpoilerBays(scene, uniforms) {
   const floor = new THREE.MeshStandardMaterial({ color: 0x4a4f52, roughness: 0.82, metalness: 0.1, side: THREE.DoubleSide });
-  weatherproof(floor, uniforms, { jet: true, key: 'bay' });
+  weatherproof(floor, uniforms, { type: 'a380', key: 'bay' });
   for (const panel of scene.children.filter((o) => o.name.startsWith('spoiler_'))) {
     const bay = new THREE.Mesh(panel.geometry.clone().translate(0, -0.12, 0), floor);
     bay.name = panel.name.replace('spoiler', 'bay');
@@ -716,8 +754,8 @@ function prepare(type, rig) {
     const { cuts, parts } = expand(rig);
     cache.set(
       type,
-      Promise.all([loader.loadAsync(rig.url), shadeTexture(type)]).then(async ([gltf, shade]) => {
-        const pictures = [shade];
+      (rig.build ? Promise.resolve([rig.build(), null]) : Promise.all([loader.loadAsync(rig.url), shadeTexture(type)])).then(async ([gltf, shade]) => {
+        const pictures = shade ? [shade] : [];
         gltf.scene.traverse((o) => pictures.push(...Object.values(o.material ?? {}).filter((v) => v?.isTexture)));
         await compressed(pictures);
         // Paint needs the physical material; convert standard ones up front.
@@ -738,15 +776,16 @@ function prepare(type, rig) {
           skin = finishAirbus(gltf.scene, shade);
           separateFans(gltf.scene, skin.uniforms);
           floorSpoilerBays(gltf.scene, skin.uniforms);
-          addFittings(gltf.scene, rig.frame, (m, extra) => weatherproof(m, skin.uniforms, { jet: true, key: 'fittings', extra }));
-        } else {
+          addFittings(gltf.scene, rig.frame, (m, extra) => weatherproof(m, skin.uniforms, { type: 'a380', key: 'fittings', extra }));
+        } else if (type === 'f16') skin = fighterSkin(gltf.scene);
+        else {
           cessna.shade = shade;
           cessna.marks = marksTexture();
-          skin = { uniforms: airframeUniforms(false), textures: [shade, cessna.marks], dials: [] };
+          skin = { uniforms: airframeUniforms('c172'), textures: [shade, cessna.marks], dials: [] };
           markRest(gltf.scene, rig.frame);
           addCessnaFittings(gltf.scene, rig.frame, (m, extra) => weatherproof(m, skin.uniforms, { key: 'fittings', extra }));
-          skin.depth = bentDepth(skin.uniforms, false);
-          skin.inner = lining(skin.uniforms, false);
+          skin.depth = bentDepth(skin.uniforms, 'c172');
+          skin.inner = lining(skin.uniforms, 'c172');
           const seen = new Set();
           gltf.scene.traverse((o) => {
             const m = o.material;
@@ -833,24 +872,25 @@ export async function loadModel(type) {
   // Light from the instrument panel, spilling aft over the front seats.
   const panelGlow = new THREE.PointLight(0xffffff,0,1.9);
   panelGlow.position.set(0,1.86,.5);
-  if (type !== 'a380') model.add(dome, panelGlow);
+  if (type === 'c172') model.add(dome, panelGlow);
   // Every lamp in the aircraft frame, where the paint shader lights from.
   const { uniforms, glass, life } = skin;
-  const jet = type === 'a380';
+  const jet = type === 'a380',
+    burner = type === 'f16' ? new Afterburner(model) : null;
   const scale = rig.frame.axes ?? [rig.frame.scale, rig.frame.scale, rig.frame.scale];
   const turn = rig.frame.yaw ? -1 : 1;
   const inFrame = (at) => new THREE.Vector3(...at.map((v, i) => (v - rig.frame.origin[i]) * scale[i] * (i === 1 ? 1 : turn)));
   const lamps = [...rig.lights, ...(rig.spots ?? [])].slice(0, LAMPS).map((light, i) => {
     const at = inFrame(light.at);
     if (light.kind === 'beacon' && jet) at.y += light.at[1] > 6 ? 0.45 : -0.45;
-    uniforms.uLampAt.value[i].set(at.x, at.y, at.z, jet ? 1.6 : 0.05);
+    uniforms.uLampAt.value[i].set(at.x, at.y, at.z, by(type, 1.6, 0.05, 0.03));
     if (light.to) {
       const aim = inFrame(light.to).sub(at).normalize();
       uniforms.uLampAim.value[i].set(aim.x, aim.y, aim.z, light.cone);
     }
     return { light, at, power: light.throw ?? rig.throws[light.kind] ?? 0, colour: new THREE.Color(light.color), out: uniforms.uLampColour.value[i] };
   });
-  const still = { bend: jet ? [1.4, 1.4] : [0.03, 0.03], wave: [0, 0], twist: [0, 0] };
+  const still = { bend: by(type, [1.4, 1.4], [0.03, 0.03], [0.056, 0.056]), wave: [0, 0], twist: [0, 0] };
   let wing = still;
   const bend = (x, z = 0) => wingOffset(type, wing, x, z);
   // Whether the part of the airframe at a point (aircraft frame) is still there.
@@ -861,7 +901,7 @@ export async function loadModel(type) {
   const intact = (x, y, z) => !torn.some((r) => inRegion(r, x, y, z) || inRegion(r, x, y + (jet ? 2 : 0.2), z));
   const nodesOf = new Map(parts.map((p) => [p.node.name, p]));
   let warm = 3;
-  const state = new SkinState(jet);
+  const state = new SkinState();
   const flash = { strobe: 0, beacon: 0 };
   let flight = null,
     cabinTick = 0,
@@ -940,7 +980,8 @@ export async function loadModel(type) {
       else if (failed) glass.uAlert.value.set(0.42, 0.22, 0.02).multiplyScalar(blink * (0.3 + 0.5 * night));
       else glass.uAlert.value.set(0, 0, 0);
       glass.uBlade.value.set(wiper ? wiper.angle : 1.45, 1, 0, 0);
-    } else {
+    } else if (burner) burner.update(s, time, step, daylight, env);
+    else {
       people.update({ ...s, agl: env.agl }, step);
       dome.intensity = power && s.cabinLights ? 0.25 + 1.35 * night : 0;
       const screens = power && s.avionics ? night : 0;
@@ -976,7 +1017,7 @@ export async function loadModel(type) {
         }
         continue;
       }
-      const value = part.input === 'spoiler' ? panels : input(s, part);
+      const value = part.input === 'spoiler' ? panels : input(s, part, /_L$/.test(p.node.name) ? -1 : 1);
       rotation.setFromAxisAngle(p.axis, value * (part.gain ?? 0.3));
       p.pivot.quaternion.copy(rotation);
       if (p.slide) p.pivot.position.copy(p.base).addScaledVector(p.slide, value);
@@ -988,7 +1029,7 @@ export async function loadModel(type) {
     for (const l of lights) {
       const kind = l.light.kind;
       let on = s.lights ? 1 : 0;
-      if (kind === 'landing') on = s.landingLights && s.gear > .85 && !(jet && lost.includes('gearNose')) ? 1 : 0;
+      if (kind === 'landing') on = s.landingLights && s.gear > .85 && !(type !== 'c172' && lost.includes('gearNose')) ? 1 : 0;
       if (kind === 'beacon') on = s.beacon && (running || s.lights) ? Math.max(0, Math.sin(time * Math.PI * 2 * .95)) ** 8 : 0;
       if (kind === 'strobe') on = s.strobes && (!s.grounded || s.groundSpeed > 35) && (t < .065 || (t > .14 && t < .205)) ? 1 : 0;
       if (!s.electrical || (torn.length && !intact(l.place.x, l.place.y, l.place.z))) on = 0;
@@ -1022,7 +1063,7 @@ export async function loadModel(type) {
   // structure.js), as a group whose origin is the middle of the piece. `at` is that
   // point in the aircraft frame.
   function shed({ name, carried, region, others }, frame) {
-    const own = airframeUniforms(jet),
+    const own = airframeUniforms(type),
       group = new THREE.Group(),
       inverse = new THREE.Matrix4(),
       toE = new THREE.Matrix4(),
@@ -1076,8 +1117,8 @@ export async function loadModel(type) {
     if (!meshes.length || bounds.isEmpty()) return null;
     const at = bounds.getCenter(new THREE.Vector3()),
       size = bounds.getSize(new THREE.Vector3()),
-      inner = lining(own, jet),
-      depth = bentDepth(own, jet);
+      inner = lining(own, type),
+      depth = bentDepth(own, type);
     for (const [g, material] of meshes) {
       g.translate(-at.x, -at.y, -at.z);
       for (const m of [material, inner]) {
@@ -1117,6 +1158,7 @@ export async function loadModel(type) {
   }
   function dispose() {
     people?.dispose();
+    burner?.dispose();
     for (const l of lights) {
       l.mesh.geometry.dispose();
       l.glow.material.dispose();
@@ -1128,7 +1170,7 @@ export async function loadModel(type) {
     }
     root.removeFromParent();
   }
-  return { root, update, place, dispose, shed, intact, bend, rig, flash, state, uniforms, life };
+  return { root, update, place, dispose, shed, intact, bend, rig, flash, state, uniforms, life, burner };
 }
 
 // Releases the shared GPU resources of loaded models (on page teardown).

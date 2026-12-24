@@ -43,6 +43,7 @@
     <link rel="modulepreload" href="flight-sim/cockpit-a380-overhead.js" />
     <link rel="modulepreload" href="flight-sim/cockpit-a380.js" />
     <link rel="modulepreload" href="flight-sim/cockpit-c172.js" />
+    <link rel="modulepreload" href="flight-sim/cockpit-f16.js" />
     <link rel="modulepreload" href="flight-sim/cockpit-mouse.js" />
     <link rel="modulepreload" href="flight-sim/collision.js" />
     <link rel="modulepreload" href="flight-sim/contrails.js" />
@@ -54,6 +55,10 @@
     <link rel="modulepreload" href="flight-sim/depth.js" />
     <link rel="modulepreload" href="flight-sim/dynamic-buffer.js" />
     <link rel="modulepreload" href="flight-sim/exposure.js" />
+    <link rel="modulepreload" href="flight-sim/f16-hud.js" />
+    <link rel="modulepreload" href="flight-sim/f16-model.js" />
+    <link rel="modulepreload" href="flight-sim/f16-shape.js" />
+    <link rel="modulepreload" href="flight-sim/flight-control.js" />
     <link rel="modulepreload" href="flight-sim/flightdeck-glow.js" />
     <link rel="modulepreload" href="flight-sim/gate.js" />
     <link rel="modulepreload" href="flight-sim/geo/airfield-ground.js" />
@@ -78,6 +83,7 @@
     <link rel="modulepreload" href="flight-sim/hull.js" />
     <link rel="modulepreload" href="flight-sim/icons.js" />
     <link rel="modulepreload" href="flight-sim/input.js" />
+    <link rel="modulepreload" href="flight-sim/kinds.js" />
     <link rel="modulepreload" href="flight-sim/landmark-detail.js" />
     <link rel="modulepreload" href="flight-sim/landmark-shape.js" />
     <link rel="modulepreload" href="flight-sim/landmarks.js" />
@@ -133,6 +139,7 @@
   </head>
   <body>
     <canvas id="sky"></canvas>
+    <div id="vision" hidden></div>
     <div id="menu">
       <header>
         <div class="brand">
@@ -154,8 +161,9 @@
       <aside id="setup" aria-label="Flight setup">
         <div id="options">
           <div id="planes" class="segment" role="group" aria-label="Aircraft">
-            <button type="button" data-plane="a380"><b>Airbus A380</b><small>Airliner</small></button
-            ><button type="button" data-plane="c172"><b>Cessna 172</b><small>Light aircraft</small></button>
+            <button type="button" data-plane="a380"><b>A380</b><small>Airliner</small></button
+            ><button type="button" data-plane="c172"><b>Cessna</b><small>Light aircraft</small></button
+            ><button type="button" data-plane="f16"><b>F-16</b><small>Fighter jet</small></button>
           </div>
           <div id="startMode" class="segment" role="group" aria-label="Kind of flight">
             <button type="button" data-mode="ground"><i data-icon="takeoff"></i>Take off</button

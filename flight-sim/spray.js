@@ -14,6 +14,7 @@ const SOURCES = {
     size: 1, reach: 145,
   },
   c172: { wheels: [[0, -1.25, -1.3, 0.5], [-1.25, -1.25, 0.45, 1], [1.25, -1.25, 0.45, 1]], engines: [], size: 0.2, reach: 58 },
+  f16: { wheels: [[0, -1.95, -3.2, 0.6], [-1.18, -1.95, 0.48, 1], [1.18, -1.95, 0.48, 1]], engines: [[0, -1.9, 6]], size: 0.34, reach: 150 },
 };
 
 const vertexShader = `
@@ -84,8 +85,9 @@ export class Spray {
     Object.assign(p, { life, age: 0, size, alpha, snow, seed: Math.random() });
   }
   /** plane: the exterior group; ground velocity and wind in world axes, m/s. */
-  update(s, jet, plane, velocity, wind, wx, surface, daylight, height, dt) {
-    const spec = SOURCES[jet ? 'a380' : 'c172'];
+  update(s, type, plane, velocity, wind, wx, surface, daylight, height, dt) {
+    const spec = SOURCES[type],
+      jet = type === 'a380';
     const wet = wx ? clamp(wx.wetness || 0, 0, 1) : 0,
       snow = wx ? clamp(wx.surfaceSnow || 0, 0, 1) : 0;
     const film = Math.max(wet > 0.25 ? wet : 0, snow);
@@ -108,20 +110,20 @@ export class Spray {
           a.set(x + rnd() * 1.6 * spec.size, y + 0.3 * spec.size, z + rnd() * speed * dt * 2).applyQuaternion(q).add(plane.position);
           // Dragged along at first, up and out to the sides.
           const v = new T.Vector3((Math.sign(x) * 0.5 + rnd()) * 7 * spec.size, (2.5 + Math.random() * 5) * spec.size * (0.5 + fling), -speed * (0.25 + 0.3 * Math.random())).applyQuaternion(q);
-          this.emit(a, v, (0.7 + Math.random() * 0.9) * (jet ? 1 : 0.6), (1.3 + Math.random() * 1.5) * spec.size, (jet ? 0.34 : 0.13) * film * Math.min(1, fling + 0.2), snow);
+          this.emit(a, v, (0.7 + Math.random() * 0.9) * (jet ? 1 : 0.6), (1.3 + Math.random() * 1.5) * spec.size, (jet ? 0.34 : type === 'f16' ? 0.2 : 0.13) * film * Math.min(1, fling + 0.2), snow);
         }
         slot++;
       }
       // Jet blast lifts water behind the engines; reversers throw it ahead of them.
       spec.engines.forEach(([x, y, z], i) => {
         const power = clamp(((s.engines[i] || 0) - 0.42) / 0.5, 0, 1);
-        const back = s.reverse && i > 0 && i < 3;
+        const back = jet && s.reverse && i > 0 && i < 3;
         this.debt[slot] += dt * power * film * 22;
         while (this.debt[slot] >= 1) {
           this.debt[slot]--;
-          a.set(x + rnd() * 4, y, back ? z - 4 : z + 16 + Math.random() * 14).applyQuaternion(q).add(plane.position);
+          a.set(x + rnd() * 4 * (jet ? 1 : 0.4), y, back ? z - 4 : z + 16 + Math.random() * 14).applyQuaternion(q).add(plane.position);
           const v = new T.Vector3(rnd() * 11 + (back ? Math.sign(x) * 5 : 0), 2 + Math.random() * 5, back ? -14 - Math.random() * 14 : 22 + 20 * Math.random()).applyQuaternion(q);
-          this.emit(a, v, 1 + Math.random() * 1.1, 3 + Math.random() * 3, (back ? 0.2 : 0.14) * film * (0.3 + power), snow);
+          this.emit(a, v, 1 + Math.random() * 1.1, (3 + Math.random() * 3) * (jet ? 1 : 0.6), (back ? 0.2 : 0.14) * film * (0.3 + power), snow);
         }
         slot++;
       });

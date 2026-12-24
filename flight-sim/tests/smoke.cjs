@@ -195,6 +195,29 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.isVisible('#resume'), true, 'the earlier flight is still kept');
       await page.click('[data-mode=ground]');
     });
+    await step('the fighter flies from its cockpit, and hard turns dim the view', async () => {
+      await page.click('[data-plane=f16]');
+      await page.waitForFunction(() => sim.type === 'f16' && sim.view.type === 'f16' && sim.view.active.imported);
+      await page.evaluate(() => { sim.view.autoScale = false; sim.view.scale = 0.3; sim.view.resize(); });
+      await page.click('[data-mode=mission]');
+      assert.equal(await page.locator('#missions [data-mission]:not([disabled])').count(), 11, 'its own missions');
+      await page.click('[data-mode=approach]');
+      await page.click('#launch');
+      await page.waitForFunction(() => sim.playing && !sim.staging && sim.flight.time > 0.3);
+      await page.evaluate(() => sim.view.switchView(1));
+      await frames(page, 4);
+      const now = await page.evaluate(() => ({ lines: sim.view.active.fitted.hud.n, clear: document.getElementById('vision').hidden }));
+      assert.ok(now.lines > 100 && now.clear, JSON.stringify(now));
+      await page.evaluate(() => { const s = sim.s; Object.defineProperty(s, 'gStrain', { configurable: true, get: () => 0.8, set() {} }); });
+      await frames(page, 4);
+      assert.equal(await page.isVisible('#vision'), true);
+      await page.evaluate(() => { delete sim.s.gStrain; sim.s.gStrain = 0; });
+      await page.waitForSelector('#vision', { state: 'hidden' });
+      await page.evaluate(() => sim.showMenu());
+      await page.click('[data-plane=a380]');
+      await page.waitForFunction(() => sim.view.type === 'a380' && sim.view.active.imported);
+      await page.click('[data-mode=ground]');
+    });
     await step('scenery workers that fail are replaced', async () => {
       await page.close();
       refuse = (url) => url.pathname.endsWith('/tile-worker.js');

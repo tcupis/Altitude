@@ -25,6 +25,7 @@ export const runways = [
 export const gates = {
   a380: { ...ll(-1713, 15.3), heading: 270 },
   c172: { ...ll(-795, -915), heading: 90 },
+  f16: { ...ll(-795, -915), heading: 90 },
 };
 
 const runwayDefs = [0, 2].map((i) => {

@@ -17,27 +17,28 @@ const CALM = sky('clear', 9, 0, 3);
 export const CHALLENGES = [
   {
     id: 'calm', name: 'Smooth and straight', note: 'Clear morning, hardly any wind', sky: CALM,
-    c172: { end: 'EGKB 21' }, a380: { end: 'EGLL 27L' },
+    c172: { end: 'EGKB 21' }, a380: { end: 'EGLL 27L' }, f16: { end: 'EGQS 23' },
   },
   {
     id: 'crosswind', name: 'Crosswind', note: 'Strong wind from the side', sky: sky('scattered', 14, 80, 0),
-    c172: { end: 'NZWN 34', windSpeed: 13, gust: 4 }, a380: { end: 'KJFK 31L', windSpeed: 25, gust: 7 },
+    c172: { end: 'NZWN 34', windSpeed: 13, gust: 4 }, a380: { end: 'KJFK 31L', windSpeed: 25, gust: 7 }, f16: { end: 'EHLW 23', windSpeed: 21, gust: 6 },
   },
   {
     id: 'short', name: 'Short strip', note: 'Touch down early and brake', sky: sky('clear', 11, 15, 6),
-    c172: { end: 'TNCS 12', windSpeed: 9 }, a380: { end: 'TNCM 10', windSpeed: 12 },
+    c172: { end: 'TNCS 12', windSpeed: 9 }, a380: { end: 'TNCM 10', windSpeed: 12 }, f16: { end: 'ESSB 30', windSpeed: 9 },
   },
   {
     id: 'storm', name: 'Storm', note: 'Rain, gusts and rough air', sky: sky('storm', 16, 35, 0),
     c172: { end: 'LXGB 27', windSpeed: 14, gust: 7, turbulence: 0.3, visibility: 7 }, a380: { end: 'VHHH 07R', windSpeed: 25, gust: 12, turbulence: 0.5, visibility: 6 },
+    f16: { end: 'BIKF 10', windSpeed: 25, gust: 11, turbulence: 0.4, visibility: 6 },
   },
   {
     id: 'night', name: 'Night', note: 'Only the lights to go by', sky: sky('clear', 23, 20, 5),
-    c172: { end: 'EIDW 28L' }, a380: { end: 'KSFO 28R' },
+    c172: { end: 'EIDW 28L' }, a380: { end: 'KSFO 28R' }, f16: { end: 'KLSV 21L' },
   },
   {
     id: 'fog', name: 'Fog', note: 'The runway appears late', sky: sky('fog', 8, 0, 2, 0, { visibility: 1.2 }),
-    c172: { end: 'EGMD 21' }, a380: { end: 'EDDF 25C' },
+    c172: { end: 'EGMD 21' }, a380: { end: 'EDDF 25C' }, f16: { end: 'EGXC 25' },
   },
 ];
 
@@ -132,6 +133,34 @@ export const EMERGENCIES = [
       ],
     },
   },
+  // F-16
+  {
+    id: 'flameout', name: 'Engine out', note: 'One engine, and it has stopped', sky: sky('clear', 10, 10, 6),
+    f16: {
+      end: 'EGQS 23', from: { dist: 30000, side: 0, height: 3300, turn: 0, ias: 300 },
+      when: (s, m) => m.clock > 6, fail: ['engine1'],
+      steps: [
+        { ...glide(200, 285, 'The engine has stopped and will not start again. Glide at 210–280 kt: that takes you about 10 km for each kilometre of height. The emergency power unit runs the controls for ten minutes.'), within: 45 },
+        on('apu', 'apu', 'Ran the jet fuel starter', 'More hydraulic power', 'Start the jet fuel starter. It helps the emergency power unit to move the controls.', 'Start JFS', 60),
+        { name: 'Kept the gear for the runway', title: 'Gear', text: 'Glide straight to the runway. The gear halves the gliding distance, so lower it only when you are sure to get there: at about 5 km, from 900 m or higher.', act: 'gear', label: 'Gear down', done: (s, m) => m.struck && s.gear > 0.95 && m.height < 1500 },
+        { ...land('Aim well before the runway and keep 190 kt. Raise the nose early, from about 60 m, and hold it up after touchdown. Too high? Use the speedbrake.'), act: null },
+      ],
+    },
+  },
+  {
+    id: 'fuel', name: 'Almost out of fuel', note: 'Every kilogram counts', sky: sky('scattered', 18, 20, 8),
+    f16: {
+      end: 'EGPE 23', from: { dist: 70000, side: 0, height: 4500, turn: 0, ias: 300 },
+      setup: (f) => { f.s.fuel = 380; f.tanks[0] = f.tanks[1] = 190; },
+      when: (s, m) => m.clock > 3,
+      steps: [
+        { name: 'Left the afterburner off', title: 'Bingo fuel', text: 'There is fuel for about ten minutes, and the runway is 70 km away. Leave the afterburner alone: it would burn all of it in one.', keep: (s) => s.burner < 0.02 },
+        { name: 'Flew at a thrifty speed', title: 'Save fuel', text: 'Reduce power and fly at 230–330 kt. Keep your height: descending late costs less than flying low.', hold: 20, within: 90, done: (s) => between(s.ias, 225, 335) && s.throttle < 0.62 },
+        { name: 'Extended the gear late', title: 'Approach', text: 'Leave the gear up until 10 km before the runway. The autopilot can fly the approach.', act: 'landingAssist', label: 'Assist landing', done: (s, m) => s.gear > 0.95 && leg(s, m.end).distance < 15000 },
+        land('Land from the first approach. There is no fuel for a second one.'),
+      ],
+    },
+  },
   {
     id: 'ash', name: 'Volcanic ash', note: 'All four engines stop at night', sky: sky('scattered', 23, 10, 5),
     a380: {
@@ -161,6 +190,17 @@ export const EMERGENCIES = [
         { name: 'Levelled off at 10,000 ft', title: 'Level off', text: 'Level off at about 10,000 ft, retract the speedbrakes and add power.', hold: 6, within: 480, done: (s) => s.alt < 3500 && Math.abs(s.vs) < 4 && !s.spoiler, outcome: true },
       ],
     },
+    f16: {
+      end: 'EGQS 23', from: { dist: 120000, side: 30, height: 11600, turn: 0 }, goal: 'Level where people can breathe',
+      when: (s, m) => m.clock > 8, fail: ['pressurisation'],
+      steps: [
+        { name: 'Idle power', title: 'Emergency descent', text: 'The canopy seal is leaking and your mask can only do so much. Close the throttle.', act: 'idle', label: 'Idle power', within: 25, done: (s, m) => m.game.input.throttle < 0.1 && s.throttle < 0.35 },
+        on('spoiler', 'spoiler', 'Speedbrake out', 'Speedbrake', 'Extend the speedbrake to come down steeply without gaining speed.', 'Speedbrake', 35),
+        { name: 'Dived', title: 'Descend', text: 'Lower the nose to 15–20° below the horizon and descend at 10,000 ft/min or more.', within: 60, hold: 5, done: (s) => s.vs * FPM < -9000 },
+        { name: 'Cabin stayed below 28,000 ft', title: 'Descend', text: 'Keep descending to 10,000 ft. There you can breathe without a mask.', keep: (s) => s.cabinAltitude < 28000 },
+        { name: 'Levelled off at 10,000 ft', title: 'Level off', text: 'Ease out of the dive in good time. Level off at about 10,000 ft, retract the speedbrake and add power.', hold: 6, within: 300, done: (s) => s.alt < 3600 && s.alt > 900 && Math.abs(s.vs) < 5 && !s.spoiler, outcome: true },
+      ],
+    },
   },
   {
     id: 'icing', name: 'Ice on the wings', note: 'Heavier and slower by the minute', sky: sky('overcast', 11, 10, 8, 2, { temp: 4 }),
@@ -186,6 +226,17 @@ export const EMERGENCIES = [
         land('You have no landing light. Use the runway lights to judge your height, and let it settle.'),
       ],
     },
+    f16: {
+      name: 'Screens dark at night', note: 'No head-up display, no landing light',
+      end: 'EGXC 25', from: { dist: 15000, side: 0, height: 760, turn: 0, ias: 210 },
+      when: (s, m) => m.clock > 8, fail: ['electrical'],
+      steps: [
+        { name: 'Kept flying steadily', title: 'Blackout', text: 'The screens and the head-up display are dark. A battery keeps the flight controls alive. Hold the wings level with the round instruments below the keypad.', within: 30, hold: 6, done: (s) => Math.abs(s.roll) < 8 && Math.abs(s.vs) < 5 },
+        { name: 'Lowered the gear', title: 'Gear', text: 'The gear needs only hydraulic pressure. Lower it. The flaps follow.', act: 'gear', label: 'Gear down', done: (s, m) => m.struck && s.gear > 0.95 },
+        { name: 'Flew the final at 135–175 kt', title: 'Approach', text: 'Fly the final at about 150 kt.', hold: 5, done: (s, m) => !s.grounded && m.height < 250 && between(s.ias, 132, 180) },
+        land('You have no landing light. Use the runway lights to judge your height.'),
+      ],
+    },
   },
   {
     id: 'pitot', name: 'No airspeed', note: 'Fly by power and attitude', sky: sky('overcast', 13, 10, 7),
@@ -199,6 +250,14 @@ export const EMERGENCIES = [
         ...PITOT,
         { name: 'Extended gear and flaps to land', title: 'Configure', text: 'The autopilot needs airspeed, so fly by hand. Extend the flaps step by step and lower the gear. Use the ground speed in Autopilot and route.', act: (s) => (s.flapTarget < 30 ? 'flapsDown' : 'gear'), label: 'Next step', done: (s, m) => m.struck && s.gear > 0.95 && s.flaps >= 29 },
         land('Follow the glide path at a ground speed of about 145 kt, less the headwind.'),
+      ],
+    },
+    f16: {
+      end: 'EGXC 25', from: { dist: 24000, side: 0, height: 900, turn: 0, ias: 250 }, when: (s, m) => m.clock > 8, fail: ['pitot'],
+      steps: [
+        ...PITOT,
+        { name: 'Lowered the gear', title: 'Configure', text: 'The autopilot needs airspeed, so fly by hand. The path marker in the head-up display still shows where you are going: it needs no airspeed. Lower the gear about 12 km before the runway.', act: 'gear', label: 'Gear down', done: (s, m) => m.struck && s.gear > 0.95 },
+        land('Put the path marker on the start of the runway. Fly a ground speed of about 150 kt, less the headwind.'),
       ],
     },
   },
@@ -257,10 +316,10 @@ const fade = (v, full, none) => clamp((none - v) / (none - full), 0, 1);
 
 // Points for a landing. t: the touchdown, stopped: whether the aircraft stayed on the runway.
 export function scoreLanding(t, type, stopped) {
-  const heavy = AIRCRAFT[type].emptyMass > 100000, light = AIRCRAFT[type].emptyMass < 3000;
+  const heavy = AIRCRAFT[type].emptyMass > 100000, light = AIRCRAFT[type].emptyMass < 3000, fighter = type === 'f16';
   const fpm = t.sink * FPM, late = Math.abs(t.past - t.aim);
   const parts = [
-    ['Touchdown', rnd(fpm) + ' ft/min', 35 * fade(fpm, light ? 110 : 160, light ? 480 : 700), 35],
+    ['Touchdown', rnd(fpm) + ' ft/min', 35 * fade(fpm, light ? 110 : fighter ? 260 : 160, light ? 480 : fighter ? 800 : 700), 35],
     ['Off the centreline', t.cross < 9.95 ? t.cross.toFixed(1) + ' m' : rnd(t.cross) + ' m', 25 * fade(t.cross, light ? 1 : 2, light ? 9 : 20), 25],
     ['From the aiming point', rnd(late) + ' m ' + (t.past < t.aim ? 'short' : 'long'), 20 * fade(late, light ? 40 : 100, light ? 260 : 750), 20],
     ['Speed', rnd(t.ias) + ' kt, aim ' + rnd(t.target), 10 * fade(Math.abs(t.ias - t.target), light ? 6 : 7, light ? 22 : 28), 10],
@@ -411,7 +470,9 @@ export class Mission {
     const step = def.steps[i];
     if (!step) return null;
     if (step.outcome && s.grounded && this.touch) return null;
-    return [step.title, step.text, typeof step.act === 'function' ? step.act(s) : step.act ?? null, step.label ?? ''];
+    const act = typeof step.act === 'function' ? step.act(s) : step.act ?? null;
+    // While the gear is on its way down, a second press would only send it back up.
+    return [step.title, step.text, act === 'gear' && s.gearTarget > 0.5 ? null : act, step.label ?? ''];
   }
   // Something to keep to is shown for a while, after the steps before it.
   next(k) {

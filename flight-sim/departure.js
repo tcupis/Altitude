@@ -1,4 +1,5 @@
 // Puts an aircraft at the start of a flight: a new one from the menu, or a saved one.
+import { PLANES } from './kinds.js';
 import { Flight, AIRCRAFT } from './physics.js';
 import { gates, runways } from './airport.js';
 import { sightPoint } from './starts.js';
@@ -20,14 +21,14 @@ export function start(game) {
     strip = heathrow && !gate ? runways.find((r) => r.id === end.end) : null;
   game.setConditions(mission, end);
   prepare(game);
-  const run = heathrow || game.jet ? 9300 : 6000; // metres from the runway for an approach start
+  const run = game.pick(9300, heathrow ? 9300 : 6000, 8000); // metres from the runway for an approach start
   const point = gate && heathrow
     ? gates[game.type]
     : kind === 'air'
       ? airPoint(end, mission.from)
       : kind === 'sight'
       ? sightPoint(place, game.type)
-      : { ...offset(end, end.course, final ? -run : strip ? 165 : end.length < 1000 ? 12 : game.jet ? 90 : 55), heading: end.course };
+      : { ...offset(end, end.course, final ? -run : strip ? 165 : end.length < 1000 ? 12 : game.pick(90, 55, 60)), heading: end.course };
   game.flight = new Flight(game.type, {
     seed: 1 + Math.floor(Math.random() * 1e9),
     ...game.cfg,
@@ -36,8 +37,8 @@ export function start(game) {
     cold: kind === 'gate',
     gear: final,
     alt: final ? end.elev + run * 0.0524 + 15 : (point.alt ?? (end?.elev ?? 25) + AIRCRAFT[game.type].cgHeight),
-    flaps: final ? (game.jet ? 30 : 20) : kind === 'runway' && game.jet ? 15 : 0,
-    ias: final ? (game.jet ? 148 : 65) : mission?.from?.ias,
+    flaps: final ? game.pick(30, 20, 20) : game.type === 'f16' && !air ? undefined : kind === 'runway' && game.jet ? 15 : 0,
+    ias: final ? game.pick(148, 65, 145) : mission?.from?.ias,
   });
   mission?.setup?.(game.flight);
   game.mission = mission ? new Mission(game, mission, end) : null;
@@ -136,7 +137,7 @@ function enter(game, { gate, air, final }) {
   game.savedAt = performance.now();
   $('menu').hidden = true;
   $('play').hidden = false;
-  $('identity').textContent = game.jet ? 'A380' : 'Cessna 172';
+  $('identity').textContent = PLANES[game.type].short;
   game.touch.ready();
   $('launch').blur();
   game.last = performance.now();
@@ -173,7 +174,7 @@ export function stage(game) {
   }
   for (let i = 0; i < nav.visible.length; i += 2) nav.update(view.frame, view.world);
   if (kind === 'runway' || parked) {
-    const out = field?.state === 'ready' && nav.fields.departure(field, planned, game.jet);
+    const out = field?.state === 'ready' && nav.fields.departure(field, planned, game.type);
     if (out) {
       Object.assign(s, { lat: out.lat, lon: out.lon });
       game.flight.face(out.heading);
@@ -189,7 +190,7 @@ export function stage(game) {
       game.tell(planned.airport + ', ' + out.name);
     } else {
       // The runway may have moved to where the map shows it.
-      Object.assign(s, offset(planned, planned.course, planned.length < 1000 ? 12 : game.jet ? 90 : 55));
+      Object.assign(s, offset(planned, planned.course, planned.length < 1000 ? 12 : game.pick(90, 55, 60)));
       game.flight.face(planned.course);
       game.gate = false;
       if (parked) game.tell('No taxi route is mapped here for game aircraft. Starting on runway ' + planned.end + '.');
@@ -210,7 +211,7 @@ export function stage(game) {
   } else {
     nav.scan(view.frame, view.world);
     const end = nav.dest.airport === planned.airport ? nav.dest : planned,
-      run = Math.min(game.jet ? 9300 : 6000, end.clear || Infinity),
+      run = Math.min(game.pick(9300, 6000, 8000), end.clear || Infinity),
       p = offset(end, end.course + 180, run),
       ground = view.world.ground(p.lat, p.lon);
     Object.assign(s, p, { alt: Math.max(nav.guidance.path(end, run) + 5, ground + 120) });

@@ -1,3 +1,4 @@
+import { PLANES } from './kinds.js';
 import * as T from 'three';
 import { clamp, wrap } from './guidance.js';
 
@@ -72,11 +73,11 @@ export const CONTROLS = {
 };
 const pad = (v) => String(Math.round(v) % 360).padStart(3, '0') + '°';
 const RANGES = [10, 20, 40, 80];
-// [name, text, one step, fast step, turn(value, amount, jet)]
+// [name, text, one step, fast step, turn(value, amount, type)]
 const DIALS = {
-  targetSpeed: ['Autopilot speed', (v) => Math.round(v) + ' kt', 1, 5, (v, d, jet) => clamp(Math.round(v + d), 35, jet ? 340 : 160)],
+  targetSpeed: ['Autopilot speed', (v) => Math.round(v) + ' kt', 1, 5, (v, d, type) => clamp(Math.round(v + d), 35, PLANES[type].top)],
   targetHdg: ['Autopilot heading', pad, 1, 10, (v, d) => wrap(Math.round(v + d))],
-  targetAlt: ['Autopilot altitude', (v) => Math.round(v).toLocaleString('en-US') + ' ft', 100, 1000, (v, d, jet) => clamp(Math.round((v + d) / 100) * 100, 0, jet ? 43000 : 14500)],
+  targetAlt: ['Autopilot altitude', (v) => Math.round(v).toLocaleString('en-US') + ' ft', 100, 1000, (v, d, type) => clamp(Math.round((v + d) / 100) * 100, 0, PLANES[type].ceiling)],
   radarRange: ['Map range', (v) => v + ' NM', 1, 1, (v, d) => RANGES[clamp(RANGES.indexOf(v) + Math.sign(d), 0, RANGES.length - 1)] ?? 40],
 };
 const LEVERS = {
@@ -215,7 +216,7 @@ export class CockpitMouse {
       now = performance.now();
     const quick = now - (this.turned || 0) < 45;
     this.turned = now;
-    const v = next(this.value(dial), steps * (coarse || quick ? big : small), g.jet);
+    const v = next(this.value(dial), steps * (coarse || quick ? big : small), g.type);
     if (v === this.value(dial)) return;
     if (dial === 'radarRange') g.cfg.radarRange = v;
     else g.flight.select(dial, v);
@@ -371,7 +372,7 @@ export class CockpitMouse {
     this.force = true;
   }
   ahead() {
-    this.look = { yaw: 0, tilt: this.g.jet ? -0.22 : -0.2, zoom: 1 };
+    this.look = { yaw: 0, tilt: this.g.pick(-0.22, -0.2, -0.16), zoom: 1 };
     this.led = false;
   }
   guide(dt) {

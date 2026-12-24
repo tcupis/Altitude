@@ -1,3 +1,4 @@
+import { by } from './kinds.js';
 import * as T from 'three';
 import { runways } from './airport.js';
 import { tileXY, tileKey } from './geo/geodesy.js';
@@ -181,7 +182,7 @@ export class Navigation extends Navigator {
   }
   nearest(p, type, limit = 5) {
     const best = new Map([['EGLL', leg(p, heathrow[0]).distance]]),
-      minimum = type === 'a380' ? 1800 : 0;
+      minimum = by(type, 1800, 0, 1500);
     this.near(p, 250000, (r) => {
       if (r.length < minimum) return;
       const d = leg(p, r).distance;
@@ -441,7 +442,7 @@ export class Navigation extends Navigator {
   // Highest terrain ahead, and an approach slope that clears the ground before the runway.
   scan(frame, world) {
     const { p: profile, phase } = this.guidance,
-      jet = profile.cg > 5,
+      jet = profile.big,
       reach = jet ? 18000 : 6000;
     let top = -Infinity;
     for (const side of [-12, 0, 12])

@@ -267,7 +267,7 @@ export class StartMenu {
     $('spotField').hidden = !!this.sight || !!this.mission;
     if (this.sight || this.mission) return;
     const air = this.mode === 'air', a = this.g.nav.airports.get(this.code);
-    const parking = !air && (a.size > 0 ? 'Gate' : this.g.type === 'c172' && 'Parking');
+    const parking = !air && (a.size > 0 ? 'Gate' : this.g.type !== 'a380' && 'Parking');
     const key = this.mode + this.code;
     const options = this.ends().map(e => new Option('Runway ' + e.end + ' · ' + metres(e.length), e.end));
     if (parking) options.push(new Option(parking + ' · Engines running', 'stand'), new Option(parking + ' · Cold and dark', 'gate'));

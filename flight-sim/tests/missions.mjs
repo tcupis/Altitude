@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { AIRPORT_FILES, unpackAirports } from '../airport-data.js';
 import { Flight, AIRCRAFT } from '../physics.js';
+import { by } from '../kinds.js';
 import { Navigator, offset, leg, angle } from '../guidance.js';
 import { presets, middleCover } from '../weather.js';
 import { CHALLENGES, EMERGENCIES, missionsFor, missionFor, Mission, conditions, scoreLanding, readScores, medal } from '../missions.js';
@@ -29,12 +30,12 @@ ends.set('EGLL 09R', { id: 'EGLL 09R', airport: 'EGLL', end: '09R', lat: 51.4647
 function begin(type, id) {
   const def = missionFor(type, id), end = ends.get(def.end), said = [];
   const cfg = conditions(def, end.course, presets[def.sky.weather], middleCover(def.sky.weather));
-  const jet = type !== 'c172', air = def.kind !== 'runway', run = def.from ? 0 : jet ? 9300 : 6000;
+  const air = def.kind !== 'runway', run = def.from ? 0 : by(type, 9300, 6000, 8000);
   const at = def.from ? offset(end, end.course + 180 + def.from.side, def.from.dist) : offset(end, end.course, air ? -run : 60);
   const spec = AIRCRAFT[type];
   const flight = new Flight(type, {
-    ...cfg, ...at, seed: 7, airborne: air, gear: !def.from, flaps: def.from ? 0 : air ? (jet ? 30 : 20) : jet ? 15 : 0,
-    heading: def.from ? leg(at, end).heading + def.from.turn : end.course, ias: !air ? undefined : def.from ? def.from.ias : jet ? 148 : 65,
+    ...cfg, ...at, seed: 7, airborne: air, gear: !def.from, flaps: def.from ? 0 : air ? by(type, 30, 20, 20) : by(type, 15, 0, 20),
+    heading: def.from ? leg(at, end).heading + def.from.turn : end.course, ias: !air ? undefined : def.from ? def.from.ias : by(type, 148, 65, 145),
     alt: def.from ? end.elev + def.from.height : air ? end.elev + run * 0.0524 + 15 : end.elev + spec.cgHeight,
   });
   def.setup?.(flight);
@@ -76,7 +77,8 @@ const hold = (g, { ias, heading, pitch }) => {
 
 // The lists.
 assert.equal(CHALLENGES.length, 6);
-for (const type of ['a380', 'c172']) {
+const only = process.argv.find((a) => ['a380', 'c172', 'f16'].includes(a));
+for (const type of ['a380', 'c172', 'f16']) {
   const list = missionsFor(type);
   assert.equal(new Set(list.map((m) => m.id)).size, list.length);
   assert.ok(list.filter((m) => m.group === 'challenge').length >= 5 && list.filter((m) => m.group === 'emergency').length >= 5, type);
@@ -108,7 +110,7 @@ for (const type of ['a380', 'c172']) {
 
 // Challenges: the autopilot can land in each, so the conditions are within reach, but its
 // landing is not kept.
-for (const type of ['a380', 'c172'])
+for (const type of ['a380', 'c172', 'f16'].filter((x) => !only || x === only))
   for (const c of missionsFor(type).filter((m) => m.group === 'challenge')) {
     const g = begin(type, c.id);
     const r = fly(g, () => { if (!g.s.ap && !g.m.touch && g.f.time > 0.2) { g.f.action('ap'); if (!g.s.approach) g.f.action('approach'); } return { throttle: 0 }; }, 15);
@@ -120,7 +122,7 @@ for (const type of ['a380', 'c172'])
 // Emergencies: follow the guide's buttons, and fly by hand where the autopilot is out.
 const press = (g) => {
   const step = g.m.guide(), act = step?.[2];
-  if (!act || g.f.time < (g.wait ?? 0) || ['fms', 'landingAssist'].includes(act)) return;
+  if (!act || g.early && act === 'gear' || g.f.time < (g.wait ?? 0) || ['fms', 'landingAssist'].includes(act)) return;
   g.wait = g.f.time + 2;
   if (act === 'full' || act === 'idle') g.game.input.throttle = act === 'full' ? 1 : 0;
   else if (/^fire\d$/.test(act)) g.f.extinguish(+act[4]);
@@ -172,7 +174,44 @@ const pilots = {
   'pitot/c172': (g) => final(g, 72),
   'pitot/a380': (g) => final(g, 150),
   'flaps/a380': (g) => final(g, 195),
+  'flameout/f16': (g) => {
+    if (!g.m.did[2]) press(g);
+    const { s, m, end } = g;
+    if (m.touch || s.grounded) return stop(g);
+    const fix = g.game.nav.guidance.fix(s, end), track = end.course + lim(Math.atan(fix.left / 900) * 57.3, -30, 30), to = fix.along + 250;
+    if (!m.struck) return { ...hold(g, { heading: track, pitch: 1 }), throttle: 0.5 };
+    // High enough to reach the runway with the gear down: lower it, and lose the rest with the brake.
+    const reach = (m.height + (s.ias ** 2 - 190 ** 2) * 0.0135) / Math.max(1, to), down = s.gearTarget > 0.5;
+    g.early = !down && reach < 1 / 5.3;
+    if (down && s.spoiler !== (reach > 1 / 5.0 && m.height > 120)) g.f.action('spoiler');
+    if (m.height < 75) return { ...hold(g, { heading: track, pitch: lim(s.pitch + (-s.vs - 1 - m.height * 0.17) * 1.1, -8, 12) }), throttle: 0 };
+    return { ...hold(g, { heading: track, ias: down ? 200 : 245 }), throttle: 0 };
+  },
+  'fuel/f16': (g) => { if (g.m.clock < 26) return { ...hold(g, { heading: g.end.course, pitch: 2 }), throttle: 0.42 }; auto(g); return { throttle: 0 }; },
+  'cabin/f16': (g) => {
+    press(g);
+    const { s } = g;
+    if (s.alt < 3900) { if (s.spoiler) g.f.action('spoiler'); return { ...hold(g, { heading: s.heading, pitch: lim((3050 - s.alt) * 0.012 - s.vs * 0.12, -12, 10) }), throttle: 0.5 }; }
+    return hold(g, { heading: s.heading, pitch: g.m.struck ? -20 : 2.5 });
+  },
+  'electrical/f16': (g) => fighterFinal(g),
+  'pitot/f16': (g) => fighterFinal(g),
 };
+// The same in the fighter: the path is what its pilot sees and steers.
+function fighterFinal(g) {
+  const { s, m, end } = g, fix = g.game.nav.guidance.fix(s, end);
+  if (m.touch || s.grounded) return stop(g);
+  const track = end.course + lim(Math.atan(fix.left / 1100) * 57.3, -30, 30);
+  if (!m.did[0]) return { ...hold(g, { heading: track, pitch: 3 + lim(-s.vs * 0.5, -4, 4) }), throttle: 0.42 };
+  if (m.struck && s.gearTarget < 0.5 && fix.along < 12000 && s.tas < 280) g.f.action('gear');
+  const path = end.elev + g.f.spec.cgHeight + 0.0524 * Math.max(0, fix.along + 200), above = s.alt - path,
+    want = above < -4 && fix.along > 3000 ? 0 : lim(-3 - above * 0.05, -6, 0.5), gamma = Math.atan2(s.vs, Math.max(20, s.groundSpeed * 0.514)) * 57.3;
+  g.nose = lim((g.nose ?? s.pitch) + (want - gamma) * 0.012, -5, 13);
+  const flare = m.height < 14, pitch = flare ? s.pitch + lim((-s.vs - 1.1) * 1.3, -0.5, 2.5) : g.nose + (want - gamma) * 0.8;
+  const speed = fix.along < 12500 ? 150 : 210;
+  g.power = lim((g.power ?? 0.35) + (speed - s.tas) * 0.0003, 0, 0.8);
+  return { ...hold(g, { heading: track, pitch: Math.min(pitch, 13) }), throttle: flare && m.height < 4 ? 0 : lim(g.power + (speed - s.tas) * 0.02, 0, 0.8) };
+}
 // A hand-flown final: height with the nose, true speed with the power, the centreline with bank.
 function final(g, goal) {
   const { s, m, end } = g, fix = g.game.nav.guidance.fix(s, end), jet = g.game.type === 'a380';
@@ -195,7 +234,7 @@ function final(g, goal) {
   g.power = lim((g.power ?? 0.35) + (speed - s.tas) * 0.0003, 0, 0.8);
   return { ...hold(g, { heading: track, pitch }), throttle: flare ? 0 : lim(g.power + (speed - s.tas) * 0.02, 0, 1) };
 }
-for (const type of ['a380', 'c172'])
+for (const type of ['a380', 'c172', 'f16'].filter((x) => !only || x === only))
   for (const e of missionsFor(type).filter((m) => m.group === 'emergency')) {
     const g = begin(type, e.id), pilot = pilots[g.m.key];
     assert.ok(pilot, g.m.key + ' is not flown by this test');
@@ -207,7 +246,9 @@ for (const type of ['a380', 'c172'])
   }
 
 // Doing nothing is not enough, a repaired fault does not count, and a worse result changes nothing.
-{
+if (!only || only === 'c172') {
+  kept.clear();
+  fly(begin('c172', 'takeoff'), pilots['takeoff/c172']);
   const g = begin('c172', 'takeoff'), r = fly(g, (x) => { x.s.brake = false; return x.m.struck ? { pitch: 0.6 } : pilots['takeoff/c172'](x); });
   assert.ok(r.score < 70, 'stalled into the ground: ' + r.score);
   assert.equal(readScores()['takeoff/c172'] >= 80, true);

@@ -24,7 +24,7 @@ const part = process.argv[3];
     async function begin(type, { code, spot, air, sight }) {
       await page.evaluate((type) => {
         sim.showMenu();
-        if (sim.type !== type) sim.choose();
+        if (sim.type !== type) sim.choose(type);
       }, type);
       await page.waitForFunction((type) => sim.type === type && sim.view.active.imported && !document.querySelector('#launch').disabled, type);
       await page.evaluate(({ code, spot, air, sight }) => {

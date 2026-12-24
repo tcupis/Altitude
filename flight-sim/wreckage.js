@@ -3,6 +3,7 @@ import { uploadActive } from './dynamic-buffer.js';
 import { depthGLSL, landDepthGLSL, pictureSize } from './depth.js';
 import { AIRFRAME } from './structure.js';
 import { hitPrism } from './geo/solids.js';
+import { by } from './kinds.js';
 
 // What comes off a broken aircraft: the torn pieces themselves, scraps of skin,
 // sparks, fire, smoke and fuel. Pieces fly on under their own weight and drag
@@ -154,7 +155,7 @@ export class Wreckage {
   }
   // Where a part broke, in the aircraft frame.
   stump(event, at) {
-    const { parts, root, span, axis } = AIRFRAME[this.jet ? 'a380' : 'c172'],
+    const { parts, root, span, axis } = AIRFRAME[this.type],
       part = parts[event.name];
     if (event.name.startsWith('engine') && part.box) return new T.Vector3((part.box[0][0] + part.box[1][0]) / 2, part.box[1][1] + (this.jet ? 0.6 : 0), part.box[1][2] - (this.jet ? 2.5 : 0));
     if (part.along === 'x' && event.station != null) {
@@ -168,9 +169,9 @@ export class Wreckage {
   }
   tearOff(event, s, model, velocity) {
     const jet = this.jet,
-      part = AIRFRAME[jet ? 'a380' : 'c172'].parts[event.name],
-      scale = jet ? 1 : 0.17,
-      engine = event.name.startsWith('engine') || (!jet && event.name === 'nose'),
+      part = AIRFRAME[this.type].parts[event.name],
+      scale = by(this.type, 1, 0.17, 0.26),
+      engine = event.name.startsWith('engine') || event.name === by(this.type, '', 'nose', 'aft'),
       wing = event.name.startsWith('wing');
     const shape = model?.shed?.(event, this.plane);
     const at = shape ? shape.at.clone() : new T.Vector3(...(part.box ? [0, 1, 2].map((i) => (part.box[0][i] + part.box[1][i]) / 2) : [0, 0, 0]));
@@ -210,8 +211,8 @@ export class Wreckage {
       count = part.box ? 22 : 8;
     for (let i = 0; i < count; i++) {
       this.spot(edge.x + rnd() * 3 * scale, edge.y + this.bend(edge.x, edge.z) + rnd() * 2 * scale, edge.z + rnd() * 8 * scale);
-      this.b.copy(velocity).multiplyScalar(0.75 + 0.2 * Math.random()).add(out).add(this.size.set(rnd(), rnd(), rnd()).multiplyScalar(jet ? 22 : 8));
-      this.scrap(this.a, this.b, (0.3 + Math.random() ** 2 * 2.2) * (jet ? 1 : 0.22));
+      this.b.copy(velocity).multiplyScalar(0.75 + 0.2 * Math.random()).add(out).add(this.size.set(rnd(), rnd(), rnd()).multiplyScalar(by(this.type, 22, 8, 16)));
+      this.scrap(this.a, this.b, (0.3 + Math.random() ** 2 * 2.2) * by(this.type, 1, 0.22, 0.3));
       if (i % 2) this.puff(this.a, this.b.multiplyScalar(0.5), 0.5 + 0.6 * Math.random(), 1.8 * scale, 0.28, 0, [0.5, 0.5, 0.5]);
     }
     // Leaks from the stump. An engine's fuel line is shut off at the spar.
@@ -223,7 +224,7 @@ export class Wreckage {
   }
   fireball(strength) {
     const jet = this.jet,
-      k = (jet ? 1 : 0.24) * strength;
+      k = by(this.type, 1, 0.24, 0.42) * strength;
     const [cx, cy, cz] = this.core;
     for (let i = 0; i < 46; i++) {
       this.spot(cx + rnd() * 26 * k, cy + rnd() * 5 * k, cz + rnd() * 30 * k);
@@ -238,15 +239,16 @@ export class Wreckage {
   }
   /** plane: the exterior group. velocity and wind in world axes, m/s. near: solids
    * around the aircraft, as gathered for collisions. */
-  update(s, jet, plane, model, velocity, wind, f, ground, surface, daylight, height, dt, near = null) {
-    this.jet = jet;
+  update(s, type, plane, model, velocity, wind, f, ground, surface, daylight, height, dt, near = null) {
+    const jet = (this.jet = type === 'a380');
+    this.type = type;
     this.plane = plane;
     this.velocity = velocity;
     this.bend = model?.bend ?? (() => 0);
     this.model = model;
     this.near = near;
     // The tanks: in the wing box, where a hard crash starts its fire.
-    this.core = jet ? [0, -4, 0] : [0, 0.8, 0.2];
+    this.core = by(type, [0, -4, 0], [0, 0.8, 0.2], [0, 0.1, 0.6]);
     this.material.uniforms.height.value = height;
     this.material.uniforms.light.value.setScalar(0.02 + daylight * 0.95);
     // A new flight, or a repaired aircraft, starts clean.
@@ -263,12 +265,12 @@ export class Wreckage {
         this.tearOff(event, s, model, velocity);
       }
     const speed = velocity.length(),
-      scale = jet ? 1 : 0.2;
+      scale = by(type, 1, 0.2, 0.32);
     if (s.wreck && dt > 0) {
       // It takes a hard blow to burst the tanks and light what comes out. A later
       // blow can do what the first did not.
       const hard = s.impact?.speed ?? 0;
-      if (!this.burning && s.fuel > (jet ? 800 : 8) && hard > (jet ? 22 : 17) && hard > (this.blow ?? 0)) {
+      if (!this.burning && s.fuel > by(type, 800, 8, 60) && hard > by(type, 22, 17, 20) && hard > (this.blow ?? 0)) {
         this.burning = 1;
         this.fireball(clamp(hard / 60, 0.6, 1.3));
       }
@@ -286,7 +288,7 @@ export class Wreckage {
   }
   sources(s, speed, scale, surface, dt, surfaceWet = this.wet ?? 0) {
     const jet = this.jet,
-      low = s.alt - surface < (jet ? 22 : 4),
+      low = s.alt - surface < by(this.type, 22, 4, 5),
       trail = clamp(speed / 3.5, 12, 45),
       { a, b } = this;
     this.wounds = this.wounds.filter((x) => (x.age += dt) < x.lasts && !(s.crashed && x.age > 25) && s.fuel > 1);
@@ -309,7 +311,7 @@ export class Wreckage {
     }
     // An engine on fire that is still in its place. Flames while it is fed, smoke
     // until it has cooled.
-    const engines = jet ? [[-25.7, -5.5, 3], [-14.85, -6.6, -4.6], [14.85, -6.6, -4.6], [25.7, -5.5, 3]] : [[0.2, -0.3, -1.2]];
+    const engines = jet ? [[-25.7, -5.5, 3], [-14.85, -6.6, -4.6], [14.85, -6.6, -4.6], [25.7, -5.5, 3]] : [by(this.type, null, [0.2, -0.3, -1.2], [0, 0, 6.2])];
     engines.forEach((at, i) => {
       const fire = s.fire?.[i] ?? 0;
       if (fire < 0.004 || s.lost?.includes('engine' + (i + 1)) || !this.stands(...at)) return;
@@ -327,22 +329,22 @@ export class Wreckage {
     // Rubber: a puff as the wheels spin up, and smoke while the tyres scrub.
     if (s.grounded && !s.wreck && s.skid > 1.5 && speed > 3) {
       const wet = clamp(surfaceWet, 0, 1);
-      if (wet < 0.5) for (const [x, z, leg] of jet ? [[-6.1, 0, 'gearLeft'], [6.1, 0, 'gearRight'], [-2.9, 4, 'gearLeft'], [2.9, 4, 'gearRight']] : [[-1.25, 0.3, 'gearLeft'], [1.25, 0.3, 'gearRight']]) {
+      if (wet < 0.5) for (const [x, z, leg] of jet ? [[-6.1, 0, 'gearLeft'], [6.1, 0, 'gearRight'], [-2.9, 4, 'gearLeft'], [2.9, 4, 'gearRight']] : [[-1.2, 0.4, 'gearLeft'], [1.2, 0.4, 'gearRight']]) {
         if (s.lost?.includes(leg)) continue;
         this.every('tyre' + x, 9 * clamp(s.skid, 0, 6), dt, (k) => {
           this.spot(x, 0, z);
           a.y = surface + 0.3 * scale;
           a.addScaledVector(this.velocity, -k * dt);
           b.copy(this.velocity).multiplyScalar(0.1 + 0.15 * Math.random()).add(this.size.set(rnd() * 3, 1 + Math.random(), rnd() * 3).multiplyScalar(scale));
-          this.puff(a, b, 0.9 + Math.random() * 0.9, (1 + Math.random() * 0.8) * (jet ? 1 : 0.3), 0.3 * (1 - wet), 0, [0.72, 0.73, 0.75], { grow: 3 });
+          this.puff(a, b, 0.9 + Math.random() * 0.9, (1 + Math.random() * 0.8) * by(this.type, 1, 0.3, 0.45), 0.3 * (1 - wet), 0, [0.72, 0.73, 0.75], { grow: 3 });
         });
       }
     }
     if (!s.wreck) return;
     // Metal dragged along the ground throws sparks and dirt.
     if (low && !s.crashed && speed > 3) {
-      const x = () => rnd() * (jet ? 16 : 3),
-        z = () => rnd() * (jet ? 40 : 4);
+      const x = () => rnd() * by(this.type, 16, 3, 4),
+        z = () => rnd() * by(this.type, 40, 4, 9);
       this.every('sparks', clamp(speed, 0, 60) * 1.1, dt, () => {
         const px = x(), pz = z();
         if (!this.stands(px, 0, pz)) return;
@@ -378,12 +380,12 @@ export class Wreckage {
   // Dust and scraps where the nose or tail folds against what it has hit.
   crumble(crush, velocity) {
     const jet = this.jet,
-      k = jet ? 1 : 0.22,
+      k = by(this.type, 1, 0.22, 0.32),
       n = Math.round(clamp(crush.speed / 3, 3, 22));
     for (let i = 0; i < n; i++) {
       this.spot(crush.at[0] + rnd() * 6 * k, crush.at[1] + rnd() * 6 * k, crush.at[2]);
       this.b.copy(velocity).multiplyScalar(-0.12).add(this.size.set(rnd() * 22, 3 + rnd() * 14, rnd() * 22).multiplyScalar(jet ? 1 : 0.4));
-      this.scrap(this.a, this.b, (0.3 + Math.random() * 1.6) * (jet ? 1 : 0.22));
+      this.scrap(this.a, this.b, (0.3 + Math.random() * 1.6) * by(this.type, 1, 0.22, 0.3));
       this.puff(this.a, this.b.multiplyScalar(0.5), 2.5 + Math.random() * 2.5, (3 + Math.random() * 3) * k, 0.45, 0, crush.solid ? [0.56, 0.54, 0.51] : [0.42, 0.37, 0.3], { grow: 3 });
     }
   }
@@ -478,11 +480,11 @@ export class Wreckage {
         this.every('piece' + p.id, 14, dt, () => {
           a.copy(g.position);
           b.copy(p.v).multiplyScalar(0.2);
-          const k = this.jet ? 1 : 0.2;
+          const k = by(this.type, 1, 0.2, 0.3);
           this.puff(a, b, 3, 2.2 * k, 0.4 * clamp(p.smoke / 6, 0, 1), 0, p.flame > 0 ? [0.1, 0.1, 0.1] : [0.3, 0.3, 0.3], { grow: 3, rise: 3 * k });
         });
         if ((p.flame -= dt) > 0) this.every('burn' + p.id, 26, dt, () => {
-          const k = this.jet ? 1 : 0.2;
+          const k = by(this.type, 1, 0.2, 0.3);
           a.copy(g.position).add(this.size.set(rnd() * 5, 1, rnd() * 5).multiplyScalar(k));
           this.puff(a, b.copy(p.v).multiplyScalar(0.7), 0.35 + 0.5 * Math.random(), (1.4 + 1.4 * Math.random()) * k, 0.7 * clamp(p.flame / 6, 0, 1), 1, [0.1, 0.1, 0.1], { grow: 0.8, rise: 5 * k });
         });
@@ -490,7 +492,7 @@ export class Wreckage {
     }
   }
   thud(p, blow, wall = false) {
-    const k = this.jet ? 1 : 0.22,
+    const k = by(this.type, 1, 0.22, 0.3),
       n = Math.min(14, Math.round(blow / 3));
     for (let i = 0; i < n; i++) {
       this.a.copy(p.model.group.position).add(this.size.set(rnd() * 6, 0, rnd() * 6).multiplyScalar(k));

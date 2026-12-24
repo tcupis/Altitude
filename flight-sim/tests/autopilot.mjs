@@ -6,7 +6,7 @@ import { Navigator, offset, leg, angle, feet } from '../guidance.js';
 const end = (o = {}) => ({ id: 'TEST 36', lat: 48, lon: 7, course: 0, length: 3000, elev: 100, grade: 0, ...o });
 const verbose = process.argv.includes('-v');
 // Optional: an aircraft type, and a shard such as 2/4, to split the run over several processes.
-const only = process.argv.find((a) => a === 'a380' || a === 'c172');
+const only = process.argv.find((a) => ['a380', 'c172', 'f16'].includes(a));
 const [shard, shards] = (process.argv.find((a) => /^\d+\/\d+$/.test(a)) || '1/1').split('/').map(Number);
 let turn = 0;
 const mine = () => turn++ % shards === shard - 1;
@@ -68,11 +68,12 @@ function check(name, r, e, limit = 9) {
   const problems = [
     [!td || s.crashed, 'did not land'],
     [td && Math.abs(td.left) > limit, 'off the centreline at touchdown'],
-    [td && td.vs > 2.2, 'firm touchdown'],
+    // The fighter's gear is built for sink rates of 3 m/s.
+    [td && td.vs > (r.f.type === 'f16' ? 2.6 : 2.2), 'firm touchdown'],
     [td && td.past < -20, 'touched down short'],
     [s.groundSpeed > 1 || stop > e.length, 'did not stop on the runway'],
     [Math.abs(nav.info.cross) > limit, 'left the centreline'],
-    [log.maxBank > 32 || log.maxG > 1.6 || log.minG < 0.5, 'rough'],
+    [log.maxBank > (r.f.type === 'f16' ? 36 : 32) || log.maxG > 1.6 || log.minG < 0.5, 'rough'],
     [log.stalled, 'stall'],
     [log.over, 'overspeed'],
   ]
@@ -93,8 +94,8 @@ function check(name, r, e, limit = 9) {
     );
 }
 
-for (const type of only ? [only] : ['a380', 'c172']) {
-  const jet = type === 'a380',
+for (const type of only ? [only] : ['a380', 'c172', 'f16']) {
+  const jet = type !== 'c172',
     far = jet ? 1 : 0.3;
   // All round the compass, any heading, including over and behind the runway.
   for (const course of [0, 137])
