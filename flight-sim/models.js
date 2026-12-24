@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
-import { airframeUniforms, weatherproof, bendWithWing, bentDepth, lining, recoat, showDamage, SkinState, LAMPS, VEIL, veil } from './airframe.js';
+import { airframeUniforms, weatherproof, bendWithWing, bentDepth, lining, recoat, showDamage, SkinState, LAMPS, VEIL, veil, marked } from './airframe.js';
 import { addFittings } from './a380-parts.js';
 import { shadeTexture, skinDetail, gearDetail, fanDetail } from './a380-skin.js';
 import { addFittings as addCessnaFittings } from './c172-parts.js';
@@ -217,7 +217,7 @@ export const RIGS = {
       { kind: 'landing', at: [0, .969, 2.24], color: 0xfff5da, size: .05 },
       { kind: 'nav', at: [6.31, 2.27, 0.17], color: 0xff2a1a, size: 0.05 },
       { kind: 'nav', at: [-6.31, 2.27, 0.17], color: 0x22ff66, size: 0.05 },
-      { kind: 'nav', at: [0, 1.0, -6.62], color: 0xffffff, size: 0.04 },
+      { kind: 'nav', at: [0, 1.07, -6.06], color: 0xffffff, size: 0.04 },
       { kind: 'strobe', at: [6.31, 2.27, 0.1], color: 0xffffff, size: 0.05, power: 60 },
       { kind: 'strobe', at: [-6.31, 2.27, 0.1], color: 0xffffff, size: 0.05, power: 60 },
       { kind: 'beacon', at: [0, 2.97, -5.96], color: 0xff2010, size: 0.05 },
@@ -845,6 +845,7 @@ function prepare(type, rig) {
               m.emissiveIntensity = 0;
               skin.dials.push(m);
             }
+            if (!m.transparent && !m.customProgramCacheKey().startsWith('airframe-')) marked(m, skin.uniforms);
           });
         }
         return { gltf, parts, skin };
@@ -921,6 +922,7 @@ export async function loadModel(type) {
   if (type === 'c172') model.add(dome, panelGlow);
   // Every lamp in the aircraft frame, where the paint shader lights from.
   const { uniforms, glass, life } = skin;
+  if (people) marked(people.material, uniforms);
   const jet = type === 'a380',
     burner = type === 'f16' ? new Afterburner(model) : null;
   const scale = rig.frame.axes ?? [rig.frame.scale, rig.frame.scale, rig.frame.scale];

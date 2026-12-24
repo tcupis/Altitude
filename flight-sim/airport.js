@@ -54,6 +54,22 @@ const isRunway = (e, n) =>
 const material = (color, roughness = 0.85, extra = {}) =>
   new THREE.MeshStandardMaterial({ color, roughness, ...extra });
 const bounds = { west: -2700, east: 2650, south: -1730, north: 1250 };
+// Metres above the level ground, far enough apart to tell them from one another at a distance.
+const LAYERS = { turf: 0.14, shoulder: 0.22, runway: 0.32 };
+// Wheels roll on the level ground. This is how much higher the paving or turf there is drawn.
+export function paving(p) {
+  const [e, n] = en(p),
+    inside = Math.min(e - bounds.west, bounds.east - e, n - bounds.south, bounds.north - n);
+  if (!(inside > 0)) return 0;
+  let height = LAYERS.turf * Math.min(1, inside / 20);
+  for (const r of runwayDefs) {
+    const [x, y] = runwayDistance(r, e, n),
+      // A gentle slope, 6 m long, in place of each step.
+      on = (half, over) => THREE.MathUtils.smoothstep(Math.min(half - Math.abs(y), x + over, r.length + over - x), -3, 3);
+    height = Math.max(height, LAYERS.shoulder * on(34, 50), LAYERS.runway * on(25, 0));
+  }
+  return height;
+}
 const tint = new THREE.Color();
 const position = (e, n, h) => new THREE.Vector3(e, altitude(e, n) + h, -n);
 const qc = new THREE.Quaternion();
@@ -321,7 +337,7 @@ export class Heathrow {
         bounds.north - bounds.south,
         (bounds.west + bounds.east) / 2,
         (bounds.north + bounds.south) / 2,
-        0.14,
+        LAYERS.turf,
       ),
       aerodromeMaterial(aerodromeTexture()),
     );
@@ -355,9 +371,9 @@ export class Heathrow {
     this.lights = [lightWhite, lightRed, lightGreen, lightBlue];
     for (const r of runwayDefs) {
       const [e, n] = runwayPoint(r, r.length / 2);
-      root.add(new THREE.Mesh(planeGeometry(r.length + 100, 68, e, n, 0.22, r.angle), shoulder));
+      root.add(new THREE.Mesh(planeGeometry(r.length + 100, 68, e, n, LAYERS.shoulder, r.angle), shoulder));
       const surface = new THREE.Mesh(
-        planeGeometry(r.length, 50, e, n, 0.32, r.angle),
+        planeGeometry(r.length, 50, e, n, LAYERS.runway, r.angle),
         runwayMaterial(r.ids, r.length),
       );
       surface.name = r.ids.join('/');

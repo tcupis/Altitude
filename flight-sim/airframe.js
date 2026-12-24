@@ -124,6 +124,14 @@ function ragged(shader, type) {
   shader.fragmentShader = `varying vec3 vE;\n${TEAR(type)}\n${CUT}\n` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);');
 }
 
+// Encode opaque airframe coverage in the floating-point scene alpha.
+// Four samples resolve the extra eight to 0, 2, 4, 6 or 8. The
+// regular coverage and water signal occupy only the first 1.125.
+const MARK = `#include <opaque_fragment>
+#ifdef OPAQUE
+ if(uMarkSkin)gl_FragColor.a+=8.;
+#endif
+`;
 const HEAD = (type) => `
 varying vec3 vE;
 uniform mat4 uToE; uniform vec4 uTwist;
@@ -288,6 +296,19 @@ export function veil(mesh) {
   return mesh;
 }
 
+// The same mark on a cabin and its people, which need no weather.
+export function marked(material, { uMarkSkin }) {
+  const look = material.onBeforeCompile,
+    key = material.customProgramCacheKey();
+  material.onBeforeCompile = (shader, renderer) => {
+    look.call(material, shader, renderer);
+    shader.uniforms.uMarkSkin = uMarkSkin;
+    shader.fragmentShader = 'uniform bool uMarkSkin;\n' + shader.fragmentShader.replace('#include <opaque_fragment>', MARK);
+  };
+  material.customProgramCacheKey = () => key + ' marked';
+  return material;
+}
+
 const recipes = new WeakMap();
 // The same paint on a piece of wreckage, which has uniforms of its own.
 export function recoat(material, uniforms) {
@@ -354,14 +375,7 @@ export function weatherproof(material, uniforms, options = {}) {
     extra?.(shader);
     shader.fragmentShader = HEAD(type) + "\n" + shader.fragmentShader
       .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);')
-      // Encode opaque airframe coverage in the floating-point scene alpha.
-      // Four samples resolve the extra eight to 0, 2, 4, 6 or 8. The
-      // regular coverage and water signal occupy only the first 1.125.
-      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
-#ifdef OPAQUE
- if(uMarkSkin)gl_FragColor.a+=8.;
-#endif
-`)
+      .replace('#include <opaque_fragment>', MARK)
       .replace('#include <emissivemap_fragment>', WEATHER)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
  #ifdef USE_CLEARCOAT

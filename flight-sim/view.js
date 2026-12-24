@@ -8,7 +8,7 @@ import { Atmosphere } from './atmosphere.js';
 import { sunDirection, sunlight } from './celestial.js';
 import { NEAR, FAR, createRenderer } from './depth.js';
 import { createAircraft } from './aircraft.js';
-import { Heathrow } from './airport.js';
+import { Heathrow, paving } from './airport.js';
 import { updateLamps } from './airfield-lights.js';
 import { World } from './world.js';
 import { DEG, clamp, projector, offset, leg, cities } from './navigation.js';
@@ -510,10 +510,12 @@ export class View {
     this.model.environment = this.deck.environment = this.scene.environment = env;
     this.r.toneMappingExposure = .94 + (1 - f.sun) * .5;
     this.active.update(s, dt);
-    plane.position.set(0, s.alt, 0);
+    // Heathrow's paving is drawn a little above the ground that wheels roll on. Stand on it.
+    const paved = preview ? 0 : paving(s);
+    plane.position.set(0, s.alt + paved * clamp((85 - s.alt) / 40, 0, 1), 0);
     plane.rotation.set(s.pitch * DEG, -s.heading * DEG, -s.roll * DEG, 'YXZ');
     this.atmos.updateLightning(f, preview ? { ground: () => f.groundMSL } : this.world);
-    this.surroundings(s, dt, f, preview, nav, settings);
+    this.surroundings(s, dt, f, preview, nav, settings, paved);
     const beam = this.landingBeam;
     beam.intensity = !preview && s.electrical && s.landingLights && s.gear > .85 ? this.of(28000, 8000, 14000) * (1 - .93 * clamp(f.sun,0,1)) : 0;
     beam.position.set(0,this.of(-5,-.3,-1),this.of(-23,-3,-3.9)).applyQuaternion(plane.quaternion).add(plane.position);
@@ -571,8 +573,8 @@ export class View {
         nav.fields.changed = this.airport.changed = false;
         this.world.changed = true; // new shapes cast shadows
       }
-      const ground = nav.ground(s, this.world),
-        agl = s.alt - ground;
+      const ground = nav.ground(s, this.world) + paved,
+        agl = plane.position.y - ground;
       f.groundMSL = ground;
       if (this.nearTrees.update(f, ground, this.world, this.world.changed)) this.world.changed = true;
       // Drawn by a camera that sees nothing, apart from the picture that uses them.
@@ -635,7 +637,7 @@ export class View {
           .multiplyScalar(distance)
           .add(plane.position);
         c.position.y = Math.max(c.position.y, ground + 1.8);
-        c.lookAt(0, s.alt + distance * 0.059, 0);
+        c.lookAt(0, plane.position.y + distance * 0.059, 0);
       }
     }
     if (!preview) this.updateSea(f, s, dt);
@@ -742,7 +744,7 @@ export class View {
     return e.set(a * (Math.sin(t * 61) + 0.7 * Math.sin(t * 97 + 1)), a * 0.7 * (Math.sin(t * 53 + 2) + 0.6 * Math.sin(t * 83)), w + a * Math.sin(t * 47 + 4));
   }
   // Everything around the aircraft that its skin, cabin, glass and sound react to.
-  surroundings(s, dt, f, preview, nav, settings) {
+  surroundings(s, dt, f, preview, nav, settings, paved) {
     const wx = f.wx,
       jet = this.jet,
       daylight = clamp(f.sun, 0, 1),
@@ -849,12 +851,12 @@ export class View {
     o.slush = s.grounded ? film * clamp((roll - 4) / 40, 0, 1) : 0;
     this.air.set(-Math.sin(wind) * gust, 0, Math.cos(wind) * gust);
     this.moving.set(Math.sin(track) * ground, 0, -Math.cos(track) * ground);
-    this.spray.update(s, this.type, this.active.exterior, this.moving, this.air, wx, s.alt - agl, daylight, f.pictureHeight, preview ? 0 : dt);
+    this.spray.update(s, this.type, this.active.exterior, this.moving, this.air, wx, s.alt - agl + paved, daylight, f.pictureHeight, preview ? 0 : dt);
     this.moving.y = s.vs || 0;
     if (preview) this.wreckage.flight && this.wreckage.clear();
     else {
       this.wreckage.wet = wx ? Math.max(wx.wetness || 0, wx.surfaceSnow || 0) : 0;
-      this.wreckage.update(s, this.type, this.active.exterior, model, this.moving, this.air, f, (lat, lon) => this.world.ground(lat, lon), s.alt - agl, daylight, f.pictureHeight, dt, this.near);
+      this.wreckage.update(s, this.type, this.active.exterior, model, this.moving, this.air, f, (lat, lon) => this.world.ground(lat, lon) + paving({ lat, lon }), s.alt - agl + paved, daylight, f.pictureHeight, dt, this.near);
     }
   }
   // Waves, where any sea is in view and close enough to show them.
@@ -906,7 +908,7 @@ export class View {
     }
     sun.target.position.copy(this.active.exterior.position);
     // Half the width of the sun's disc, carried over the distance to the ground.
-    const agl = preview ? 0 : Math.max(0, s.alt - f.groundMSL),
+    const agl = preview ? 0 : Math.max(0, this.active.exterior.position.y - f.groundMSL),
       soft = 0.00465 * (agl / Math.max(f.sunDir.y, 0.04)),
       faint = this.of(11, 2.4, 3),
       strength = clamp((1 - soft / faint) * 2.5, 0, 1);
@@ -926,7 +928,8 @@ export class View {
     cam.far = back + radius * 1.3;
     cam.updateProjectionMatrix();
     sh.bias = -0.00025;
-    sh.normalBias = this.of(0.06, 0.012, 0.014);
+    // A coarse map needs more room, or a level wing in low sun shades itself in a fine raster.
+    sh.normalBias = Math.max(this.of(0.06, 0.012, 0.014), this.of(0, 3.2, 3.2) * radius / size);
     sh.radius = 2;
     // The drawn map keeps its fit to the aircraft. While the sun strikes it from nearly the
     // same side and nothing on it moves, turning the picture with the aircraft is enough.
