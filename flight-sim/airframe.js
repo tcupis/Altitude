@@ -283,16 +283,20 @@ export function veil(mesh) {
   if (veiled.has(material)) return mesh;
   veiled.add(material);
   const look = material.onBeforeCompile,
-    key = material.customProgramCacheKey();
+    key = material.customProgramCacheKey(),
+    glow = mesh.isSprite;
   material.onBeforeCompile = (shader, renderer) => {
     look.call(material, shader, renderer);
     Object.assign(shader.uniforms, veils);
+    // A lamp's glow is a flat disc through the lamp. Let it fade into the skin around, which
+    // would otherwise cut it off in a hard line.
+    if (glow) shader.vertexShader = 'varying float vSoft;\n' + shader.vertexShader.replace('#include <fog_vertex>', '#include <fog_vertex>\n vSoft=.15*scale.x;');
     shader.fragmentShader = shader.fragmentShader
       // Hidden by what stands nearer. Panes may lie right on their frames.
-      .replace(/void main\(\) ?\{/, (main) => `${depthGLSL}${landDepthGLSL}uniform float uThrough;\n${main}\n if(1./gl_FragCoord.w>landRange()*1.0004+.003)discard;`)
-      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\n gl_FragColor.a*=uThrough;');
+      .replace(/void main\(\) ?\{/, (main) => `${depthGLSL}${landDepthGLSL}uniform float uThrough;\n${glow ? 'varying float vSoft;\n' : ''}${main}\n float room=landRange()*1.0004+.003-1./gl_FragCoord.w;\n if(room<${glow ? '-vSoft' : '0.'})discard;`)
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>\n gl_FragColor.a*=uThrough${glow ? '*smoothstep(-vSoft,0.,room)' : ''};`);
   };
-  material.customProgramCacheKey = () => key + ' veil';
+  material.customProgramCacheKey = () => key + (glow ? ' veil glow' : ' veil');
   return mesh;
 }
 

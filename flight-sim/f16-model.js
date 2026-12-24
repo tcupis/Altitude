@@ -567,6 +567,12 @@ const PAINT = `
  diffuseColor.rgb=paint*skinTint*shade;
  roughnessFactor=mix(mix(gloss,.78,clamp(dirt*1.3+hood,0.,1.)),.42,steel);
  metalnessFactor=max(worn*.7,steel*.8);
+ // Hardly any light finds its way between the wing and its flaps, or the fin and the rudder.
+ if(abs(n.z)>.6){
+  float slot=part==P_WING?min(abs(fs-slat),abs(fs-flap-.1)):part==P_FIN&&wl<202.?abs(fs-497.7-(wl-134.)*.722):9.;
+  slot=1.-smoothstep(.3,.45,slot);
+  diffuseColor.rgb*=1.-.97*slot;roughnessFactor=mix(roughnessFactor,1.,slot);metalnessFactor=mix(metalnessFactor,1.,slot);
+ }
 
  vec3 lean=(viewMatrix*vec4(transpose(mat3(uToE))*skinLean,0.)).xyz;
  normal=normalize(normal+lean);

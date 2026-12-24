@@ -272,14 +272,24 @@ function weld(pieces) {
 // A surface with two sides between a front and a back line, closed all round. at(s, fs, side)
 // is a place on its skin; `nose` crowds the points towards a rounded front edge. Spans run
 // out to starboard, or up when `flip` is set.
-function foil(piece, at, spans, front, back, steps, { flip = false, nose = false } = {}) {
+function foil(piece, at, spans, front, back, steps, { flip = false, nose = false, ends = [true, true] } = {}) {
   const ts = range(0, 1, steps).map((k) => (nose ? k * k * (1.6 - 0.6 * k) : k)),
     [top, under] = [1, -1].map((side) => spans.map((s) => ts.map((t) => at(s, mix(front(s), back(s), t), side))));
   piece.sheet(top, { flip: !flip }).sheet(under, { flip });
   const rim = (rows, end) => rows.map((r) => r.at(end));
-  piece.sheet([top[0], under[0]], { flip }).sheet([top.at(-1), under.at(-1)], { flip: !flip });
+  if (ends[0]) piece.sheet([top[0], under[0]], { flip });
+  if (ends[1]) piece.sheet([top.at(-1), under.at(-1)], { flip: !flip });
   if (!nose) piece.sheet([rim(top, 0), rim(under, 0)], { flip: !flip });
   return piece.sheet([rim(top, -1), rim(under, -1)], { flip });
+}
+
+// A strip in the gap beside a moving part, halfway through its depth. Without it the sky would
+// show there as a bright line.
+function seal(piece, at, spans, edge, reach) {
+  piece.sheet(spans.map((s) => [edge(s), edge(s) + reach].map((fs) => {
+    const [a, b] = [1, -1].map((side) => at(s, fs, side));
+    return a.map((v, i) => (v + b[i]) / 2);
+  })));
 }
 
 export function buildShape() {
@@ -412,8 +422,13 @@ export function buildShape() {
   // --- Wings, with the flaps along both edges as pieces of their own.
   const spans = (a, b, n) => range(a, b, n);
   pair('wing', 'skin', 'wing', (p) => {
-    foil(p, wingAt, spans(54, 137.5, 7), WING.slat, (bl) => WING.flap(bl), 8);
-    foil(p, wingAt, spans(137.5, 180, 4), WING.slat, () => BACK, 8);
+    // The root reaches a little into the body. Panels that meet share their points and have no
+    // wall between them, or bright specks would show along the joint.
+    foil(p, wingAt, spans(53.7, 137.5, 7), WING.slat, WING.flap, 8, { ends: [false, false] });
+    foil(p, wingAt, spans(137.5, 180, 4), WING.slat, WING.flap, 8, { ends: [false, true] });
+    foil(p, wingAt, spans(137.5, 180, 4), WING.flap, () => BACK, 3);
+    seal(p, wingAt, spans(54.2, 137.2, 7), (bl) => WING.flap(bl) - 0.05, 0.3);
+    seal(p, wingAt, spans(54.2, 179.7, 11), (bl) => WING.slat(bl) - 0.2, 0.25);
   });
   pair('slat', 'skin', 'wing', (p) => foil(p, wingAt, spans(54.15, 179.7, 11), WING.front, (bl) => WING.slat(bl) - 0.15, 7, { nose: true }));
   pair('flaperon', 'skin', 'wing', (p) => foil(p, wingAt, spans(41.2, 137.2, 8), (bl) => WING.flap(bl) + 0.2, () => BACK, 4));
@@ -436,6 +451,8 @@ export function buildShape() {
   // The rudder's lower edge follows the base, which falls away to the rear.
   const rudderAt = (wl, fs, side) => finAt(wl, fs, side).map((v, i) => (i === 1 ? v - 0.95 * clamp((fs - 498) / 29, 0, 1) * clamp((148 - wl) / 13, 0, 1) : v));
   foil(piece('rudder', 'skin', 'fin'), rudderAt, spans(134.8, 201.7, 6), (wl) => FIN.hinge(wl) + 0.2, FIN.back, 5, { flip: true });
+  seal(fin, finAt, [134.9, 201.9], (wl) => FIN.hinge(wl) - 0.05, 0.3);
+  seal(fin, (fs, wl, side) => finAt(wl, fs, side), [FIN.hinge(202), FIN.back(201.7) - 0.3], () => 201.65, 0.4);
   // The long base of the fin: flat sides, a sloping shoulder, and a blunt end over the nozzle.
   const base = table([
     // FS, top, half width, height of the shoulder, bottom, half width of the top
