@@ -17,6 +17,7 @@ const titles = {
   crash: 'Flight ended',
   fault: 'Something went wrong',
   graphics: 'Graphics interrupted',
+  verdict: 'Result',
   speed: 'Speed test',
   systems: 'Aircraft systems',
   fms: 'Autopilot and route',
@@ -182,7 +183,7 @@ export class Panels {
       this.open('pause');
       return;
     }
-    if (this.name === 'crash' && this.g.s.crashed) {
+    if ((this.name === 'crash' || this.name === 'verdict') && this.g.s.crashed) {
       this.name = null;
       this.g.showMenu();
       return;
@@ -391,6 +392,16 @@ export class Panels {
           ]) +
           '<small class="pos">' + position + '</small>' + disclaimer;
       }
+    }
+    if (name === 'verdict') {
+      const { result, def } = g.mission, stars = (n) => '<span class="stars" role="img" aria-label="' + n + ' of 3 stars">' + '★'.repeat(n) + '<i>' + '★'.repeat(3 - n) + '</i></span>';
+      $('modalTitle').textContent = def.name;
+      html = '<div class="verdict">' + stars(result.medal) + '<div><b>' + result.title + '</b><small>' + result.score + ' of 100 points' +
+        (result.record ? ' · Your best so far' : result.best != null ? ' · Your best: ' + result.best : '') + '</small></div></div>' +
+        (s.crashed ? '<div class="alert">' + s.warning + '</div>' : '') + (result.note && '<div class="notice">' + result.note + '</div>') +
+        '<ul class="checks">' + result.parts.map((p) => '<li class="' + p.state + '"><span>' + p.name + '</span><b>' + p.text + '</b></li>').join('') + '</ul>' +
+        '<button id="restart" class="primary">Try again</button><div class="switches"><button id="menuBtn">Main menu</button>' +
+        (s.crashed ? '' : '<button id="done">Fly on</button>') + '</div>';
     }
     if (name === 'fault' || name === 'graphics') {
       const kept = g.playing ? ' Your flight is saved in this browser, unless the aircraft is damaged. Choose <b>Continue flight</b> in the main menu after reloading.' : '';
@@ -694,6 +705,7 @@ export class Panels {
       field.value = el.dataset.for === 'targetHdg' ? (next + 360) % 360 : next;
       this.change(field);
     }
+    if (el.dataset.fail || el.id === 'repair') g.mission?.void('A fault was set or repaired by hand, so this one does not count.');
     if (el.dataset.fail) g.flight.fail(el.dataset.fail);
     if (el.dataset.fire) g.flight.extinguish(+el.dataset.fire);
     switch (el.id) {

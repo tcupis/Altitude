@@ -78,6 +78,17 @@ While the autopilot flies, **Time** at the bottom of the picture (keys `.` and `
 
 Normal speed returns by itself for a warning, a failure, a storm ahead, heavy turbulence, low height, the start of the descent and the approach. Turns at waypoints are flown at normal speed, and time then runs on as before.
 
+## Missions
+
+**Missions** in the main menu offers landing challenges and emergencies for the chosen aircraft. `missions.js` holds both lists and the judging.
+
+- **Landing challenges** give points for the hardest touch, the distance from the centreline and the aiming point, the speed, and staying on the runway. A landing by autopilot is judged but not kept.
+- **Emergencies** make something fail and then follow what the pilot does. With **Beginner guide** on, the guide shows the steps of the checklist one by one, each with a button for its switch. With it off, only the aircraft's own warnings appear. The verdict lists every step with the time it took, and the outcome counts for 60 of 100 points.
+- The best result for each mission and aircraft stays in this browser. Repairing the fault by hand or changing the weather leaves a flight without a result.
+- A mission brings its own weather, time and load. The player's own choices, and a flight kept for **Continue flight**, come back untouched.
+
+To add one, write an entry with a runway, conditions, `when` it strikes, what must `fail`, and `steps` that each say when they are `done`. `tests/missions.mjs` must then fly it to a good end.
+
 ## Weather
 
 Select **Stratus**, **Stratocumulus**, **Altocumulus**, **Towering cumulus** or **Cirrus** at setup or during flight. Scattered conditions use fair-weather cumulus, rain and snow use nimbostratus, and thunderstorms use deep cumulonimbus with a spreading top. High cirrus cover is adjustable separately. The main cloud volume and upper ice layer approximate the forms on the [National Weather Service cloud chart](https://www.weather.gov/media/sgf/Education/cloud_chart.pdf).

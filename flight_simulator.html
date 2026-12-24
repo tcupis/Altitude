@@ -87,6 +87,7 @@
     <link rel="modulepreload" href="flight-sim/main.js" />
     <link rel="modulepreload" href="flight-sim/menu.js" />
     <link rel="modulepreload" href="flight-sim/metar.js" />
+    <link rel="modulepreload" href="flight-sim/missions.js" />
     <link rel="modulepreload" href="flight-sim/models.js" />
     <link rel="modulepreload" href="flight-sim/navigation.js" />
     <link rel="modulepreload" href="flight-sim/near-trees.js" />
@@ -159,7 +160,8 @@
           <div id="startMode" class="segment" role="group" aria-label="Kind of flight">
             <button type="button" data-mode="ground"><i data-icon="takeoff"></i>Take off</button
             ><button type="button" data-mode="approach"><i data-icon="landing"></i>Land</button
-            ><button type="button" data-mode="sight"><i data-icon="map"></i>Sightsee</button>
+            ><button type="button" data-mode="sight"><i data-icon="map"></i>Sightsee</button
+            ><button type="button" data-mode="mission"><i data-icon="flag"></i>Missions</button>
           </div>
           <div class="field" id="placeBox">
             <label for="placeSearch">Airport</label>
@@ -178,11 +180,12 @@
             <span id="sightNote"></span>
             <small id="sightInfo"></small>
           </div>
+          <div id="missions" hidden></div>
           <div class="field" id="spotField">
             <label for="spot">Runway</label>
             <div class="select"><select id="spot"></select><i data-icon="down"></i></div>
           </div>
-          <div class="pair">
+          <div class="pair" id="conditions">
             <div class="field">
               <label for="weather">Weather</label>
               <div class="select">
@@ -223,7 +226,7 @@
             ><span>Beginner guide<small>Tips for each step, and help holding the aircraft steady</small></span>
             <input id="guide" type="checkbox" checked
           /></label>
-          <button class="link" type="button" data-open="flight"><i data-icon="tune"></i>Fuel, load and detailed weather</button>
+          <button class="link" id="load" type="button" data-open="flight"><i data-icon="tune"></i>Fuel, load and detailed weather</button>
         </div>
         <div id="go">
           <button id="resume" type="button" hidden><b>Continue flight</b><span id="resumeInfo"></span></button>

@@ -2,26 +2,30 @@
 import { Flight, AIRCRAFT } from './physics.js';
 import { gates, runways } from './airport.js';
 import { sightPoint } from './starts.js';
-import { offset } from './navigation.js';
+import { leg, offset } from './navigation.js';
 import { TaxiGuide } from './taxi.js';
 import { restore } from './saved-flight.js';
+import { Mission } from './missions.js';
 const $ = (id) => document.getElementById(id);
 const rnd = Math.round;
 
 // The flight chosen in the start menu.
 export function start(game) {
   if (!game.view.active.imported) return;
-  prepare(game);
-  const { kind, place, end } = game.menu.choice(),
+  const { kind, place, end, mission } = game.menu.choice(),
     gate = kind === 'gate' || kind === 'stand',
     final = kind === 'final',
-    air = final || kind === 'sight',
+    air = final || kind === 'sight' || kind === 'air',
     heathrow = (gate && !end) || end?.airport === 'EGLL',
     strip = heathrow && !gate ? runways.find((r) => r.id === end.end) : null;
+  game.setConditions(mission, end);
+  prepare(game);
   const run = heathrow || game.jet ? 9300 : 6000; // metres from the runway for an approach start
   const point = gate && heathrow
     ? gates[game.type]
-    : kind === 'sight'
+    : kind === 'air'
+      ? airPoint(end, mission.from)
+      : kind === 'sight'
       ? sightPoint(place, game.type)
       : { ...offset(end, end.course, final ? -run : strip ? 165 : end.length < 1000 ? 12 : game.jet ? 90 : 55), heading: end.course };
   game.flight = new Flight(game.type, {
@@ -33,14 +37,19 @@ export function start(game) {
     gear: final,
     alt: final ? end.elev + run * 0.0524 + 15 : (point.alt ?? (end?.elev ?? 25) + AIRCRAFT[game.type].cgHeight),
     flaps: final ? (game.jet ? 30 : 20) : kind === 'runway' && game.jet ? 15 : 0,
-    ias: final ? (game.jet ? 148 : 65) : undefined,
+    ias: final ? (game.jet ? 148 : 65) : mission?.from?.ias,
   });
+  mission?.setup?.(game.flight);
+  game.mission = mission ? new Mission(game, mission, end) : null;
   game.nav.begin(game.type);
   // Away from Heathrow the terrain has to load before the aircraft can be placed on it.
   game.staging = heathrow ? 0 : performance.now();
   game.staged = { kind, end, at: end || point };
   game.zone = heathrow ? 0 : point.lon / 15;
-  if (kind === 'sight') {
+  if (mission?.from) {
+    game.nav.setApproach(end.id);
+    game.nav.handPicked = true;
+  } else if (kind === 'sight') {
     const near = game.nav.nearest(point, game.type, 25);
     game.nav.setApproach((near.find((n) => n.airport.size) || near[0]).airport.code, game.type, game.cfg.wind, game.cfg.windSpeed);
   } else if (strip && !final) game.nav.setApproach(strip.heading === 90 ? 'EGLL 27L' : 'EGLL 09R');
@@ -55,6 +64,8 @@ export function start(game) {
 
 // A flight kept by saved-flight.js. Its aircraft model must be loaded already.
 export function resume(game, saved) {
+  game.setConditions(null);
+  game.mission = null;
   prepare(game);
   const { nav } = game;
   game.flight = restore(saved.flight, game.cfg);
@@ -71,6 +82,13 @@ export function resume(game, saved) {
   game.touched = Boolean(saved.touched);
   game.shutdown = Boolean(saved.shutdown);
   game.wasAp = s.ap;
+}
+
+// A mission that begins in flight: dist metres out, `side` degrees off the final approach
+// course, height metres above the runway, heading for it apart from `turn` degrees.
+function airPoint(end, { dist, side, height, turn }) {
+  const at = offset(end, end.course + 180 + side, dist);
+  return { ...at, heading: (leg(at, end).heading + turn + 360) % 360, alt: end.elev + height };
 }
 
 function prepare(game) {
@@ -101,6 +119,7 @@ function enter(game, { gate, air, final }) {
   game.ahead = 0;
   game.warp.reset();
   game.guide = $('guide').checked;
+  if (game.mission) game.tell(game.mission.def.name);
   game.hintMarkup = null;
   game.gate = gate;
   game.taxi ??= new TaxiGuide(game.view.airport.root);
@@ -180,7 +199,7 @@ export function stage(game) {
     // Stand it on the ground as it is mapped now, or keep it clear of that ground.
     const ground = nav.ground(s, view.world) + game.flight.spec.cgHeight;
     if (s.grounded || s.alt < ground + 15) s.alt = s.grounded ? ground : ground + 15;
-  } else if (kind === 'sight') {
+  } else if (kind === 'sight' || kind === 'air') {
     let top = -Infinity;
     for (let d = 0; d <= (game.jet ? 6000 : 2500); d += 250) {
       const p = offset(s, s.heading, d);

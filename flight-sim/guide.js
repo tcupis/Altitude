@@ -62,6 +62,8 @@ export function guideStep(game) {
   if (s.wreck) return s.soft
     ? ['Sliding', 'The landing gear is not holding the aircraft. Wait for it to come to rest.', 'systems', 'Inspect']
     : ['Out of control', 'The aircraft is breaking up. Wait for it to come to rest.', 'systems', 'Inspect'];
+  const told = game.mission?.guide();
+  if (told) return told;
   const torn = s.shed?.at(-1);
   if (torn)
     return [

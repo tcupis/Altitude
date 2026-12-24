@@ -21,6 +21,7 @@ import { CockpitMouse } from './cockpit-mouse.js';
 import { Sound } from './sound.js';
 import { Surroundings } from './surroundings.js';
 import { Panels } from './panels.js';
+import { conditions, taken } from './missions.js';
 import { Weather, presets, middleCover } from './weather.js';
 const $ = (id) => document.getElementById(id);
 const rnd = Math.round;
@@ -79,6 +80,7 @@ class Game {
     };
     $('weather').onchange = () => {
       this.cfg.weather = $('weather').value;
+      this.mission?.void('The weather was changed, so this one does not count.');
       const c = this.cfg;
       if (c.weather === 'live') {
         $('hour').value = '-1';
@@ -302,6 +304,8 @@ class Game {
     this.previewKey = null;
     this.panels.close();
     this.playing = false;
+    this.mission = null;
+    this.setConditions(null);
     this.paused = false;
     this.input.clear();
     $('play').hidden = true;
@@ -336,6 +340,7 @@ class Game {
   }
   keepFlight() {
     this.savedAt = performance.now();
+    if (this.mission) return; // begun again from the menu, and an earlier flight stays kept
     if (!this.playing || this.staging || !intact(this.s)) return;
     const { nav } = this;
     writeFlight({
@@ -356,8 +361,22 @@ class Game {
       'to ' + saved.nav.dest,
     ].join(' · ');
   }
+  // A mission brings its own weather and load. The player's choices come back afterwards.
+  setConditions(mission, end) {
+    const { cfg } = this;
+    if (this.own) Object.assign(cfg, this.own);
+    this.own = null;
+    if (mission) {
+      this.own = taken(cfg);
+      const { weather } = mission.sky;
+      Object.assign(cfg, conditions(mission, end.course, presets[weather], middleCover(weather)));
+      this.weather.cancel();
+    }
+    $('weather').value = cfg.weather;
+    $('hour').value = String(cfg.hour);
+  }
   saveSettings() {
-    saveSettings({ ...this.cfg, sound: this.sound.on, guide: $('guide').checked });
+    saveSettings({ ...this.cfg, ...this.own, sound: this.sound.on, guide: $('guide').checked });
   }
   tell(text) {
     clearTimeout(this.notice);
@@ -437,6 +456,12 @@ class Game {
         if (this.s.ap && !this.s.approach) this.flight.action('approach');
         this.wasAp = this.s.ap;
         if (!this.s.ap) this.tell('Autopilot unavailable');
+        break;
+      case 'fire1':
+      case 'fire2':
+      case 'fire3':
+      case 'fire4':
+        this.flight.extinguish(+a.slice(4));
         break;
       case 'full':
         this.input.throttle = 1;
@@ -628,8 +653,10 @@ class Game {
           this.flight.fail(['pitot', 'engine1', 'electrical', 'flaps'][Math.floor(Math.random() * 4)]);
           this.nextFault += 300 + Math.random() * 720;
         }
-        if (s.crashed) {
-          clearFlight();
+        const over = !this.staging && this.mission?.update(dt * pace);
+        if (over) this.panels.open('verdict');
+        else if (s.crashed) {
+          if (!this.mission) clearFlight();
           this.panels.open('crash');
         } else if (now - this.savedAt > 15000) this.keepFlight();
         if (now - this.shown > 100) {

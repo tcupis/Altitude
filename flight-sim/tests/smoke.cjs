@@ -173,6 +173,28 @@ const server = http.createServer((req, res) => {
       const now = await page.evaluate(() => ({ type: sim.type, dest: sim.nav.dest.id }));
       assert.deepEqual(now, left);
     });
+    await step('a mission starts, is judged and hands back the settings', async () => {
+      const before = await page.evaluate(() => { sim.showMenu(); return JSON.stringify([sim.cfg.weather, sim.cfg.wind, sim.cfg.hour, sim.cfg.fuelPct]); });
+      await page.click('[data-mode=mission]');
+      assert.equal(await page.isVisible('#placeBox'), false);
+      await page.evaluate(() => sim.nav.ready);
+      assert.equal(await page.locator('#missions [data-mission]:not([disabled])').count(), 12, 'all of them can be flown');
+      await page.click('[data-mission=calm]');
+      await page.click('#launch');
+      await page.waitForFunction(() => sim.playing && sim.mission?.flown);
+      await page.evaluate(() => {
+        const { s, flight } = sim;
+        flight.velocity = [0, 0, 0];
+        flight.angularVelocity = [0, 0, 0];
+        Object.assign(s, { lat: sim.nav.dest.lat, lon: sim.nav.dest.lon - 0.006, alt: flight.lastGround + flight.spec.cgHeight, pitch: 0, roll: 0, grounded: true, brake: true, lastLandingVs: 0.8, groundSpeed: 0 });
+      });
+      await page.waitForFunction(() => sim.panels.name === 'verdict');
+      assert.match(await page.textContent('#content'), /of 100 points/);
+      await page.click('#menuBtn');
+      assert.equal(await page.evaluate(() => JSON.stringify([sim.cfg.weather, sim.cfg.wind, sim.cfg.hour, sim.cfg.fuelPct])), before);
+      assert.equal(await page.isVisible('#resume'), true, 'the earlier flight is still kept');
+      await page.click('[data-mode=ground]');
+    });
     await step('scenery workers that fail are replaced', async () => {
       await page.close();
       refuse = (url) => url.pathname.endsWith('/tile-worker.js');
