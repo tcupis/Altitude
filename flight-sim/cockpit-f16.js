@@ -6,12 +6,25 @@ import { leg } from './guidance.js';
 import { drawReturns } from './radar.js';
 import { canvases } from './pictures.js';
 import { shadowTarget } from './shadows.js';
+import { table } from './f16-shape.js';
 
 // The F-16's cockpit, built from code like the rest of the aircraft: two screens, the
 // keypad under the head-up display, side stick, throttle, and the switches that do
 // something in the simulator. The wings, canopy and nose around it are a copy of the
 // aircraft seen from outside. Metres from the pilot's eye (+X starboard, +Y up, -Z nose).
-export const F16_EYE = [0, 0.95, -4.0];
+export const F16_EYE = [0, 0.95, -4.16];
+// The lower edge of the canopy's frame along the pilot's side: [z, half width, height].
+const RAIL = table([
+  [-1.54, 0.134, -0.45], [-1.45, 0.182, -0.445], [-1.35, 0.234, -0.443], [-1.25, 0.285, -0.447], [-1.1, 0.326, -0.446], [-0.9, 0.355, -0.441], [-0.7, 0.366, -0.424], [-0.5, 0.37, -0.402],
+  [-0.3, 0.369, -0.374], [-0.05, 0.36, -0.343], [0.2, 0.345, -0.306], [0.4, 0.325, -0.269], [0.65, 0.293, -0.234], [0.85, 0.254, -0.201], [1.05, 0.211, -0.173],
+]);
+// The cover over the instruments: a hump that falls to the frame on either side.
+const hood = (x, t = 0) => {
+  const [wide, low] = RAIL(-0.6 - t * 0.92),
+    top = -0.166 - 0.25 * t ** 1.5,
+    edge = Math.min(top, low + 0.085 - 0.04 * t);
+  return top - (top - edge) * (Math.abs(x) / (wide - 0.007)) ** 4;
+};
 const DEG = Math.PI / 180,
   FT = 0.3048,
   NM = 1852,
@@ -285,7 +298,7 @@ export function fitFighter(root, skin) {
   });
   const gone = [];
   model.traverse((o) => {
-    if (/^(pilot|helmet|visor|mask|seat|tub|probe|chamber|holder|duct|gear_|burner|inner skin|lip|trunk|splitter|nozzle|ring|ventral)/.test(o.name) || o.isLight || o.isSprite || o.isPoints || (o.isMesh && o.material.isShaderMaterial)) gone.push(o);
+    if (/^(pilot|helmet|visor|mask|seat|tub|hud|probe|stalk|vane|strut|slot|diverter|blister|flank|lamp|aerials|chamber|holder|duct|gear_|nose_brace|door_|brake_down|burner|inner skin|lip|trunk|nozzle|ring|ventral)/.test(o.name) || o.isLight || o.isSprite || o.isPoints || (o.isMesh && o.material.isShaderMaterial)) gone.push(o);
   });
   for (const o of gone) o.removeFromParent();
   const own = { ...skin, uToE: { value: new THREE.Matrix4().makeTranslation(...F16_EYE) } },
@@ -294,12 +307,15 @@ export function fitFighter(root, skin) {
     name: 'F16 canopy from inside', color: 0x2a1f0c, transparent: true, opacity: 0.06, roughness: 0.04, metalness: 0, envMapIntensity: 0.55, depthWrite: false, side: THREE.DoubleSide,
     userData: { window: true },
   });
+  const clear = glass.clone();
+  clear.color.setHex(0x16191a);
   model.traverse((o) => {
     if (!o.isMesh) return;
+    o.layers.set(0);
     o.frustumCulled = false;
     o.receiveShadow = true;
-    if (o.material.name === 'F16 canopy glass') {
-      o.material = glass;
+    if (/glass$/.test(o.material.name)) {
+      o.material = /canopy/.test(o.material.name) ? glass : clear;
       o.castShadow = o.receiveShadow = false;
       return;
     }
@@ -313,32 +329,32 @@ export function fitFighter(root, skin) {
   // Tub: floor, sides, bulkhead behind the seat.
   const quad = (a, b, c, d, m) => kit.quad(S, v3(...a), v3(...b), v3(...c), v3(...d), m);
   slab(S, -0.46, 0.46, -1.24, -1.2, -1.5, 0.7, M.floor);
+  slab(S, -0.46, 0.46, -1.2, -0.42, -1.12, -1.08, M.floor);
   for (const x of [-1, 1]) {
     // From below the canopy's frame out to the consoles, with a padded rail along the top.
-    const line = [[0.312, -0.465, -0.95], [0.389, -0.465, -0.3], [0.386, -0.425, 0.35], [0.31, -0.255, 0.95]],
-      foot = [0.42, 0.45, 0.45, 0.34];
-    for (let i = 0; i < 3; i++) {
+    const line = [-1, -0.7, -0.4, -0.1, 0.2, 0.55].map((z) => [RAIL(z)[0] + 0.002, RAIL(z)[1] + 0.012, z]),
+      foot = [0.41, 0.44, 0.45, 0.45, 0.45, 0.43];
+    for (let i = 0; i < 5; i++) {
       const [p, q] = [line[i], line[i + 1]];
       quad([x * p[0], p[1], p[2]], [x * q[0], q[1], q[2]], [x * foot[i + 1], -0.62, q[2]], [x * foot[i], -0.62, p[2]], M.wall);
-      if (i) rod(S, v3(x * p[0], p[1], p[2]), v3(x * q[0], q[1], q[2]), 0.012, M.rubber);
+      if (i) rod(S, v3(x * (p[0] + 0.004), p[1] - 0.008, p[2]), v3(x * (q[0] + 0.004), q[1] - 0.008, q[2]), 0.012, M.rubber);
     }
     // Consoles, with their inner sides down to the floor.
     slab(S, Math.min(x * 0.265, x * 0.45), Math.max(x * 0.265, x * 0.45), -0.66, -0.588, -1.0, 0.62, M.console);
-    slab(S, Math.min(x * 0.262, x * 0.28), Math.max(x * 0.262, x * 0.28), -1.2, -0.62, -0.62, 0.62, M.wall);
+    slab(S, Math.min(x * 0.262, x * 0.28), Math.max(x * 0.262, x * 0.28), -1.2, -0.62, -1.1, 0.62, M.wall);
   }
-  slab(S, -0.45, 0.45, -1.2, -0.2, 0.62, 0.66, M.wall);
-  slab(S, -0.36, 0.36, -0.24, -0.2, 0.62, 1.3, M.glare);
+  slab(S, -0.45, 0.45, -1.2, -0.3, 0.52, 0.56, M.wall);
+  slab(S, -0.29, 0.29, -0.3, -0.2, 0.52, 0.56, M.wall);
   // Coaming: from the top of the panel forward to the foot of the windscreen.
   {
-    const rows = 9, across = 16, points = [];
+    const rows = 9, across = 20, points = [];
     for (let i = 0; i <= rows; i++) {
       const t = i / rows,
-        z = -0.615 - t * 0.86,
-        half = 0.41 - 0.245 * t ** 1.4,
-        top = -0.168 - 0.27 * t ** 1.5;
+        z = -0.6 - t * 0.92,
+        half = RAIL(z)[0] - 0.007;
       points.push(Array.from({ length: across + 1 }, (_, j) => {
-        const k = (j / across) * 2 - 1;
-        return v3(half * k, top - 0.14 * (1 - 0.6 * t) * Math.abs(k) ** 4, z);
+        const x = half * ((j / across) * 2 - 1);
+        return v3(x, hood(x, t), z);
       }));
     }
     for (let i = 0; i < rows; i++) for (let j = 0; j < across; j++) kit.quad(S, points[i][j], points[i][j + 1], points[i + 1][j + 1], points[i + 1][j], M.glare);
@@ -348,10 +364,14 @@ export function fitFighter(root, skin) {
 
   // --- Front panel. Its frame leans back a little; +Y runs up its face.
   const face = deckFrame(S, D, 0, -0.41, -0.648, -0.10);
-  slab(face.s, -0.385, 0.385, -0.21, 0.155, -0.02, 0, M.panel);
-  slab(face.s, -0.3, 0.3, 0.155, 0.232, -0.02, 0, M.panel);
+  slab(face.s, -0.362, 0.362, -0.21, 0.05, -0.02, 0, M.panel);
+  for (let i = 0; i < 16; i++) {
+    // Its upper edge follows the cover.
+    const [a, b] = [i, i + 1].map((k) => -0.356 + k * 0.0445);
+    slab(face.s, a, b, 0.05, hood(Math.max(Math.abs(a), Math.abs(b))) + 0.41, -0.02, 0, M.panel);
+  }
   slab(face.s, -0.115, 0.115, -0.62, -0.09, -0.02, 0.012, M.panel);
-  for (const x of [-1, 1]) for (const [px, py] of [[0.29, 0.02], [0.375, -0.02], [0.375, -0.2], [0.125, 0.045]]) {
+  for (const x of [-1, 1]) for (const [px, py] of [[0.125, 0.045], [0.355, -0.2], [0.122, 0.2]]) {
     const screw = cylinder(face.s, 0.0035, 0.0035, 0.002, x * px, py, 0.001, M.metal, 10);
     screw.rotation.x = Math.PI / 2;
   }
@@ -374,7 +394,7 @@ export function fitFighter(root, skin) {
   };
   mfd(-0.245, 'Engine and systems', 'systems', drawSystems, 0);
   mfd(0.245, 'Map', 'map', drawMap, 2);
-  instruments.push(kit.displayUnit(face, M, { x: 0.215, y: 0.122, w: 0.15, h: 0.07, cw: 320, ch: 150, drawer: drawEntry, name: 'Flight computer', every: 5, phase: 1, action: 'fms', bezel: 0.014 }));
+  instruments.push(kit.displayUnit(face, M, { x: 0.205, y: 0.112, w: 0.15, h: 0.07, cw: 320, ch: 150, drawer: drawEntry, name: 'Flight computer', every: 5, phase: 1, action: 'fms', bezel: 0.014 }));
   {
     const f = deckFrame(face.s, face.d, 0, -0.34, 0.012);
     instruments.push(kit.displayUnit(f, M, { x: 0, y: 0, w: 0.155, h: 0.31, cw: 384, ch: 768, drawer: drawStandby, name: 'Standby instruments', every: 3, phase: 1, bezel: 0.02 }));
@@ -435,19 +455,19 @@ export function fitFighter(root, skin) {
 
   // Lights either side at the top of the panel: what is wrong, seen without looking for it.
   const lamps = [];
-  const lamp = (f, value, x, y, colour, test, w = 0.05, h = 0.018) => {
+  const lamp = (f, value, x, y, colour, test, w = 0.047, h = 0.0165) => {
     box(f.s, w + 0.005, h + 0.005, 0.006, x, y, 0.003, M.bezel);
     const l = kit.legendPlane(f.d, value, x, y, 0.0068, w * 0.92, h * 0.72, LIT.dim, true);
     lamps.push([l.material, colour, test]);
   };
-  lamp(face, 'ENG FIRE', -0.345, 0.132, LIT.red, (s) => (s.fire?.[0] || 0) > 0.004);
-  lamp(face, 'ENGINE', -0.345, 0.105, LIT.red, (s) => !s.engineRunning?.[0] && !s.grounded);
-  lamp(face, 'HYD', -0.345, 0.078, LIT.red, (s) => s.greenPressure < 0.5 || s.yellowPressure < 0.5);
-  lamp(face, 'ELEC', -0.345, 0.051, LIT.amber, (s) => !s.alternator || s.failures?.electrical);
-  lamp(face, 'FUEL LOW', 0.345, 0.132, LIT.amber, (s) => s.fuel < 500);
-  lamp(face, 'CABIN', 0.345, 0.105, LIT.amber, (s) => s.cabinAltitude > 27000);
-  lamp(face, 'EPU', 0.345, 0.078, LIT.green, (s) => s.epuRunning);
-  lamp(face, 'SPD BRK', 0.345, 0.051, LIT.green, (s) => s.spoiler);
+  lamp(face, 'ENG FIRE', -0.3215, 0.096, LIT.red, (s) => (s.fire?.[0] || 0) > 0.004);
+  lamp(face, 'ENGINE', -0.3215, 0.073, LIT.red, (s) => !s.engineRunning?.[0] && !s.grounded);
+  lamp(face, 'HYD', -0.3215, 0.050, LIT.red, (s) => s.greenPressure < 0.5 || s.yellowPressure < 0.5);
+  lamp(face, 'ELEC', -0.3215, 0.027, LIT.amber, (s) => !s.alternator || s.failures?.electrical);
+  lamp(face, 'FUEL LOW', 0.3215, 0.096, LIT.amber, (s) => s.fuel < 500);
+  lamp(face, 'CABIN', 0.3215, 0.073, LIT.amber, (s) => s.cabinAltitude > 27000);
+  lamp(face, 'EPU', 0.3215, 0.050, LIT.green, (s) => s.epuRunning);
+  lamp(face, 'SPD BRK', 0.3215, 0.027, LIT.green, (s) => s.spoiler);
 
   // Autopilot of the left hand: light switches and the parking brake.
   const toggle = (f, action, name, legend, x, y, indicator, size = 0.95) => {
@@ -459,7 +479,7 @@ export function fitFighter(root, skin) {
   toggle(face, 'spoiler', 'Speedbrake', 'SPD BRK', -0.155, 0.135);
 
   // Landing gear handle: a wheel on a stem, red while the legs are on their way.
-  const aux = deckFrame(S, D, -0.375, -0.5, -0.56, -0.25, 0.32);
+  const aux = deckFrame(S, D, -0.352, -0.52, -0.56, -0.25, 0.3);
   slab(aux.s, -0.05, 0.05, -0.085, 0.1, -0.02, 0, M.panel);
   slab(aux.s, -0.008, 0.008, -0.045, 0.045, 0, 0.0015, M.bezel);
   const handle = new THREE.Group();

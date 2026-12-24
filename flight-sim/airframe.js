@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AIRFRAME } from './structure.js';
 import { by } from './kinds.js';
+import { depthGLSL, landDepthGLSL, pictureSize } from './depth.js';
 
 // Surface effects shared by every painted part of an aircraft: light thrown on
 // the skin by its own lamps, rain, snow and ice, the bend of the wings, and damage.
@@ -19,7 +20,7 @@ export function airframeUniforms(type) {
     uLampAt: { value: list(() => new THREE.Vector4()) }, // position, softening radius²
     uLampAim: { value: list(() => new THREE.Vector4(0, 0, 0, -2)) }, // direction, cos of the cone
     uLampColour: { value: list(() => new THREE.Vector3()) },
-    uHull: { value: new THREE.Vector4(...by(type, [3.5, 4.1, -2.55], [0.5, 0.62, 0.1], [0.9, 0.85, -0.1]), 1) },
+    uHull: { value: new THREE.Vector4(...by(type, [3.5, 4.1, -2.55], [0.5, 0.62, 0.1], [0.8, 0.88, -0.05]), 1) },
     uSkin: { value: new THREE.Vector4() }, // wet, ice, snow, rain falling
     uRush: { value: new THREE.Vector2() }, // distance water has run aft, airspeed share
     uClock: { value: 0 },
@@ -260,11 +261,55 @@ for(int i=0;i<${LAMPS};i++){
  RE_Direct(directLight,geometryPosition,geometryNormal,geometryViewDir,geometryClearcoatNormal,material,reflectedLight);
 }`;
 
+// Whatever one can see through: glass, a spinning propeller, flame and the glow of lamps.
+// Atmosphere draws this layer by itself, over the finished sky, haze and cloud. Drawn with the
+// rest, those would cover it, as it leaves no trace in the depth that places them. uThrough is
+// how much of its light the air lets pass on the way to the eye.
+export const VEIL = 1;
+export const veils = { landDepth: { value: null }, uPicture: pictureSize, uThrough: { value: 1 } };
+const veiled = new WeakSet();
+export function veil(mesh) {
+  mesh.layers.set(VEIL);
+  mesh.castShadow = mesh.receiveShadow = false;
+  const { material } = mesh;
+  if (veiled.has(material)) return mesh;
+  veiled.add(material);
+  const look = material.onBeforeCompile,
+    key = material.customProgramCacheKey();
+  material.onBeforeCompile = (shader, renderer) => {
+    look.call(material, shader, renderer);
+    Object.assign(shader.uniforms, veils);
+    shader.fragmentShader = shader.fragmentShader
+      // Hidden by what stands nearer. Panes may lie right on their frames.
+      .replace(/void main\(\) ?\{/, (main) => `${depthGLSL}${landDepthGLSL}uniform float uThrough;\n${main}\n if(1./gl_FragCoord.w>landRange()*1.0004+.003)discard;`)
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\n gl_FragColor.a*=uThrough;');
+  };
+  material.customProgramCacheKey = () => key + ' veil';
+  return mesh;
+}
+
 const recipes = new WeakMap();
 // The same paint on a piece of wreckage, which has uniforms of its own.
 export function recoat(material, uniforms) {
   const options = recipes.get(material);
+  if (options?.finish) return glazed(material.clone(), uniforms, options);
   return options ? weatherproof(material.clone(), uniforms, options) : null;
+}
+// Glass has a look of its own, which `finish` gives it, but bends and breaks with the rest.
+export function glazed(material, uniforms, options) {
+  const { type, finish } = options;
+  finish(material);
+  const look = material.onBeforeCompile,
+    key = material.customProgramCacheKey();
+  recipes.set(material, options);
+  material.onBeforeCompile = (shader, renderer) => {
+    look(shader, renderer);
+    Object.assign(shader.uniforms, uniforms);
+    vertex(shader, type);
+    ragged(shader, type);
+  };
+  material.customProgramCacheKey = () => `airframe-${type}-${key}`;
+  return material;
 }
 // What shows through a torn opening: the bare inside of the skin, ribbed.
 export function lining(uniforms, type) {

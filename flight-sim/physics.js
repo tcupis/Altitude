@@ -33,7 +33,7 @@ const RUDDER = { a380: { span: 79.8, slip: 0.15, power: 0.052 }, c172: { span: 1
 const WHEELS = {
   a380: { main: 1.9, nose: 29, share: 0.07, track: 6.2, push: 5, lift: 0.1 },
   c172: { main: 0.28, nose: 1.37, share: 0.17, track: 1.27, push: 1.7, lift: 0.09 },
-  f16: { main: 0.48, nose: 3.2, share: 0.125, track: 1.18, push: 1.1, lift: 0.05 },
+  f16: { main: 0.57, nose: 3.44, share: 0.142, track: 1.18, push: 1.1, lift: 0.05 },
 };
 
 export const AIRCRAFT = {
@@ -116,7 +116,7 @@ export const AIRCRAFT = {
   // F-16C with the F110-GE-129: 76 kN dry and 131 kN with the afterburner lit.
   f16: {
     name: 'F-16',
-    cgHeight: 2,
+    cgHeight: 1.84,
     emptyMass: 9100,
     maxFuel: 3200,
     maxPayload: 1800,

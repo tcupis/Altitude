@@ -26,6 +26,8 @@ Ground pictures are compressed to BC1 in the scenery workers when the card reads
 
 `ocean.js` adds up a JONSWAP wave spectrum with a Fourier transform on the graphics card. The displaced surface near the camera uses the terrain material, and only tiles close to it compile the test that leaves their own sea out.
 
+What one can see through on an aircraft leaves no depth behind, so haze and cloud beyond it would cover it. Glass, a spinning propeller, the afterburner's flame and the glow of lamps are therefore marked with `veil()` in `airframe.js`, and `atmosphere.js` draws them by themselves once haze and cloud are in the picture.
+
 ### Finding what is slow
 
 **Settings → Test the speed of this device** is offered during a flight. The flight stands still for about 25 seconds while `benchmark.js` draws the same view in six ways: outside and cockpit, each also with fewer pixels, and once with simpler clouds. It then says whether the graphics card, the processor or something else sets the pace, offers a lower quality where that would help, and gives a text to copy with the time of every part. That text includes the graphics card, browser and screen size, and stays in the browser until somebody copies it.
@@ -143,7 +145,8 @@ Live weather selects **Real time** for the sun position. You can override the cl
 
 ## The fighter
 
-- **Shape:** the F-16 is drawn from code: sections and outlines in `f16-shape.js`, paint, moving parts, stores, pilot and flame in `f16-model.js`. No model file is loaded. After a change to its shape, run `node build-hull.mjs` in `models/` so that collisions match.
+- **Shape:** the F-16 is drawn from code. `f16-shape.js` holds sections and outlines in inches, as on the maker's drawings; `f16-model.js` holds the paint, joints, markings and flame. No model file is loaded. It shows an F-16C Block 30 of the Alabama Air National Guard and was checked against NASA drawings and photographs, which `models/CREDITS.md` lists. After a change to its shape, run `node --experimental-detect-module build-hull.mjs` in `models/` so that collisions match.
+- **Moving parts:** the leading edge drops as the angle of attack rises and sits two degrees up on the ground, the tailplanes turn as a whole, the nozzle opens at idle and with the afterburner, and each leg folds the way the real one does, with its brace and door.
 - **Flight controls** (`flight-control.js`): the stick asks for a load and a roll rate, and the computer moves the surfaces. It holds back at the angle of attack where the wing would let go. With **stabilisation assist** on, it also stops at 6.5 g, which a pilot can stand. With assist off you get 9 g, and the pilot greys out, loses sight and passes out if you hold it.
 - **Afterburner:** the last fifth of the throttle. It takes the aircraft to about Mach 1.9 at height and burns fuel several times faster. Bystanders hear the boom once you are supersonic.
 - **Head-up display** (`f16-hud.js`): speed left, height right, heading, load, Mach and power. The small circle with wings is where the aircraft is really going. Put it on the runway to land there. The bracket beside it shows the approach angle with the gear down. The runway, the next waypoint and the ILS needles are drawn where they are in the world.

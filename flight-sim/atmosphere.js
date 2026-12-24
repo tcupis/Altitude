@@ -2,6 +2,7 @@ import { cloudMask, MASK_FRAMES, MASK_SIZE } from './cloud-sampling.js';
 import { cloudForm } from './sky-map.js';
 import { CloudLight } from './cloud-light.js';
 import { pictureSize } from './depth.js';
+import { VEIL, veils } from './airframe.js';
 import * as T from 'three';
 import { Precipitation } from './precipitation.js';
 import { meterShader } from './exposure.js';
@@ -889,6 +890,7 @@ export class Atmosphere {
     frame.timer?.mark('compose');
     r.setRenderTarget(this.composed);
     r.render(this.final, this.flat);
+    if (frame.veils) this.drawVeils(frame.veils, camera, frame.away, preview);
     const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value,windows?.open);
     let picture = stable === this.composed.texture ? this.composed : this.temporal.sharp;
     const pw = picture.width, ph = picture.height;
@@ -946,6 +948,24 @@ export class Atmosphere {
     r.setRenderTarget(null);
     r.clear();
     r.gate.freely(() => r.render(this.out, this.flat));
+  }
+  // What one can see through on the aircraft, over everything that is behind it.
+  drawVeils(scene, camera, away, preview) {
+    const { u } = this, haze = u.haze.value,
+      // Dense haze lies in a shallow layer, as in the shaders.
+      depth = 1250 - 830 * T.MathUtils.smoothstep(haze * 1000, .15, .9),
+      thickness = haze * away * Math.exp(-Math.max(0, camera.position.y) / depth);
+    pictureSize.value.set(this.composed.width, this.composed.height);
+    veils.landDepth.value = this.land.depthTexture;
+    veils.uThrough.value = Math.exp(-(preview ? Math.min(.65, thickness) : thickness));
+    camera.layers.set(VEIL);
+    scene.matrixWorldAutoUpdate = false; // nothing has moved since the last draw
+    try {
+      this.r.render(scene, camera);
+    } finally {
+      scene.matrixWorldAutoUpdate = true;
+      camera.layers.set(0);
+    }
   }
   bloom(src, w, h) {
     const { r, bu, chain } = this;

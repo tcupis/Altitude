@@ -95,27 +95,27 @@ export const AIRFRAME = {
     slam: 9,
   },
   f16: {
-    root: 0.9, span: 3.75, tail: 3.2, jag: 0.12, axis: [-0.9, 1.7],
+    root: 1.37, span: 3.45, tail: 2.5, jag: 0.12, axis: [-0.05, 1.6],
     parts: Object.fromEntries([
-      ...both('wing', { label: 'wing', box: [[0.98, -0.5, -2.6], [5.2, 0.7, 2.75]], along: 'x', range: [1.05, 4.55], energy: 2.6e6, taper: 0.35 }),
-      ...both('tailplane', { label: 'tailplane', nodes: ['stab'], on: 'aft', span: [0.75, 2.8], energy: 5e5, mass: 95 }),
-      ['fin', { label: 'Fin', box: [[-0.2, 0.86, 2.4], [0.2, 3.4, 7]], along: 'y', range: [0.95, 2.8], on: 'aft', energy: 6e5, taper: 0.4, mass: 160 }],
-      ...both('aileron', { label: 'flaperon', nodes: ['flaperon'], on: 'wing', span: [0.95, 3.4] }),
-      ...both('flap', { label: 'leading edge flap', nodes: ['slat'], on: 'wing', span: [1.1, 4.5] }),
-      ['rudder', { label: 'Rudder', nodes: ['rudder'], on: 'fin', span: [0.95, 2.7] }],
-      ['gearNose', { label: 'Nose gear', nodes: ['gear_nose'], on: 'nose', span: [-3.2, -3.2], energy: 1.6e5, mass: 80, wheels: [[3.2, 0, 2]] }],
-      ...both('gear', { label: 'main gear', nodes: ['gear_main'], energy: 3.2e5, mass: 160, wheels: [[-0.48, 1.18, 2]] }),
-      ['aft', { label: 'Tail section', box: [[-3.2, -1.6, 2.7], [3.2, 3.4, 7.2]], along: 'z', range: [2.8, 4.2], energy: 2.2e6, body: true, mass: 2600 }],
-      ['nose', { label: 'Nose section', box: [[-1.1, -1.6, -8.9], [1.1, 1.6, -2.2]], along: 'z', range: [-4.9, -2.6], energy: 1.8e6, body: true, mass: 1300 }],
+      ...both('wing', { label: 'wing', box: [[1.39, -0.5, -1.75], [7.4, 0.6, 2.65]], along: 'x', range: [1.42, 4.5], energy: 2.6e6, taper: 0.35 }),
+      ...both('tailplane', { label: 'tailplane', nodes: ['stab'], on: 'aft', span: [1.04, 2.79], energy: 5e5, mass: 95 }),
+      ['fin', { label: 'Fin', box: [[-0.2, 1, 2.3], [0.2, 3.5, 6.6]], along: 'y', range: [1.17, 2.9], on: 'aft', energy: 6e5, taper: 0.4, mass: 160 }],
+      ...both('aileron', { label: 'flaperon', nodes: ['flaperon'], on: 'wing', span: [1.37, 3.48] }),
+      ...both('flap', { label: 'leading edge flap', nodes: ['slat'], on: 'wing', span: [1.38, 4.56] }),
+      ['rudder', { label: 'Rudder', nodes: ['rudder'], on: 'fin', span: [1.09, 2.81] }],
+      ['gearNose', { label: 'Nose gear', nodes: ['gear_nose', 'nose_brace', 'door_nose'], on: 'nose', span: [-3.44, -3.44], energy: 1.6e5, mass: 80, wheels: [[3.44, 0, 1.84]] }],
+      ...both('gear', { label: 'main gear', nodes: ['gear_main', 'gear_brace', 'door_main'], energy: 3.2e5, mass: 160, wheels: [[-0.57, 1.18, 1.84]] }),
+      ['aft', { label: 'Tail section', box: [[-3.2, -1.6, 2.7], [3.2, 3.5, 6.6]], along: 'z', range: [2.8, 4.2], energy: 2.2e6, body: true, mass: 2600 }],
+      ['nose', { label: 'Nose section', box: [[-1.1, -1.6, -9], [1.1, 1.6, -2.2]], along: 'z', range: [-4.9, -2.6], energy: 1.8e6, body: true, mass: 1300 }],
     ]),
     gyration: 1.0, inertia: [1.0, 2.55, 2.75],
     beam: {
-      semi: 4.75, root: 0.9, taper: 0.24, structure: 520, tank: [1.0, 2.9], limit: [9, 3],
+      semi: 4.75, root: 1.37, taper: 0.3, structure: 520, tank: [1.4, 3.3], limit: [9, 3],
       cases: [[12200, 260], [9800, 0]],
-      margin: (y) => 1.02 + 0.03 * Math.abs(y - 1.8),
+      margin: (y) => 1.02 + 0.03 * Math.abs(y - 2.1),
     },
     gear: { weight: 12500, limit: 3.6, reserve: 4.3, collapse: 5.6, nose: 3.6, sideways: 20, bank: 14 },
-    crush: { force: 1.9e6, box: 3.6e6, at: [-2.4, 2.6], speed: 7, start: -8.1, end: 6.6, most: 0.6, length: 3.5 },
+    crush: { force: 1.9e6, box: 3.6e6, at: [-1.6, 2.4], speed: 7, start: -8.25, end: 6.3, most: 0.6, length: 3.5 },
     slam: 8,
   },
 };
@@ -497,6 +497,8 @@ export class Structure {
         const { root, span, axis } = this.frame;
         if (wing) skew[1] = mix(...axis, clamp((station - root) / span, 0, 1));
         skew[0] = part.side * (tilt ?? (wing && by(this.type, 0.42, 0, 0.35)) + (this.random() - 0.5) * 0.5);
+        // Close to the fighter's body it parts straight along the joint, not through the body.
+        if (wing && this.type === 'f16') skew[0] *= clamp((station - range[0]) / 1.2, 0.05, 1);
       } else if (along === 'y') lo[1] = station;
       else if (along) {
         if (name === 'nose') hi[2] = station;

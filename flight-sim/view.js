@@ -14,6 +14,7 @@ import { World } from './world.js';
 import { DEG, clamp, projector, offset, leg, cities } from './navigation.js';
 import { Landmarks } from './landmarks.js';
 import { loadModel } from './models.js';
+import { VEIL } from './airframe.js';
 import { Contrails } from './contrails.js';
 import { WorldShadows, shadowTarget } from './shadows.js';
 import { C172_EYE, fitCessna } from './cockpit-c172.js';
@@ -50,7 +51,7 @@ function shadowMap(type) {
     // Metres times five: nose at the top, wing, tailplanes.
     for (const side of [-1, 1]) {
       ctx.beginPath();
-      for (const p of [[0, -41], [2, -34], [4, -20], [6, -9], [23.6, 6], [23.6, 12], [6, 11.5], [5, 20], [14, 28], [14, 33], [5, 32], [3, 33], [0, 33]]) ctx.lineTo(p[0] * side, p[1]);
+      for (const p of [[0, -41], [2.6, -30], [3.7, -15], [6.9, -8], [22.9, 5.6], [25, -2], [25, 12], [6.9, 11.2], [5.2, 17], [13.9, 24.5], [13.9, 29], [2.5, 28], [0, 28]]) ctx.lineTo(p[0] * side, p[1]);
       ctx.fill();
     }
     return finished(new T.CanvasTexture(ctx.canvas));
@@ -100,6 +101,7 @@ function lit(ambient = 1) {
     sky = new T.HemisphereLight(0xe6f3ff, 0xb7bec9, 1.8),
     sun = new T.DirectionalLight(0xfff2df, 2.25);
   scene.add(sky, sun, sun.target);
+  for (const light of [sky, sun]) light.layers.enable(VEIL);
   scene.sun = sun;
   scene.sky = sky;
   scene.light = (f) => {
@@ -514,7 +516,7 @@ export class View {
     this.surroundings(s, dt, f, preview, nav, settings);
     const beam = this.landingBeam;
     beam.intensity = !preview && s.electrical && s.landingLights && s.gear > .85 ? this.of(28000, 8000, 14000) * (1 - .93 * clamp(f.sun,0,1)) : 0;
-    beam.position.set(0,this.of(-5,-.3,-1.36),this.of(-23,-3,-3.4)).applyQuaternion(plane.quaternion).add(plane.position);
+    beam.position.set(0,this.of(-5,-.3,-1),this.of(-23,-3,-3.9)).applyQuaternion(plane.quaternion).add(plane.position);
     f.lamp = beam;
     beam.target.position.set(0,-.105,-1).applyQuaternion(plane.quaternion).add(beam.position);
     let show = true;
@@ -583,7 +585,7 @@ export class View {
       }
       this.world.changed = false;
       // Skylight is also blocked right under the aircraft, in any weather.
-      const gap = Math.max(0, agl - this.of(9.5, 1.35, 2)) / this.of(26, 5, 7);
+      const gap = Math.max(0, agl - this.of(9.5, 1.35, 1.84)) / this.of(26, 5, 7);
       this.shadow.visible = gap < 1;
       this.shadow.position.set(0, ground + 0.1, 0);
       this.shadow.material.map = this.shadows[this.type];
@@ -651,7 +653,7 @@ export class View {
         this.nozzles[i].set(p.x,p.y,p.z,power || 0);
       }
     } else {
-      const p = this.source.fromArray(this.of(null,[.28,-.65,-1.35],[0,0,6.6])).applyQuaternion(plane.quaternion).add(plane.position);
+      const p = this.source.fromArray(this.of(null,[.28,-.65,-1.35],[0,0,5.65])).applyQuaternion(plane.quaternion).add(plane.position);
       this.nozzles[0].set(p.x,p.y,p.z,s.engineRunning[0] ? s.engines[0] + 0.5 * (s.burner || 0) : 0);
     }
     f.aft = this.aft.set(0,0,1).applyQuaternion(plane.quaternion);
@@ -679,6 +681,8 @@ export class View {
     const scenes = preview ? [this.model] : show ? [this.scene, this.model] : [this.scene];
     f.aircraftMatrix = show && !preview ? plane.matrixWorld : null;
     f.aircraftRadius = this.of(54, 7, 10);
+    f.veils = preview || show ? this.model : null;
+    f.away = away;
     f.reflectScene = !preview && f.reflections && show && f.quality > 0 && s.alt-f.groundMSL < 4200 ? this.scene : null;
     updateLamps(f, c, f.worldHeight, this.atmos.land.depthTexture);
     if (!show) this.windscreen.paint(this.r);
@@ -911,7 +915,7 @@ export class View {
       this.worldShadows.aircraft(sun, 0, 0);
       return;
     }
-    const need = this.of(56, 8.6, 10.6) + Math.min(soft, faint),
+    const need = this.of(56, 8.6, 9.6) + Math.min(soft, faint),
       radius = need <= this.shadowKept.radius && need > this.shadowKept.radius * .94 ? this.shadowKept.radius : need * 1.02,
       back = radius * 3 + 20;
     sun.position.copy(f.sunDir).multiplyScalar(back).add(sun.target.position);

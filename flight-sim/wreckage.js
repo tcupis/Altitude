@@ -311,7 +311,7 @@ export class Wreckage {
     }
     // An engine on fire that is still in its place. Flames while it is fed, smoke
     // until it has cooled.
-    const engines = jet ? [[-25.7, -5.5, 3], [-14.85, -6.6, -4.6], [14.85, -6.6, -4.6], [25.7, -5.5, 3]] : [by(this.type, null, [0.2, -0.3, -1.2], [0, 0, 6.2])];
+    const engines = jet ? [[-25.7, -5.5, 3], [-14.85, -6.6, -4.6], [14.85, -6.6, -4.6], [25.7, -5.5, 3]] : [by(this.type, null, [0.2, -0.3, -1.2], [0, 0, 5.7])];
     engines.forEach((at, i) => {
       const fire = s.fire?.[i] ?? 0;
       if (fire < 0.004 || s.lost?.includes('engine' + (i + 1)) || !this.stands(...at)) return;
@@ -329,7 +329,7 @@ export class Wreckage {
     // Rubber: a puff as the wheels spin up, and smoke while the tyres scrub.
     if (s.grounded && !s.wreck && s.skid > 1.5 && speed > 3) {
       const wet = clamp(surfaceWet, 0, 1);
-      if (wet < 0.5) for (const [x, z, leg] of jet ? [[-6.1, 0, 'gearLeft'], [6.1, 0, 'gearRight'], [-2.9, 4, 'gearLeft'], [2.9, 4, 'gearRight']] : [[-1.2, 0.4, 'gearLeft'], [1.2, 0.4, 'gearRight']]) {
+      if (wet < 0.5) for (const [x, z, leg] of jet ? [[-6.1, 0, 'gearLeft'], [6.1, 0, 'gearRight'], [-2.9, 4, 'gearLeft'], [2.9, 4, 'gearRight']] : [-1.2, 1.2].map((x) => [x, by(this.type, 0, 0.4, 0.57), x < 0 ? 'gearLeft' : 'gearRight'])) {
         if (s.lost?.includes(leg)) continue;
         this.every('tyre' + x, 9 * clamp(s.skid, 0, 6), dt, (k) => {
           this.spot(x, 0, z);
