@@ -602,7 +602,7 @@ function displayUnit(f, M, { x, y, w, h, cw, ch, drawer, name, every = 2, phase 
 }
 
 function buildCockpit(jet) {
-  // The Cessna deck is fitted directly to the downloaded airframe.
+  // The other two are fitted into their models once those are there.
   if (!jet) return { cockpit: new THREE.Group(), controls: [], instruments: [], handles: [] };
   const c = cockpitA380(),
     soft = deckLight();

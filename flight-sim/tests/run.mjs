@@ -12,7 +12,7 @@ const jobs = [];
 for (const file of readdirSync(at('.')).filter((f) => f.endsWith('.mjs') && f !== 'run.mjs')) {
   if (file !== 'autopilot.mjs') jobs.push({ name: file, args: [at(file)] });
   else
-    for (const type of ['a380', 'c172'])
+    for (const type of ['a380', 'c172', 'f16'])
       for (let i = 1; i <= SHARDS; i++) jobs.unshift({ name: `${file} ${type} ${i}/${SHARDS}`, args: [at(file), type, `${i}/${SHARDS}`] });
 }
 jobs.push({ name: 'module list', args: [at('../tools/preload.mjs'), '--check'] });

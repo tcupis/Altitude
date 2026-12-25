@@ -1,5 +1,7 @@
 // Autopilot guidance: where to fly. physics.js holds the control laws that fly it.
 // Runway ends are { id, lat, lon, course, length, elev } with elev in metres MSL.
+import { by } from './kinds.js';
+
 export const DEG = Math.PI / 180,
   R = 6371000,
   NM = 1852;
@@ -39,6 +41,7 @@ const SLOPE = Math.tan(3 * DEG);
 const PROFILE = {
   a380: {
     cg: 9.5,
+    big: true, // needs room: wider safety margins
     minFinal: 14000, // shortest final to turn on to, metres
     capture: 4500,
     minRadius: 3600,
@@ -73,6 +76,25 @@ const PROFILE = {
       [6500, 10, 1, 85],
     ],
   },
+  f16: {
+    cg: 2,
+    big: true,
+    minFinal: 9500,
+    capture: 3400,
+    minRadius: 2700,
+    look: 14,
+    goAround: 550,
+    auto: 50000,
+    maxSlope: Math.tan(6 * DEG),
+    finals: [10000, 7500, 5500, 4000],
+    aim: 230,
+    config: [
+      [8000, 20, 1, null],
+      [12000, 20, 1, 175],
+      [20000, 0, 0, 220],
+      [34000, 0, 0, 260],
+    ],
+  },
 };
 
 // Find an approach angle that clears the ground. heightAt(d) is the terrain d metres
@@ -80,7 +102,7 @@ const PROFILE = {
 export function clearApproach(end, guidance, heightAt) {
   const { finals, maxSlope } = guidance.p,
     aim = guidance.aim(end),
-    jet = guidance.p.cg > 5;
+    jet = guidance.p.big;
   const need = (length) => {
     let slope = SLOPE;
     for (let d = 450; d <= length; d += 250)
@@ -271,7 +293,7 @@ export class Guidance {
 
 // Best landing direction: long enough first, then into wind.
 export function bestEnd(ends, type, wind = 0, windSpeed = 0) {
-  const enough = type === 'a380' ? 2400 : 450;
+  const enough = by(type, 2400, 450, 1900);
   const score = (e) =>
     Math.min(e.length, enough * 1.4) / enough + (Math.cos((wind - e.course) * DEG) * Math.min(windSpeed, 25)) / 25 + (e.paved ? 0.15 : 0);
   return ends.reduce((a, b) => (score(b) > score(a) ? b : a));

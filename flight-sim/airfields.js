@@ -1,5 +1,6 @@
 // Airfields near the aircraft: loads each one from a worker, draws it, keeps it in
 // place and answers questions about stands and taxi routes.
+import { by } from './kinds.js';
 import * as T from 'three';
 import { DEG, R, leg, offset } from './guidance.js';
 import { PARKED } from './geo/airfield.js';
@@ -251,7 +252,8 @@ export class Airfields {
   }
   // Where to begin and the way to a runway, or null when the map has no route.
   // Returns { lat, lon, heading, path, name }, path in local metres.
-  departure(f, end, jet) {
+  departure(f, end, type) {
+    const jet = type === 'a380';
     const d = f.data;
     const runway = d.runways.find((r) => r.name === end.end || r.other === end.end);
     if (!runway) return null;
@@ -274,7 +276,7 @@ export class Airfields {
         goal = k;
       }
     }
-    const back = goal < 0 || (span + 60 - start < (jet ? 2300 : 550) && start > 80);
+    const back = goal < 0 || (span + 60 - start < by(type, 2300, 550, 1500) && start > 80);
     if (back) {
       if (jet) return null;
       goal = runway.entry[which];
@@ -295,9 +297,9 @@ export class Airfields {
       trail.pop();
       trail.push(on(70), on(44, -r), on(30, -r * 0.7), on(24), on(30, r * 0.7), on(44, r), on(70, r * 0.5), on(100), on(150));
     } else trail.push(on(start + (jet ? 170 : 60)));
-    const path = roundCorners(trail, jet ? 48 : 13);
+    const path = roundCorners(trail, by(type, 48, 13, 15));
     if (path.length < 2) return null;
-    const half = jet ? 42 : 8;
+    const half = by(type, 42, 8, 9);
     const gap = (p) => {
       let best = Infinity;
       for (let i = 1; i < path.length; i++) {

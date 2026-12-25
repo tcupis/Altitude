@@ -2,6 +2,7 @@ import { cloudMask, MASK_FRAMES, MASK_SIZE } from './cloud-sampling.js';
 import { cloudForm } from './sky-map.js';
 import { CloudLight } from './cloud-light.js';
 import { pictureSize } from './depth.js';
+import { VEIL, veils } from './airframe.js';
 import * as T from 'three';
 import { Precipitation } from './precipitation.js';
 import { meterShader } from './exposure.js';
@@ -452,8 +453,8 @@ export class Atmosphere {
     const clearSky = !local && !u.deckMost.value && !u.midMost.value && !u.highMost.value &&
       !u.cellCount.value && !u.skyMix.value;
     // Without clouds, the sky cube depends only on sunlight and haze.
-    const reusable = clearSky && this.envClear && this.envSun.equals(frame.sunDir) &&
-      this.envLight === frame.sun && this.envHaze === u.haze.value;
+    const reusable = clearSky && this.envClear && this.envSun.distanceToSquared(frame.sunDir) < 1e-6 &&
+      Math.abs(this.envLight - frame.sun) < .003 && Math.abs(this.envHaze - u.haze.value) <= this.envHaze * .002;
     if (this.envTarget && key === this.envKey && age >= 0 &&
         (reusable || (!moved && age < (local ? 6 : 3) && this.envSun.distanceToSquared(frame.sunDir) < 1e-4)))
       return;
@@ -621,6 +622,18 @@ export class Atmosphere {
     u.fov.value.toArray(next, 26);
     let first = 0;
     while (first < next.length && Object.is(next[first], last[first])) first++;
+    // The sun creeps on with every frame, in level flight the height wanders by centimetres and
+    // the weather by thousandths. The sky is the same until that adds up to something.
+    if (first < 17) {
+      let same = true;
+      for (let i = first; i < 17 && same; i++)
+        same = Math.abs(next[i] - last[i]) <= (i < 3 ? 1.5e-4 : Math.abs(last[i]) * (i < 13 ? .0008 : .004));
+      if (same) {
+        for (let i = first; i < 17; i++) next[i] = last[i];
+        first = 17;
+        while (first < next.length && Object.is(next[first], last[first])) first++;
+      }
+    }
     if (first === next.length) return;
     if (first < 8) {
       r.setRenderTarget(this.lut);
@@ -661,6 +674,9 @@ export class Atmosphere {
     const opticsScale = Math.min(.25, 480 / Math.max(w, h));
     this.optics.setSize(Math.ceil(w * opticsScale), Math.ceil(h * opticsScale));
     for (const t of this.history) t.setSize(cw, ch);
+    // From the flight deck the world shows in the windows alone.
+    const windows = (overlay && frame.windows) || null, sheet = windows?.open ?? this.plane;
+    for (const pass of [this.sky, this.resolve, this.final]) pass.geometry = sheet;
     const f = Math.tan((camera.fov * Math.PI) / 360);
     camera.updateMatrixWorld();
     this.ou.heatCount.value = frame.heatCount || 0;
@@ -794,6 +810,7 @@ export class Atmosphere {
     // Nothing samples land between these draws. Keep all MSAA samples until
     // the final scene, including lightning when it is present.
     const lightning = u.flash.value > .003;
+    if (windows) r.render(windows.shut, this.flat);
     try {
       if (!preview) scenery.cullDetails(camera);
       for (let i = 0; i < scenes.length; i++) {
@@ -873,7 +890,8 @@ export class Atmosphere {
     frame.timer?.mark('compose');
     r.setRenderTarget(this.composed);
     r.render(this.final, this.flat);
-    const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value);
+    if (frame.veils) this.drawVeils(frame.veils, camera, frame.away, preview);
+    const stable=this.temporal.resolve(camera,frame,this.composed,land.depthTexture,u.flash.value,windows?.open);
     let picture = stable === this.composed.texture ? this.composed : this.temporal.sharp;
     const pw = picture.width, ph = picture.height;
     pictureSize.value.set(pw, ph);
@@ -930,6 +948,24 @@ export class Atmosphere {
     r.setRenderTarget(null);
     r.clear();
     r.gate.freely(() => r.render(this.out, this.flat));
+  }
+  // What one can see through on the aircraft, over everything that is behind it.
+  drawVeils(scene, camera, away, preview) {
+    const { u } = this, haze = u.haze.value,
+      // Dense haze lies in a shallow layer, as in the shaders.
+      depth = 1250 - 830 * T.MathUtils.smoothstep(haze * 1000, .15, .9),
+      thickness = haze * away * Math.exp(-Math.max(0, camera.position.y) / depth);
+    pictureSize.value.set(this.composed.width, this.composed.height);
+    veils.landDepth.value = this.land.depthTexture;
+    veils.uThrough.value = Math.exp(-(preview ? Math.min(.65, thickness) : thickness));
+    camera.layers.set(VEIL);
+    scene.matrixWorldAutoUpdate = false; // nothing has moved since the last draw
+    try {
+      this.r.render(scene, camera);
+    } finally {
+      scene.matrixWorldAutoUpdate = true;
+      camera.layers.set(0);
+    }
   }
   bloom(src, w, h) {
     const { r, bu, chain } = this;

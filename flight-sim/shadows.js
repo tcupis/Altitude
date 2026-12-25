@@ -112,10 +112,11 @@ export class WorldShadows {
     // radius: half the width covered, by height above the ground; lead: how far ahead of
     // the aircraft the middle lies; keep: how far to fly before drawing it afresh;
     // wait: the least time between drawings for new scenery.
+    // scenery: the height up to which buildings and trees are worth drawing into it.
     this.maps = [
-      { light: this.sun, size: 4096, bias: -0.0006, normal: 1.5, radius: (h) => Math.min(7000, 1500 + h * 2.4), lead: 0.42, keep: 0.1, wait: 0.5, scenery: true },
-      { light: this.hills, size: 2048, bias: -0.0012, normal: 1.8, radius: (h) => Math.min(45000, 15000 + h * 4), lead: 0.42, keep: 0.12, wait: 3, scenery: false },
-      { light: this.fine, size: 2048, bias: -0.0005, normal: 1.4, radius: (h) => Math.min(900, 240 + h * 0.7), lead: 0.3, keep: 0.16, wait: 0.5, scenery: true, below: 900 },
+      { light: this.sun, size: 4096, bias: -0.0006, normal: 1.5, radius: (h) => Math.min(7000, 1500 + h * 2.4), lead: 0.42, keep: 0.1, wait: 0.5, scenery: 3000, below: 6000 },
+      { light: this.hills, size: 2048, bias: -0.0012, normal: 1.8, radius: (h) => Math.min(45000, 15000 + h * 4), lead: 0.42, keep: 0.12, wait: 3, scenery: 0 },
+      { light: this.fine, size: 2048, bias: -0.0005, normal: 1.4, radius: (h) => Math.min(900, 240 + h * 0.7), lead: 0.3, keep: 0.16, wait: 0.5, scenery: 900, below: 900 },
     ];
     for (const m of this.maps) {
       const s = m.light.shadow;
@@ -202,12 +203,12 @@ export class WorldShadows {
         gone > m.R * m.keep * calm ||
         Math.abs(R - m.R) > m.R * 0.18 ||
         m.sun.distanceToSquared(frame.sunDir) > 1e-6 ||
-        (m.dirty && m.age > m.wait * calm) ||
+        (m.dirty && m.age > (m.wait + agl / 900) * calm) ||
         (m.age > 20 && (gone > 1 || m.sun.distanceToSquared(frame.sunDir) > 1e-10)) ||
         (m.age > .5 && Math.cos((frame.heading - m.heading) * Math.PI / 180) < .8);
       if (up > 0.015 && stale && !busy) {
         busy = true;
-        scenery(m.scenery);
+        scenery(agl < m.scenery);
         // Aim ahead of the aircraft: most of the ground in view is there.
         const lead = R * m.lead,
           h = (frame.heading * Math.PI) / 180;

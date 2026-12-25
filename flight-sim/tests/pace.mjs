@@ -56,6 +56,20 @@ assert.ok(fly(new Pacer(), () => 28, 1200) > 0.95, 'processor bound');
   fly(p, (s) => 3 + 28 * s * s, 200);
   assert.ok(p.scale <= 0.8, 'notices the graphics card later: ' + p.scale);
 }
+// Where the cockpit and the filters cost most, the finished picture gets smaller too, and
+// grows again when there is time.
+{
+  const slow = new Pacer(), cost = () => 2 + 10 * slow.scale ** 2 * slow.output ** 2 + 24 * slow.output ** 2;
+  fly(slow, vsync(60, cost), 120);
+  assert.ok(slow.output < 0.9, 'smaller picture: ' + slow.output);
+  assert.ok(vsync(60, cost)(1) < 17, 'which is enough');
+  fly(slow, vsync(60, light), 300);
+  assert.equal(slow.output, 1);
+  assert.equal(slow.scale, 1);
+  const cpu = new Pacer();
+  fly(cpu, () => 28, 600);
+  assert.equal(cpu.output, 1, 'no use against a slow processor');
+}
 // Pauses and stalls now and then are not measurements.
 {
   const p = new Pacer();

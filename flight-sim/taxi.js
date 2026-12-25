@@ -50,6 +50,7 @@ const routes = {
     [-1890, -647],
   ],
 };
+routes.f16 = routes.c172; // from the maintenance base on the south side
 const lat0 = 51.4706,
   lon0 = -0.458,
   k = DEG * R,
@@ -89,7 +90,7 @@ export class TaxiGuide {
     this.course = way?.course ?? 90;
     this.index = 1;
     this.auto = false;
-    this.jet = type === 'a380';
+    this.ahead = type === 'a380' ? 2 : 1;
     this.path = [];
     const pts = way?.path || routes[type];
     for (let i = 1; i < pts.length; i++) {
@@ -115,7 +116,7 @@ export class TaxiGuide {
     this.remaining = Math.round((p.length - this.index - 1) * 10 + distance(this.index));
     if (!guide || Math.abs(c.yaw) + Math.abs(c.roll) > 0.25 || c.brake || s.brake) this.auto = false;
     if (this.auto) {
-      const i = Math.min(p.length - 1, this.index + (this.jet ? 2 : 1)),
+      const i = Math.min(p.length - 1, this.index + this.ahead),
         to = p[i];
       const turn = angle(Math.atan2(to[0] - x, to[1] - z) / DEG + this.turn - s.heading);
       const target = this.remaining < 20 ? 0 : Math.abs(turn) > 12 ? 6 : this.way && this.remaining > 150 && Math.abs(turn) < 4 ? 18 : 11;

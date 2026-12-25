@@ -1,3 +1,4 @@
+import { PLANES } from './kinds.js';
 import { clamp } from './navigation.js';
 export const actions = {
   KeyB: 'brake',
@@ -20,6 +21,8 @@ export const actions = {
   KeyJ: 'wipers',
   KeyO: 'windowHeat',
   KeyK: 'trimUp',
+  Period: 'warpUp',
+  Comma: 'warpDown',
   Escape: 'pause',
   Digit1: 'cockpit',
   Digit2: 'chase',
@@ -77,7 +80,9 @@ export class Input {
       )
         return;
       if (!game.playing) {
-        if (['ArrowLeft', 'ArrowRight'].includes(e.code)) game.choose();
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[e.code],
+          types = Object.keys(PLANES);
+        if (step) game.choose(types[(types.indexOf(game.type) + step + types.length) % types.length]);
         return;
       }
       if (!used.has(e.code)) return;

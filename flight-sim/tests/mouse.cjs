@@ -1,5 +1,5 @@
 // Real pointer input on every cockpit control: hover, click, scroll, drag, and the guide's marker.
-// node flight-sim/tests/mouse.cjs [url] [chrome|msedge] [a380|c172] [screenshot folder]
+// node flight-sim/tests/mouse.cjs [url] [chrome|msedge] [a380|c172|f16] [screenshot folder]
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
 const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html',
@@ -17,7 +17,7 @@ const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html',
     await page.goto(url + '?test');
     await page.waitForFunction(() => window.sim?.frames > 2, null, { timeout: 40000 });
     await page.evaluate((type) => {
-      if (sim.type !== type) sim.choose();
+      if (sim.type !== type) sim.choose(type);
       sim.view.autoScale = false;
     }, type);
     await page.click('#launch');
@@ -47,7 +47,7 @@ const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html',
   const check = (name, ok, detail = '') => {
     if (!ok) problems.push(name + ' ' + detail);
   };
-  for (const type of ['a380', 'c172'].filter((t) => !only || t === only)) {
+  for (const type of ['a380', 'c172', 'f16'].filter((t) => !only || t === only)) {
     await fly(type, false);
     const actions = await page.evaluate(() => {
       sim.mouse.list();
@@ -94,7 +94,7 @@ const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html',
       return held;
     };
     // Dials.
-    for (const [dial, key, step] of [['targetHdg', 'targetHdg', 1], ['targetAlt', 'targetAlt', 100], ...(type === 'a380' ? [['targetSpeed', 'targetSpeed', 1]] : [])]) {
+    for (const [dial, key, step] of [['targetHdg', 'targetHdg', 1], ['targetAlt', 'targetAlt', 100], ...(type !== 'c172' ? [['targetSpeed', 'targetSpeed', 1]] : [])]) {
       const at = await aim({ dial });
       await page.mouse.move(at.x, at.y);
       const a = await state();
@@ -126,6 +126,8 @@ const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html',
     await scroll(-100, 2);
     check(type + ' scroll throttle', (await state()).lever > 0.05, await page.evaluate(() => JSON.stringify(sim.mouse.over?.userData)));
     await page.evaluate(() => (sim.input.throttle = 0));
+    // The fighter's flaps follow its gear and have no lever.
+    if (type !== 'f16') {
     at = await aim({ lever: 'flaps' });
     const f0 = (await state()).flapTarget;
     await drag(at, 0, 45);
@@ -135,6 +137,7 @@ const url = process.argv[2] || 'http://127.0.0.1:8876/flight_simulator.html',
     await page.mouse.move(at.x, at.y);
     await scroll(-100);
     check(type + ' scroll flaps', (await state()).flapTarget < f1);
+    }
     at = await aim({ lever: 'trim', action: 'trimUp' });
     const t0 = (await state()).trim;
     await page.mouse.move(at.x, at.y);

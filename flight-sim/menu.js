@@ -1,6 +1,7 @@
 // Airport first: changing the start type never changes the selected airport.
 import { icon } from './icons.js';
 import { bestEnd } from './guidance.js';
+import { missionsFor, missionFor, readScores, medal } from './missions.js';
 import { RUNWAY_STARTS, AIR_STARTS, LENGTHS } from './starts.js';
 const $ = (id) => document.getElementById(id);
 const metres = (m) => Math.round(m).toLocaleString('en-US') + ' m';
@@ -40,6 +41,13 @@ export class StartMenu {
     $('startMode').onclick = e => {
       const kind = e.target.closest('[data-mode]')?.dataset.mode;
       if (!kind) return;
+      if (kind === 'mission') {
+        this.sight = null;
+        this.mission ||= this.lastMission || 'calm';
+        return this.render();
+      }
+      if (this.mission) this.lastMission = this.mission;
+      this.mission = null;
       this.mode = kind === 'ground' ? 'ground' : 'air';
       if (kind === 'sight') {
         const near = region(this.g.nav.airports.get(this.code)), sights = this.sights();
@@ -83,6 +91,12 @@ export class StartMenu {
       const b = e.target.closest('button');
       if (b) this.pick(b.dataset.code ? game.nav.airports.get(b.dataset.code) : this.sights().find(p => p.id === b.dataset.place));
     };
+    $('missions').onclick = e => {
+      const b = e.target.closest('[data-mission]');
+      if (!b) return;
+      this.mission = b.dataset.mission;
+      for (const x of $('missions').querySelectorAll('button')) x.setAttribute('aria-pressed', x === b);
+    };
     $('spot').onchange = () => {
       const value = $('spot').value;
       this.spots[this.mode + this.code] = value;
@@ -91,6 +105,29 @@ export class StartMenu {
         this.spots[other + this.code] = value;
       }
     };
+  }
+  // Flights with a task. An airport that has not loaded yet keeps its mission closed.
+  renderMissions() {
+    const { type, nav } = this.g, list = missionsFor(type), scores = readScores(), box = $('missions');
+    if (!list.some((m) => m.id === this.mission)) this.mission = list[0].id;
+    box.replaceChildren();
+    for (const [group, title] of [['challenge', 'Landing challenges'], ['emergency', 'Emergencies']]) {
+      const head = document.createElement('h3');
+      head.textContent = title;
+      box.append(head);
+      for (const m of list.filter((x) => x.group === group)) {
+        const b = document.createElement('button'), best = scores[m.id + '/' + type], stars = medal(best ?? 0);
+        b.type = 'button';
+        b.dataset.mission = m.id;
+        b.disabled = !nav.find(m.end);
+        b.setAttribute('aria-pressed', m.id === this.mission);
+        b.innerHTML = '<span><b></b><small></small></span><em></em>';
+        b.querySelector('b').textContent = m.name;
+        b.querySelector('small').textContent = m.note;
+        if (best != null) b.lastChild.innerHTML = '<span class="stars" role="img" aria-label="' + stars + ' of 3 stars">' + '★'.repeat(stars) + '<i>' + '★'.repeat(3 - stars) + '</i></span><small>' + best + '</small>';
+        box.append(b);
+      }
+    }
   }
   // The list covers the screen on touch devices (see #placeBox.open in ui.css).
   get sheet() {
@@ -128,6 +165,8 @@ export class StartMenu {
     return fit.length ? fit : all;
   }
   choice() {
+    const mission = this.mission && missionFor(this.g.type, this.mission), at = mission && this.g.nav.find(mission.end);
+    if (at) return { kind: mission.from ? 'air' : mission.kind || 'final', place: { end: at.end, id: at.airport }, end: at, mission };
     const place = this.place;
     if (this.sight) return { kind: 'sight', place };
     const { cfg, type } = this.g, ends = this.ends(), spot = this.spots[this.mode + this.code];
@@ -208,6 +247,9 @@ export class StartMenu {
     }
     $('placeBox').querySelector('label').textContent = this.sight ? 'Place' : 'Airport';
     for (const b of $('planes').children) b.setAttribute('aria-pressed', b.dataset.plane === this.g.type);
+    for (const id of ['placeBox', 'conditions', 'load']) $(id).hidden = !!this.mission;
+    $('missions').hidden = !this.mission;
+    if (this.mission) this.renderMissions();
     $('flyover').hidden = !this.sight;
     if (this.sight) {
       const [alt] = this.sight[this.g.type];
@@ -215,17 +257,17 @@ export class StartMenu {
       $('sightInfo').textContent = [this.sight.group, metres(alt), String(this.sight.heading).padStart(3, '0') + '\u00b0'].join(' \u00b7 ');
     }
     for (const b of $('startMode').children) {
-      b.setAttribute('aria-pressed', b.dataset.mode === (this.sight ? 'sight' : this.mode === 'air' ? 'approach' : 'ground'));
+      b.setAttribute('aria-pressed', b.dataset.mode === (this.mission ? 'mission' : this.sight ? 'sight' : this.mode === 'air' ? 'approach' : 'ground'));
     }
     if (!$('picker').hidden) this.results();
     else this.close();
     this.renderSpot();
   }
   renderSpot() {
-    $('spotField').hidden = !!this.sight;
-    if (this.sight) return;
+    $('spotField').hidden = !!this.sight || !!this.mission;
+    if (this.sight || this.mission) return;
     const air = this.mode === 'air', a = this.g.nav.airports.get(this.code);
-    const parking = !air && (a.size > 0 ? 'Gate' : this.g.type === 'c172' && 'Parking');
+    const parking = !air && (a.size > 0 ? 'Gate' : this.g.type !== 'a380' && 'Parking');
     const key = this.mode + this.code;
     const options = this.ends().map(e => new Option('Runway ' + e.end + ' · ' + metres(e.length), e.end));
     if (parking) options.push(new Option(parking + ' · Engines running', 'stand'), new Option(parking + ' · Cold and dark', 'gate'));

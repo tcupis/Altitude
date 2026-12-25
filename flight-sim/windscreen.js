@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WindowStrips } from './window-strips.js';
 import { GlassWater, pane as makePane, toDeck } from './glass-water.js';
 
 // Weather on the cockpit glass. The drops are simulated (glass-water.js), drawn into a
@@ -390,6 +391,9 @@ export class Windscreen {
     });
     this.panes = new Map();
     this.waters = new Map();
+    this.outlines = new Map();
+    this.toView = new THREE.Matrix4();
+    this.strips = new WindowStrips();
     this.makeBrushes();
     this.wiper = { angle: ARC[0], sweep: 0, way: 1, parked: 900, rate: 0 };
     this.rain = this.snow = this.ice = this.pile = this.mist = this.warm = this.hail = 0;
@@ -538,12 +542,44 @@ export class Windscreen {
     this.maps?.trails.dispose();
     this.maps = null;
   }
+  // The edges of the glass, as pairs of points in the cockpit's frame.
+  outline(cockpit, glass) {
+    const edges = [], seen = new Set(), at = new THREE.Vector3();
+    cockpit.updateWorldMatrix(true, false);
+    const inverse = cockpit.matrixWorld.clone().invert(), m = new THREE.Matrix4();
+    for (const g of glass) {
+      const { position } = g.geometry.attributes, { index } = g.geometry;
+      m.multiplyMatrices(inverse, g.matrixWorld);
+      // Points a few centimetres apart count as one: the margin of view() covers that.
+      const point = (i) => at.fromBufferAttribute(position, i).applyMatrix4(m).toArray().map((v) => Math.round(v / 0.04) * 0.04);
+      for (let i = 0, n = index?.count ?? position.count; i < n; i += 3) {
+        const p = [0, 1, 2].map((k) => point(index ? index.getX(i + k) : i + k));
+        for (let k = 0; k < 3; k++) {
+          const ends = [p[k], p[(k + 1) % 3]].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]), key = ends.join();
+          if (seen.has(key) || String(ends[0]) === String(ends[1])) continue;
+          seen.add(key);
+          edges.push(...ends[0], ...ends[1]);
+        }
+      }
+    }
+    return new Float32Array(edges);
+  }
+  // Where the windows are in the picture: see WindowStrips. null while that is not known.
+  view(camera) {
+    const edges = this.outlines.get(this.deck);
+    if (!edges?.length) return null;
+    camera.updateMatrixWorld();
+    this.toView.multiplyMatrices(camera.matrixWorldInverse, this.deck.matrixWorld);
+    return this.strips.update(edges, this.toView, camera.projectionMatrix);
+  }
   /** Finds the glass in a flight deck and lays the weather over it. */
-  fit(cockpit, jet, curved) {
+  fit(cockpit, type, curved) {
+    const jet = type === 'a380';
     if (this.deck === cockpit && this.curved === curved) return;
     this.deck = cockpit;
     this.curved = curved;
     this.jet = jet;
+    this.type = type;
     this.uniforms.uCurved.value = curved;
     if (!this.panes.has(cockpit) || curved) {
       this.panes.get(cockpit)?.removeFromParent();
@@ -567,6 +603,7 @@ export class Windscreen {
       cockpit.add(holder);
       this.panes.set(cockpit, holder);
       this.waters.set(cockpit, this.layPanes(cockpit, glass));
+      this.outlines.set(cockpit, this.outline(cockpit, glass));
     }
     const set = (this.set = this.waters.get(cockpit)),
       { uniforms: u } = this;
@@ -649,12 +686,13 @@ export class Windscreen {
   update(s, env, dt) {
     const { wx, rainShare = 0, daylight = 1, flash = 0, spark, splash = 0, hail = 0, sun, glare = 0 } = env;
     const ias = s.ias || 0,
-      jet = this.jet;
+      jet = this.jet,
+      fighter = this.type === 'f16';
     const falling = wx ? wx.precip * rainShare : 0,
       frozen = wx ? clamp(wx.snow, 0, 1) : 0;
     const inCloud = wx && s.alt > wx.base && s.alt < wx.base + wx.thickness ? wx.cover : 0;
     const warm = clamp(((wx?.actualTemp ?? 10) + 1) / 3, 0, 1);
-    const blast = jet ? 0 : (s.rpm || 0) * 26,
+    const blast = jet || fighter ? 0 : (s.rpm || 0) * 26,
       speed = ias + blast;
     // The air over the glass and the push of gravity and movement, in deck axes.
     const { sense } = s,
@@ -668,7 +706,7 @@ export class Windscreen {
     // Each pane takes the rain that drives against it: more ahead the faster it goes and on
     // the side towards the wind, little in the lee. Fast air carries the drops round the nose.
     const { set } = this,
-      shed = jet ? 1 - 0.5 * clamp((ias - 220) / 110, 0, 1) : 1,
+      shed = jet || fighter ? 1 - 0.5 * clamp((ias - 220) / 110, 0, 1) : 1,
       melting = frozen * clamp(this.warm * 1.2, 0, 1) * 0.35;
     let rain = 0,
       snow = 0;
@@ -685,13 +723,13 @@ export class Windscreen {
       snow = Math.max(snow, clamp(Math.sqrt(1 - Math.exp((-amount * frozen) / 2.2)), 0, 1));
     });
     // Heating films warm the A380's panes. The Cessna's defroster needs a running engine.
-    const heating = s.windowHeat && (jet ? s.electrical : (s.rpm || 0) > 0.2);
+    const heating = s.windowHeat && (jet || fighter ? s.electrical : (s.rpm || 0) > 0.2);
     const iceGoal = clamp((s.ice || 0) * 1.9, 0, 1);
     const damp = wx ? clamp((wx.humidity - 86) / 12, 0, 1) * clamp((17 - wx.actualTemp) / 10, 0, 1) : 0;
-    const mistGoal = damp * (jet ? 0.55 : clamp(0.72 - (s.rpm || 0) * 0.35 - ias / 120, 0, 1));
+    const mistGoal = damp * (jet || fighter ? 0.55 : clamp(0.72 - (s.rpm || 0) * 0.35 - ias / 120, 0, 1));
     if (this.fresh) this.warm = heating ? 1 : 0;
-    this.warm = clamp(this.warm + dt * (heating ? (jet ? 1 / 22 : 1 / 45) : -1 / 80), 0, 1);
-    const heat = this.warm * (jet ? 1 : 0.5);
+    this.warm = clamp(this.warm + dt * (heating ? (jet || fighter ? 1 / 22 : 1 / 45) : -1 / 80), 0, 1);
+    const heat = this.warm * (jet || fighter ? 1 : 0.5);
     this.hail += (hail - this.hail) * ease(dt, 1);
     const fresh = this.fresh;
     if (this.fresh) {
@@ -739,7 +777,7 @@ export class Windscreen {
     this.wiping = w.parked && w.parked > 3 ? 0 : wanted;
     // The drops themselves. After a jump they are given time to gather.
     const forces = {
-      felt, air, warmth: this.warm * (jet ? 1 : 0.4), density: clamp(1.225 * Math.exp(-(s.alt || 0) / 9000), 0.3, 1.3),
+      felt, air, warmth: this.warm * (jet || fighter ? 1 : 0.4), density: clamp(1.225 * Math.exp(-(s.alt || 0) / 9000), 0.3, 1.3),
       wiper: jet ? { blades: this.blades, inner: 0.1 * this.uniforms.uReach.value, outer: 0.445 * this.uniforms.uReach.value, from: was, to: w.angle, turned: w.beat && w.lastWay !== w.way && w.parked === 0 && w.sweep > 0.5 ? { angle: w.angle, way: ARC[1] - ARC[0] } : null } : null,
     };
     w.lastWay = w.way;
@@ -765,7 +803,7 @@ export class Windscreen {
     u.uCold.value.set(this.ice, this.pile, this.mist, 0);
     u.uHeat.value.set(this.warm, this.hail, night, 0);
     if (sun) u.uSun.value.set(sun.x, sun.y, sun.z, glare);
-    u.uPanel.value.set(lit * 0.1, jet ? -0.73 : -0.59, jet ? -0.5 : -0.26, jet ? 0.55 : -0.1);
+    u.uPanel.value.set(lit * 0.1, jet ? -0.73 : fighter ? -0.65 : -0.59, jet || fighter ? -0.5 : -0.26, jet ? 0.55 : fighter ? 0 : -0.1);
     set.list.forEach((p, k) => u.uDrift.value[k].set(p.run[0], p.run[1], p.air[0], p.air[1]));
     u.uSweep.value.set(w.sweep, w.way, w.rate || 0.7, w.parked || (w.way > 0 ? w.rest : 0));
     const level = 0.012 + daylight * 0.62 + flash * 0.7;

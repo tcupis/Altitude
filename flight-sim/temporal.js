@@ -103,6 +103,8 @@ void main(){
   // about this exact spot.
   vec2 at=uv0;
   float known=1.;
+  // Range and spread of the nine drawn pixels around it, which bound the history below.
+  vec3 lo=vec3(1e9),hi=vec3(-1e9),all=vec3(0.),all2=vec3(0.);
   if(upscale>1.01){
     // Each frame shifts the drawn grid by a fraction of a pixel. Weigh the samples by
     // where they really fell: sharply, so that detail finer than one drawn pixel builds
@@ -115,13 +117,19 @@ void main(){
       vec2 c=cell+vec2(float(x),float(y))+.5,off=grid-c;
       float near=dot(off,off),w=exp(-near*1.4);
       vec2 t=clamp(c*sourceTexel,sourceTexel*.5,1.-sourceTexel*.5);
-      sum+=encodeColour(max(texture2D(source,t).rgb,vec3(0.)))*w;
+      vec3 one=encodeColour(max(texture2D(source,t).rgb,vec3(0.)));
+      sum+=one*w;
+      lo=min(lo,one);hi=max(hi,one);all+=one;all2+=one*one;
       total+=w;
       most=max(most,exp(-near*sharp));
     }
     current=decodeColour(sum/total);
     known=most;
-  }else current=max(texture2D(source,uv0).rgb,vec3(0.));
+  }else{
+    current=max(texture2D(source,uv0).rgb,vec3(0.));
+    lo=hi=all=encodeColour(current);
+    all2=all*all;
+  }
   float d=logDepth(texture2D(depths,at).r);
   float alpha=storedDepth(d);
   if(reset>.5){gl_FragColor=vec4(current,alpha);return;}
@@ -148,22 +156,22 @@ void main(){
   }
   if(old.a<.05){gl_FragColor=vec4(current,alpha);return;}
 
-  vec3 drawn=upscale>1.01?encodeColour(max(texture2D(source,at).rgb,vec3(0.))):centre;
-  vec3 lo=drawn,hi=drawn,sum=drawn,sum2=drawn*drawn;
   float minDepth=d,maxDepth=d;
   for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
     if(x==0&&y==0)continue;
     vec2 t=clamp(at+vec2(float(x),float(y))*sourceTexel,sourceTexel*.5,1.-sourceTexel*.5);
-    vec3 c=encodeColour(max(texture2D(source,t).rgb,vec3(0.)));
-    lo=min(lo,c);hi=max(hi,c);sum+=c;sum2+=c*c;
+    if(upscale<=1.01){
+      vec3 c=encodeColour(max(texture2D(source,t).rgb,vec3(0.)));
+      lo=min(lo,c);hi=max(hi,c);all+=c;all2+=c*c;
+    }
     // Only the cardinal depth neighbours are needed to detect a silhouette.
     if(x==0||y==0){
       float depth=logDepth(texture2D(depths,t).r);
       minDepth=min(minDepth,depth);maxDepth=max(maxDepth,depth);
     }
   }
-  vec3 mean=sum/9.;
-  vec3 sigma=sqrt(max(sum2/9.-mean*mean,vec3(0.)));
+  vec3 mean=all/9.;
+  vec3 sigma=sqrt(max(all2/9.-mean*mean,vec3(0.)));
   // The drawn pixels blur what the history has built up, so give it more room.
   // In motion the history is resampled every frame, and small errors would add up.
   float motion=length((historyUV-uv0)/texel),moving=smoothstep(.3,4.,motion);
@@ -355,7 +363,7 @@ export class Temporal {
     this.camera = null;
   }
 
-  resolve(camera, frame, hdrTarget, depthTexture, flash = 0) {
+  resolve(camera, frame, hdrTarget, depthTexture, flash = 0, geometry = this.geometry) {
     if (!this.active) return hdrTarget.texture;
     const { r, u } = this;
     const savedTarget = r.getRenderTarget();
@@ -385,6 +393,7 @@ export class Temporal {
       u.aircraftCentre.value.setFromMatrixPosition(aircraft).applyMatrix4(camera.matrixWorldInverse);
       u.aircraftRadius.value = frame.aircraftRadius;
     }
+    this.mesh.geometry = geometry;
     let result = write.texture;
     try {
       r.setRenderTarget(write);

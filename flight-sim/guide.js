@@ -28,6 +28,8 @@ export function refusal(game, a) {
   const s = game.s,
     starting = /^start[1-4]?$/.test(a) && (a === 'start' ? !s.engineRunning.every(Boolean) : !s.engineRunning[a.slice(5) - 1]);
   if (a === 'gear' && game.jet && s.grounded) return 'The gear is locked down on the ground.';
+  if (a === 'reverse' && game.fighter) return 'The F-16 has no reverse thrust. Hold the nose up after landing, then brake.';
+  if ((a === 'flapsUp' || a === 'flapsDown') && game.fighter) return 'The flaps of the F-16 follow the gear handle by themselves.';
   if (a === 'reverse' && game.jet && !s.grounded) return 'Reverse thrust works only on the ground.';
   if (starting && !s.engineStarting.some(Boolean)) {
     const need = !s.battery
@@ -39,7 +41,7 @@ export function refusal(game, a) {
           : !game.jet && !(s.mixture > 0)
             ? 'the mixture rich'
             : game.jet && s.apuRpm < 0.83 && !s.engineRunning.some(Boolean)
-              ? 'the APU running'
+              ? game.fighter ? 'the jet fuel starter running' : 'the APU running'
               : '';
     if (need) return 'Starting needs ' + need + ' first.';
   }
@@ -59,9 +61,13 @@ export function guideStep(game) {
       'ready',
       'Restart',
     ];
+  if (s.out > 0) return ['Passed out', 'Too many g for too long drained the blood from your head. You come round in ' + Math.ceil(s.out) + ' s.', 'systems', 'Inspect'];
+  if (s.gStrain > 0.55) return ['Easy on the stick', 'Your sight is going. Ease off until the g comes down, or you will pass out.'];
   if (s.wreck) return s.soft
     ? ['Sliding', 'The landing gear is not holding the aircraft. Wait for it to come to rest.', 'systems', 'Inspect']
     : ['Out of control', 'The aircraft is breaking up. Wait for it to come to rest.', 'systems', 'Inspect'];
+  const told = game.mission?.guide();
+  if (told) return told;
   const torn = s.shed?.at(-1);
   if (torn)
     return [
@@ -74,9 +80,11 @@ export function guideStep(game) {
   if (burning >= 0 && s.failures['engineFire' + (burning + 1)])
     return [
       'Engine fire',
-      game.jet
+      game.airliner
         ? 'Engine ' + (burning + 1) + ' is on fire. Use the fire handle in Systems to cut its fuel. Left alone, it will weaken the wing.'
-        : 'The engine is on fire. Close the fuel valve in Systems, then glide to a landing.',
+        : game.fighter
+          ? 'The engine is on fire. Close the fuel valve in Systems, then glide to a landing. The emergency power unit keeps the controls alive for ten minutes.'
+          : 'The engine is on fire. Close the fuel valve in Systems, then glide to a landing.',
       'systems',
       'Inspect',
     ];
@@ -93,9 +101,9 @@ export function guideStep(game) {
       return [
         'Rollout',
         touch
-          ? 'Pull the power back and hold <b>Wheel brake</b>.' + (game.jet ? ' Reverse and speedbrake help you stop.' : '')
+          ? 'Pull the power back and hold <b>Wheel brake</b>.' + (game.airliner ? ' Reverse and speedbrake help you stop.' : game.fighter ? ' The speedbrake helps you stop.' : '')
           : 'Reduce throttle and hold ' + kbd('Space') + ' for wheel brakes.' +
-          (game.jet ? ' Use ' + kbd('X') + ' for spoilers and ' + kbd('R') + ' for reverse.' : ''),
+          (game.airliner ? ' Use ' + kbd('X') + ' for spoilers and ' + kbd('R') + ' for reverse.' : game.fighter ? ' Use ' + kbd('X') + ' for the speedbrake.' : ''),
         'idle',
         'Idle power',
       ];
@@ -114,12 +122,12 @@ export function guideStep(game) {
       ],
     ];
     if (game.jet && !s.engineRunning.some(Boolean))
-      todo.push(['apu', 'Auxiliary power', 'Start the APU to supply engine start power.']);
+      todo.push(game.fighter ? ['apu', 'Jet fuel starter', 'Run the small turbine that spins the engine up.'] : ['apu', 'Auxiliary power', 'Start the APU to supply engine start power.']);
     if (game.jet) todo.push(['hyd', 'Hydraulics', 'Enable powered flight controls.']);
     for (const [key, title, desc, cmd] of todo)
       if (!s[key]) return [title, desc, cmd || key, 'Complete step'];
     if (game.jet && s.apuRpm < 0.83 && !s.engineRunning.some(Boolean))
-      return ['APU starting', 'Wait for the APU to reach operating speed. ' + rnd(s.apuRpm * 100) + '%'];
+      return [game.fighter ? 'Starter spinning up' : 'APU starting', 'Wait for ' + (game.fighter ? 'it' : 'the APU') + ' to reach operating speed. ' + rnd(s.apuRpm * 100) + '%'];
     if (!s.engineRunning.every(Boolean))
       return s.engineStarting.some(Boolean)
         ? ['Starting engines', 'Monitor engine speed until it stabilises.']
@@ -147,12 +155,12 @@ export function guideStep(game) {
         'taxi',
         game.taxi.auto ? 'Take control' : 'Assist taxi',
       ];
-    if (game.jet && s.flapTarget < 15)
+    if (game.airliner && s.flapTarget < 15)
       return ['Takeoff flaps', touch ? 'Set 15° of flap for takeoff.' : 'Press ' + kbd('F') + ' to select 15° for takeoff.', 'flapsDown', 'Extend flaps'];
     if (s.ias < vr - 3)
       return [
         'Takeoff roll',
-        touch ? 'Slide the power up to full. To keep straight, ' + steer + '. Lift the nose at ' + vr + ' kt.' : 'Hold ' + kbd('W') + ' for full power. Keep straight with ' + kbd('A') + ' ' + kbd('D') + '. Rotate at ' + vr + ' kt.',
+        touch ? 'Slide the power up to full' + (game.fighter ? ' for the afterburner.' : '.') + ' To keep straight, ' + steer + '. Lift the nose at ' + vr + ' kt.' : 'Hold ' + kbd('W') + ' for full power' + (game.fighter ? ' and the afterburner' : '') + '. Keep straight with ' + kbd('A') + ' ' + kbd('D') + '. Rotate at ' + vr + ' kt.',
         game.input.throttle < 0.95 ? 'full' : null,
         'Full power',
       ];
@@ -190,7 +198,7 @@ export function guideStep(game) {
     ];
   if (game.jet && s.gearTarget > 0.5 && s.vs > 0)
     return ['Positive climb', touch ? 'Raise the landing gear.' : 'Press ' + kbd('G') + ' to retract the landing gear.', 'gear', 'Gear up'];
-  if (s.flapTarget > 0 && s.ias > vr + 20)
+  if (!game.fighter && s.flapTarget > 0 && s.ias > vr + 20)
     return ['Clean up', touch ? 'Retract the flaps one step at a time.' : 'Press ' + kbd('V') + ' to retract flaps one step at a time.', 'flapsUp', 'Retract flaps'];
   if (s.ap && s.nav)
     return [

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { AIRFRAME } from './structure.js';
+import { by } from './kinds.js';
+import { depthGLSL, landDepthGLSL, pictureSize } from './depth.js';
 
 // Surface effects shared by every painted part of an aircraft: light thrown on
 // the skin by its own lamps, rain, snow and ice, the bend of the wings, and damage.
@@ -10,7 +12,7 @@ const CUTS = 10,
   DENTS = 8;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-export function airframeUniforms(jet) {
+export function airframeUniforms(type) {
   const list = (make) => Array.from({ length: LAMPS }, make);
   return {
     uToE: { value: new THREE.Matrix4() },
@@ -18,7 +20,7 @@ export function airframeUniforms(jet) {
     uLampAt: { value: list(() => new THREE.Vector4()) }, // position, softening radius²
     uLampAim: { value: list(() => new THREE.Vector4(0, 0, 0, -2)) }, // direction, cos of the cone
     uLampColour: { value: list(() => new THREE.Vector3()) },
-    uHull: { value: jet ? new THREE.Vector4(3.5, 4.1, -2.55, 1) : new THREE.Vector4(0.5, 0.62, 0.1, 1) },
+    uHull: { value: new THREE.Vector4(...by(type, [3.5, 4.1, -2.55], [0.5, 0.62, 0.1], [0.8, 0.88, -0.05]), 1) },
     uSkin: { value: new THREE.Vector4() }, // wet, ice, snow, rain falling
     uRush: { value: new THREE.Vector2() }, // distance water has run aft, airspeed share
     uClock: { value: 0 },
@@ -39,25 +41,25 @@ export function airframeUniforms(jet) {
 }
 
 const f1 = (v) => v.toFixed(3);
-const TEAR = (jet) => `
-#define TEAR_SIZE ${f1(AIRFRAME[jet ? 'a380' : 'c172'].jag)}
+const TEAR = (type) => `
+#define TEAR_SIZE ${f1(AIRFRAME[type].jag)}
 float tearHash(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
 float tearNoise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
  return mix(mix(mix(tearHash(i),tearHash(i+vec3(1.,0.,0.)),f.x),mix(tearHash(i+vec3(0.,1.,0.)),tearHash(i+vec3(1.,1.,0.)),f.x),f.y),
   mix(mix(tearHash(i+vec3(0.,0.,1.)),tearHash(i+vec3(1.,0.,1.)),f.x),mix(tearHash(i+vec3(0.,1.,1.)),tearHash(i+vec3(1.)),f.x),f.y),f.z);}`;
 // Same shape as wingOffset() in structure.js, with the dents added. E axes.
-const FLEX = (jet) => {
-  const a = AIRFRAME[jet ? 'a380' : 'c172'];
+const FLEX = (type) => {
+  const a = AIRFRAME[type];
   return `
 uniform mat4 uToE; uniform vec4 uFlex,uTwist;
 uniform int uDents; uniform vec4 uDentAt[${DENTS}],uDentBy[${DENTS}];
-${TEAR(jet)}
+${TEAR(type)}
 vec3 airframeShift(vec3 p){
  float b=max(abs(p.x)-${f1(a.root)},0.)/${f1(a.span)};
  vec3 m=vec3(0.);
  if(b>0.){
   vec3 q=p.x<0.?vec3(uFlex.xz,uTwist.x):vec3(uFlex.yw,uTwist.y);
-  m.y=(q.x*b*b+q.y*b*b*(5.*b-4.)+q.z*b*(p.z-mix(${f1(a.axis[0])},${f1(a.axis[1])},b)))*(1.-smoothstep(${f1(a.tail)},${f1(a.tail + (jet ? 5 : 1))},p.z));
+  m.y=(q.x*b*b+q.y*b*b*(5.*b-4.)+q.z*b*(p.z-mix(${f1(a.axis[0])},${f1(a.axis[1])},b)))*(1.-smoothstep(${f1(a.tail)},${f1(a.tail + (type === 'a380' ? 5 : 1))},p.z));
  }
  for(int i=0;i<${DENTS};i++){
   if(i>=uDents)break;
@@ -99,8 +101,8 @@ void tear(vec3 e){
  tearEdge/=TEAR_SIZE;
 }`;
 
-function vertex(shader, jet) {
-  shader.vertexShader = `varying vec3 vE;\n${FLEX(jet)}\n` + shader.vertexShader
+function vertex(shader, type) {
+  shader.vertexShader = `varying vec3 vE;\n${FLEX(type)}\n` + shader.vertexShader
     .replace(
       '#include <project_vertex>',
       `#include <project_vertex>
@@ -118,16 +120,24 @@ function vertex(shader, jet) {
 }
 
 // Parts drawn with the plain materials only need the tear.
-function ragged(shader, jet) {
-  shader.fragmentShader = `varying vec3 vE;\n${TEAR(jet)}\n${CUT}\n` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);');
+function ragged(shader, type) {
+  shader.fragmentShader = `varying vec3 vE;\n${TEAR(type)}\n${CUT}\n` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);');
 }
 
-const HEAD = (jet) => `
+// Encode opaque airframe coverage in the floating-point scene alpha.
+// Four samples resolve the extra eight to 0, 2, 4, 6 or 8. The
+// regular coverage and water signal occupy only the first 1.125.
+const MARK = `#include <opaque_fragment>
+#ifdef OPAQUE
+ if(uMarkSkin)gl_FragColor.a+=8.;
+#endif
+`;
+const HEAD = (type) => `
 varying vec3 vE;
 uniform mat4 uToE; uniform vec4 uTwist;
 uniform bool uMarkSkin;
 uniform int uDents; uniform vec4 uDentAt[${DENTS}],uDentBy[${DENTS}];
-${TEAR(jet)}
+${TEAR(type)}
 ${CUT}
 uniform vec4 uLampAt[${LAMPS}], uLampAim[${LAMPS}], uHull, uSkin;
 uniform vec3 uLampColour[${LAMPS}];
@@ -259,21 +269,82 @@ for(int i=0;i<${LAMPS};i++){
  RE_Direct(directLight,geometryPosition,geometryNormal,geometryViewDir,geometryClearcoatNormal,material,reflectedLight);
 }`;
 
+// Whatever one can see through: glass, a spinning propeller, flame and the glow of lamps.
+// Atmosphere draws this layer by itself, over the finished sky, haze and cloud. Drawn with the
+// rest, those would cover it, as it leaves no trace in the depth that places them. uThrough is
+// how much of its light the air lets pass on the way to the eye.
+export const VEIL = 1;
+export const veils = { landDepth: { value: null }, uPicture: pictureSize, uThrough: { value: 1 } };
+const veiled = new WeakSet();
+export function veil(mesh) {
+  mesh.layers.set(VEIL);
+  mesh.castShadow = mesh.receiveShadow = false;
+  const { material } = mesh;
+  if (veiled.has(material)) return mesh;
+  veiled.add(material);
+  const look = material.onBeforeCompile,
+    key = material.customProgramCacheKey(),
+    glow = mesh.isSprite;
+  material.onBeforeCompile = (shader, renderer) => {
+    look.call(material, shader, renderer);
+    Object.assign(shader.uniforms, veils);
+    // A lamp's glow is a flat disc through the lamp. Let it fade into the skin around, which
+    // would otherwise cut it off in a hard line.
+    if (glow) shader.vertexShader = 'varying float vSoft;\n' + shader.vertexShader.replace('#include <fog_vertex>', '#include <fog_vertex>\n vSoft=.15*scale.x;');
+    shader.fragmentShader = shader.fragmentShader
+      // Hidden by what stands nearer. Panes may lie right on their frames.
+      .replace(/void main\(\) ?\{/, (main) => `${depthGLSL}${landDepthGLSL}uniform float uThrough;\n${glow ? 'varying float vSoft;\n' : ''}${main}\n float room=landRange()*1.0004+.003-1./gl_FragCoord.w;\n if(room<${glow ? '-vSoft' : '0.'})discard;`)
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>\n gl_FragColor.a*=uThrough${glow ? '*smoothstep(-vSoft,0.,room)' : ''};`);
+  };
+  material.customProgramCacheKey = () => key + (glow ? ' veil glow' : ' veil');
+  return mesh;
+}
+
+// The same mark on a cabin and its people, which need no weather.
+export function marked(material, { uMarkSkin }) {
+  const look = material.onBeforeCompile,
+    key = material.customProgramCacheKey();
+  material.onBeforeCompile = (shader, renderer) => {
+    look.call(material, shader, renderer);
+    shader.uniforms.uMarkSkin = uMarkSkin;
+    shader.fragmentShader = 'uniform bool uMarkSkin;\n' + shader.fragmentShader.replace('#include <opaque_fragment>', MARK);
+  };
+  material.customProgramCacheKey = () => key + ' marked';
+  return material;
+}
+
 const recipes = new WeakMap();
 // The same paint on a piece of wreckage, which has uniforms of its own.
 export function recoat(material, uniforms) {
   const options = recipes.get(material);
+  if (options?.finish) return glazed(material.clone(), uniforms, options);
   return options ? weatherproof(material.clone(), uniforms, options) : null;
 }
+// Glass has a look of its own, which `finish` gives it, but bends and breaks with the rest.
+export function glazed(material, uniforms, options) {
+  const { type, finish } = options;
+  finish(material);
+  const look = material.onBeforeCompile,
+    key = material.customProgramCacheKey();
+  recipes.set(material, options);
+  material.onBeforeCompile = (shader, renderer) => {
+    look(shader, renderer);
+    Object.assign(shader.uniforms, uniforms);
+    vertex(shader, type);
+    ragged(shader, type);
+  };
+  material.customProgramCacheKey = () => `airframe-${type}-${key}`;
+  return material;
+}
 // What shows through a torn opening: the bare inside of the skin, ribbed.
-export function lining(uniforms, jet) {
+export function lining(uniforms, type) {
   return weatherproof(new THREE.MeshStandardMaterial({ color: 0x5d6353, roughness: 0.85, metalness: 0.15, side: THREE.BackSide }), uniforms, {
-    jet,
+    type,
     key: 'lining',
     extra(shader) {
       // Only near a break: further off it would show through the thin flaps.
       shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
- if(tearEdge>${jet ? '30.' : '14.'})discard;
+ if(tearEdge>${type === 'a380' ? '30.' : '14.'})discard;
  vec3 rib=abs(fract(vE/(TEAR_SIZE*vec3(.9,.9,.9)))-.5);
  float frame=max(step(.40,abs(vE.x)>TEAR_SIZE*4.6?rib.x:rib.z),step(.44,rib.y));
  diffuseColor.rgb*=.28+.5*frame;`);
@@ -299,23 +370,16 @@ export function showDamage(uniforms, type, s, torn = s.torn) {
 
 // `extra(shader)` lets a caller add its own changes; `key` names that variant.
 export function weatherproof(material, uniforms, options = {}) {
-  const { jet = false, key = 'plain', extra } = options;
+  const { type = 'c172', key = 'plain', extra } = options;
   recipes.set(material, options);
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    vertex(shader, jet);
+    vertex(shader, type);
     // The caller goes first: it may read the paint before weather covers it.
     extra?.(shader);
-    shader.fragmentShader = HEAD(jet) + "\n" + shader.fragmentShader
+    shader.fragmentShader = HEAD(type) + "\n" + shader.fragmentShader
       .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n tear(vE);')
-      // Encode opaque airframe coverage in the floating-point scene alpha.
-      // Four samples resolve the extra eight to 0, 2, 4, 6 or 8. The
-      // regular coverage and water signal occupy only the first 1.125.
-      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
-#ifdef OPAQUE
- if(uMarkSkin)gl_FragColor.a+=8.;
-#endif
-`)
+      .replace('#include <opaque_fragment>', MARK)
       .replace('#include <emissivemap_fragment>', WEATHER)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
  #ifdef USE_CLEARCOAT
@@ -324,37 +388,36 @@ export function weatherproof(material, uniforms, options = {}) {
  #endif`)
       .replace('#include <lights_fragment_begin>', LIGHTING);
   };
-  material.customProgramCacheKey = () => `airframe-${jet}-${key}`;
+  material.customProgramCacheKey = () => `airframe-${type}-${key}`;
   return material;
 }
 
 // Unpainted parts carried by the wing, such as the blurred fans, bend with it too.
-export function bendWithWing(material, uniforms, jet = true) {
+export function bendWithWing(material, uniforms, type = 'a380') {
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    vertex(shader, jet);
-    ragged(shader, jet);
+    vertex(shader, type);
+    ragged(shader, type);
   };
-  material.customProgramCacheKey = () => `airframe-bent-${jet}`;
+  material.customProgramCacheKey = () => `airframe-bent-${type}`;
   return material;
 }
 
 // Shadows must bend with the wing or it would shade itself.
-export function bentDepth(uniforms, jet = true) {
+export function bentDepth(uniforms, type = 'a380') {
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depth.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    vertex(shader, jet);
-    ragged(shader, jet);
+    vertex(shader, type);
+    ragged(shader, type);
   };
-  depth.customProgramCacheKey = () => `airframe-depth-${jet}`;
+  depth.customProgramCacheKey = () => `airframe-depth-${type}`;
   return depth;
 }
 
 // Water, snow and ice gathered on the skin, and the sprung wing.
 export class SkinState {
-  constructor(jet) {
-    this.jet = jet;
+  constructor() {
     this.reset();
   }
   reset() {

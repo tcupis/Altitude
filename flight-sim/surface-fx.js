@@ -55,7 +55,9 @@ vec3 surfaceNormal(vec3 p,vec3 d,out float confidence) {
 // Contact occlusion and one small diffuse bounce use the same depth taps.
 // Reject samples which are behind the tangent plane or physically distant,
 // preventing shadows around the silhouettes of distant buildings or terrain.
-vec3 surfaceContact(vec3 rgb,vec3 p,vec3 n,float r,float confidence) {
+// The aircraft (alpha from 2 up) shades the ground with a picture of its own: here
+// its thin wings would show once for each tap, as a fan of faint copies.
+vec3 surfaceContact(vec3 rgb,vec3 p,vec3 n,float r,float confidence,bool aircraft) {
  float pixel=r*2.*fov.y*texel.y;
  float fade=confidence*(1.-smoothstep(100.,320.,r));
  if(fade<.01)return rgb;
@@ -77,7 +79,7 @@ vec3 surfaceContact(vec3 rgb,vec3 p,vec3 n,float r,float confidence) {
     *(1.-smoothstep(radius*.65,radius*1.7,distance));
   if(w<=.001)continue;
   vec4 sample0=texture2D(terrain,q);
-  if(sample0.a<.995)continue;
+  if(sample0.a<.995||(sample0.a>=2.&&!aircraft))continue;
   obscured+=w;
   vec3 incoming=min(sample0.rgb,vec3(.7));
   float neutral=min(incoming.r,min(incoming.g,incoming.b));
@@ -161,12 +163,13 @@ vec3 surfaceReflection(vec3 rgb,vec3 p,vec3 d,vec3 n,float r,float mask,bool wat
  return rgb;
 }
 vec3 shadeSurface(vec3 rgb,vec3 d,float r) {
- if(preview||r<.35||r>320.||!surfaceInside(uv0)||texture2D(terrain,uv0).a<.995)return rgb;
+ float mark=texture2D(terrain,uv0).a;
+ if(preview||r<.35||r>320.||!surfaceInside(uv0)||mark<.995)return rgb;
  vec3 p=d*r;
  float confidence;
  vec3 n=surfaceNormal(p,d,confidence);
  if(confidence<.01)return rgb;
- vec3 c=surfaceContact(rgb,p,n,r,confidence);
+ vec3 c=surfaceContact(rgb,p,n,r,confidence,mark>=2.);
  if(surfaceQuality==0||surfaceWetness<.05||r<3.||d.y>=-.005||n.y<.94)return c;
  float height=abs(eye.y+p.y-groundMSL);
  float top=max(rgb.r,max(rgb.g,rgb.b)),bottom=min(rgb.r,min(rgb.g,rgb.b));

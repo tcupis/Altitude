@@ -13,6 +13,7 @@ const GEAR = PARTS.indexOf('gear'),
 const BODY = {
   a380: { gyration: [10.0, 13.3, 17.7] },
   c172: { gyration: [1.33, 1.6, 1.94] },
+  f16: { gyration: [1.0, 2.55, 2.75] },
 };
 
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];

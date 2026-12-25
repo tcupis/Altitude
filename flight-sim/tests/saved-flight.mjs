@@ -10,11 +10,11 @@ const calm = { ground: 0, temp: 15, pressure: 1013, windSpeed: 0, turbulence: 0 
 const run = (f, seconds) => {
   for (let i = 0; i < seconds * 120; i++) f.step(1 / 120, { throttle: 0.6 }, calm);
 };
-for (const [type, alt] of [['a380', 6000], ['c172', 1200]]) {
+for (const [type, alt] of [['a380', 6000], ['c172', 1200], ['f16', 6000]]) {
   const a = new Flight(type, { airborne: true, lat: 48, lon: 7, alt, heading: 70 });
   run(a, 5);
   a.action('ap');
-  a.select('targetAlt', type === 'a380' ? 21000 : 4500);
+  a.select('targetAlt', type === 'c172' ? 4500 : 21000);
   a.select('targetHdg', 120);
   run(a, 60);
   a.s.wxRadar = { rainAt() {} };

@@ -5,6 +5,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const KINDS = {
   a380: { idle: 0.22 },
   c172: { idle: 0.22 },
+  f16: { idle: 0.22 },
 };
 const HEIGHTS = [500, 400, 300, 200, 100, 50, 40, 30, 20, 10];
 
@@ -189,7 +190,7 @@ export class Sound {
     this.ctx && this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.12);
     window.speechSynthesis?.cancel();
   }
-  update(s, jet, enabled, { dt = 1 / 60, inside = false, height = 0, rain = 0, spec, wiper, thunder, heavy = 0, hail = 0, slush = 0 } = {}) {
+  update(s, type, enabled, { dt = 1 / 60, inside = false, height = 0, rain = 0, spec, wiper, thunder, heavy = 0, hail = 0, slush = 0 } = {}) {
     if (!this.ctx) return;
     const live = (this.live = Boolean(enabled && this.on) && !s.crashed);
     const t = this.ctx.currentTime;
@@ -201,17 +202,18 @@ export class Sound {
       return;
     }
     this.speaking = true;
-    const type = jet ? 'a380' : 'c172';
+    const jet = type !== 'c172',
+      fighter = type === 'f16';
     if (this.type !== type) {
       for (const v of Object.values(this.voices)) this.set(v, 0, 0, 0, 0.05);
       this.type = type;
       this.last = null;
     }
     const spool = clamp(s.rpm || 0, 0, 1.15),
-      air = clamp((s.ias || 0) / (jet ? 300 : 125), 0, 1.4),
+      air = clamp((s.ias || 0) / (fighter ? 420 : jet ? 300 : 125), 0, 1.4),
       running = clamp((spool - 0.03) / 0.15, 0, 1),
       idle = KINDS[type].idle;
-    this.hull.frequency.setTargetAtTime(inside ? (jet ? 1500 : 3000) : 11000, t, 0.12);
+    this.hull.frequency.setTargetAtTime(inside ? (fighter ? 2100 : jet ? 1500 : 3000) : 11000, t, 0.12);
 
     if (jet) {
       const power = clamp((spool - idle) / (1 - idle), 0, 1);
@@ -223,6 +225,19 @@ export class Sound {
       this.set(fan, running * (0.025 + 0.11 * power ** 1.6) * k, 500 + 5200 * spool, 0.25 + 0.75 * spool, 0.15);
       this.set(whine, running * 0.10 * (1 - 0.55 * power) * k, 1500 + 2600 * spool, 0.62 + 1.1 * spool, 0.15);
       this.set(roar, running * (0.10 + 1.05 * power ** 1.5) * (inside ? 0.5 : 1), 90 + 620 * power, 0.7 + 0.5 * power, 0.15);
+      if (fighter) {
+        // One small, hard-blown jet: more roar and crackle, a higher whine, and with the
+        // afterburner lit a tearing sound below it all.
+        const wet = s.burner || 0,
+          tear = this.voice('tear', this.noise, 'bandpass', 0.8),
+          deep = this.voice('deep', this.brown, 'lowpass', 0.7),
+          far = inside ? 0.45 : 1;
+        // At more than the speed of sound the noise stays behind; only what the metal carries is left.
+        const left = inside ? 1 - 0.45 * clamp(((s.mach || 0) - 0.95) / 0.12, 0, 1) : 1;
+        this.set(tear, (running * 0.05 * power ** 3 + 0.30 * wet * (0.8 + 0.2 * Math.sin(t * 37) * Math.sin(t * 23))) * far * left, 420 + 380 * power + 200 * wet, 0.8 + 0.3 * wet, 0.12);
+        this.set(deep, (running * 0.25 * power ** 2 + 0.95 * wet) * far * left, 70 + 90 * power + 60 * wet, 0.6 + 0.25 * wet, 0.15);
+        this.set(this.voice('breath', this.noise, 'bandpass', 1.1), inside && s.gLoad > 3.5 && !s.out ? 0.05 * clamp((s.gLoad - 3) / 3, 0, 1) * Math.max(0, Math.sin(t * 2.4)) ** 2 : 0, 950, 1, 0.08);
+      }
       this.set(rush, running * (0.014 + 0.085 * power ** 2) * k, 500 + 1300 * power, 1, 0.15);
     } else {
       const rpm = spool * 2700,
@@ -255,7 +270,7 @@ export class Sound {
     this.set(wind, air ** 2 * (inside ? (jet ? 0.30 : 0.22) : 0.12) * (1 + 0.3 * Math.abs(s.slip || 0) / 8), 320 + 1150 * air, 1, 0.2);
     const shake = 1 + 0.5 * Math.sin(t * 31) * buffet;
     this.set(rumble, (air ** 1.6 * drag * 0.55 + buffet * 0.85 * shake) * (inside ? 1 : 0.6), 110 + 130 * air, 0.8, 0.06);
-    const ground = s.grounded ? clamp((s.groundSpeed || 0) / (jet ? 140 : 60), 0, 1.2) : 0;
+    const ground = s.grounded ? clamp((s.groundSpeed || 0) / (jet ? (fighter ? 150 : 140) : 60), 0, 1.2) : 0;
     this.set(roll, ground * (inside ? 0.9 : 0.5), 70 + 260 * ground, 0.5 + ground, 0.08);
     this.set(rainfall, clamp(rain, 0, 1) * (inside ? 0.05 + 0.05 * air : 0.025), 2600, 1, 0.3);
     // A downpour drums on the roof as well as hissing on the glass.
@@ -275,7 +290,7 @@ export class Sound {
     // The wiper motor and rubber on each stroke.
     if (wiper?.beat) {
       wiper.beat = false;
-      if (inside && jet && live) {
+      if (inside && type === 'a380' && live) {
         this.burst(0.075, 240, 130, 0.07, 'lowpass', 1);
         this.burst(0.035, 900, 1500, 0.3, 'bandpass', 1.6, 0.03);
       }
@@ -295,13 +310,13 @@ export class Sound {
     // Expansion joints thump faster as the aircraft accelerates.
     if (ground > 0.04 && live) {
       this.joint = (this.joint || 0) + (s.groundSpeed || 0) * 0.514 * dt;
-      if (this.joint > (jet ? 30 : 15)) {
+      if (this.joint > (type === 'a380' ? 30 : 15)) {
         this.joint = 0;
         this.burst((jet ? 0.16 : 0.1) * Math.min(1, ground * 2), 90, 50, 0.09, 'lowpass', 1);
       }
     }
     const before = this.last;
-    if (before && live) this.events(s, before, jet, height, inside);
+    if (before && live) this.events(s, before, type, height, inside);
     // Motors run for as long as the surface or gear is moving.
     const moving = before && dt > 0 ? Math.abs((s.flaps || 0) - before.flaps) > 1e-4 : false,
       transit = jet && before ? Math.abs((s.gear ?? 1) - before.gear) > 1e-5 : false;
@@ -309,10 +324,22 @@ export class Sound {
       hydraulic = this.voice('hydraulic', this.fan, 'bandpass', 1.5);
     this.set(motor, moving ? (inside ? 0.11 : 0.02) : 0, 720, jet ? 0.42 : 0.6, 0.05);
     this.set(hydraulic, transit ? (inside ? 0.16 : 0.07) : 0, 380, 0.24, 0.1);
-    this.warnings(s, jet, height, dt, spec);
-    this.last = { grounded: s.grounded, flaps: s.flaps || 0, gear: s.gear ?? 1, gearTarget: s.gearTarget, height, ap: s.ap, crashed: s.crashed, wreck: s.wreck, shed: s.shed?.at(-1)?.id ?? 0, flight: s, seatBelts: s.seatBelts };
+    this.warnings(s, type, height, dt, spec);
+    this.last = { grounded: s.grounded, flaps: s.flaps || 0, gear: s.gear ?? 1, gearTarget: s.gearTarget, height, ap: s.ap, crashed: s.crashed, wreck: s.wreck, shed: s.shed?.at(-1)?.id ?? 0, flight: s, seatBelts: s.seatBelts, mach: s.mach || 0, burner: s.burner || 0 };
   }
-  events(s, before, jet, height, inside) {
+  events(s, before, type, height, inside) {
+    const jet = type !== 'c172';
+    // The afterburner lights with a thump.
+    if (type === 'f16' && s.burner > 0.03 && before.burner <= 0.03) {
+      this.tone(inside ? 0.4 : 0.7, 62, 30, 0.4, 'sine');
+      this.burst(inside ? 0.25 : 0.5, 520, 130, 0.5, 'lowpass', 0.8);
+    }
+    // Those outside hear the shock pass as two cracks close together. The pilot hears nothing.
+    if (type === 'f16' && !inside && s.mach >= 1 && before.mach < 1)
+      for (const delay of [0, 0.11]) {
+        this.burst(0.9, 900, 60, 0.35, 'lowpass', 0.6, delay);
+        this.tone(0.8, 58, 24, 0.5, 'sine', delay);
+      }
     if (s.wreck && !before.wreck) {
       // Metal and a deep thud, then debris.
       const hard = clamp((s.impact?.speed || 5) / 30, 0.35, 1);
@@ -344,21 +371,24 @@ export class Sound {
       this.burst(0.28, 420, 130, 0.13, 'lowpass', 1);
     }
     // The cabin chime sounds whenever the seat belt signs change.
-    if (jet && before.seatBelts !== undefined && before.seatBelts !== s.seatBelts) this.tone(inside ? 0.09 : 0.02, 494, 492, 0.9, 'sine');
+    if (type === 'a380' && before.seatBelts !== undefined && before.seatBelts !== s.seatBelts) this.tone(inside ? 0.09 : 0.02, 494, 492, 0.9, 'sine');
     if (before.ap && !s.ap) for (let i = 0; i < 3; i++) this.tone(0.07, jet ? 880 : 1180, jet ? 660 : 1180, 0.11, 'square', i * 0.15);
     if (s.grounded) this.called.clear();
     else if (jet && s.vs < -0.5) {
-      const now = height / 0.3048 - 31,
-        was = before.height / 0.3048 - 31;
+      const wheels = type === 'a380' ? 31 : 6.5,
+        now = height / 0.3048 - wheels,
+        was = before.height / 0.3048 - wheels;
       for (const h of HEIGHTS)
         if (was > h && now <= h && !this.called.has(h)) {
           this.called.add(h);
           this.say(String(h));
-          if (h === 20 && s.gear > 0.9) this.say('Retard');
+          if (h === 20 && s.gear > 0.9 && type === 'a380') this.say('Retard');
         }
     } else if (height > 250) this.called.clear();
   }
-  warnings(s, jet, height, dt, spec) {
+  warnings(s, type, height, dt, spec) {
+    const jet = type !== 'c172',
+      fighter = type === 'f16';
     const t = this.ctx.currentTime;
     // The Cessna's reed horn starts to moan a few knots before the stall.
     const near = s.grounded ? 0 : clamp((5.5 - (s.stallMargin ?? 20)) / 4, 0, 1);
@@ -381,16 +411,37 @@ export class Sound {
     this.reed.f.frequency.setTargetAtTime(jet ? 2400 : 980, t, 0.05);
     this.horn -= dt;
     if (!this.live || this.horn > 0) return;
+    // A fighter flies low and dives steeply on purpose: it hears only what is about to happen.
+    if (fighter && !s.grounded) {
+      const left = s.vs < -3 ? height / -s.vs : 99;
+      if (left < 5.5 && (s.gear < 0.5 || s.vs < -9)) {
+        this.say('Pull up');
+        this.horn = 1.6;
+        return;
+      }
+      if (s.gear < 0.5 && height < 300 && s.ias < 190 && s.vs < -0.5) {
+        this.say('Landing gear');
+        this.horn = 3.5;
+        return;
+      }
+      if (s.fuel < 500 && s.fuel > 0 && !this.bingo) {
+        this.bingo = true;
+        this.say('Bingo, bingo');
+        this.horn = 2;
+        return;
+      }
+      if (s.fuel > 700) this.bingo = false;
+    }
     if (jet && s.stall) {
       this.say('Stall, stall');
       this.horn = 1.8;
     } else if (s.overspeed) {
       for (let i = 0; i < 5; i++) this.burst(0.12, 1900, 1500, 0.035, 'bandpass', 4, i * 0.1);
       this.horn = 0.6;
-    } else if (jet && !s.grounded && s.gear < 0.95 && height < 170 && s.vs < -0.5) {
+    } else if (type === 'a380' && !s.grounded && s.gear < 0.95 && height < 170 && s.vs < -0.5) {
       this.say('Too low, gear');
       this.horn = 3.5;
-    } else if (jet && !s.grounded && height < 700 && s.vs < -Math.max(9, height * 0.032)) {
+    } else if (type === 'a380' && !s.grounded && height < 700 && s.vs < -Math.max(9, height * 0.032)) {
       this.say(s.vs < -Math.max(13, height * 0.05) ? 'Pull up' : 'Sink rate');
       this.horn = 2.6;
     }

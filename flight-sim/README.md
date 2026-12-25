@@ -26,6 +26,21 @@ Ground pictures are compressed to BC1 in the scenery workers when the card reads
 
 `ocean.js` adds up a JONSWAP wave spectrum with a Fourier transform on the graphics card. The displaced surface near the camera uses the terrain material, and only tiles close to it compile the test that leaves their own sea out.
 
+What one can see through on an aircraft leaves no depth behind, so haze and cloud beyond it would cover it. Glass, a spinning propeller, the afterburner's flame and the glow of lamps are therefore marked with `veil()` in `airframe.js`, and `atmosphere.js` draws them by themselves once haze and cloud are in the picture.
+
+### Finding what is slow
+
+**Settings → Test the speed of this device** is offered during a flight. The flight stands still for about 25 seconds while `benchmark.js` draws the same view in six ways: outside and cockpit, each also with fewer pixels, and once with simpler clouds. It then says whether the graphics card, the processor or something else sets the pace, offers a lower quality where that would help, and gives a text to copy with the time of every part. That text includes the graphics card, browser and screen size, and stays in the browser until somebody copies it.
+
+What is saved where nobody sees it:
+
+- Seen from a flight deck, the world is drawn only in the windows. `window-strips.js` cuts the picture into 24 upright strips and finds the glass in each. The rest is marked as near, so the card skips terrain behind the panel, and the sky, cloud and filter passes leave it out. That is about a third of the picture looking ahead.
+- The wide shadow maps wait longer for new scenery the higher the aircraft is, and carry no buildings above 3,000 m. The aircraft's own shadow is drawn at most 25 times a second.
+- The sky tables are redrawn once the sun, height or weather has really changed, not on every frame.
+- Below 60 % world scale the guard in `pace.js` also makes the finished picture smaller, down to 70 %, but keeps that only if frames get at least 8 % shorter.
+
+`tests/perf.cjs` gives a finer breakdown on a computer with Playwright and a real graphics card.
+
 ### Keeping the graphics
 
 A browser takes WebGL away from a page when the graphics card runs out of memory, or when it is kept busy for too long at a stretch. In Chrome, Edge and Safari one failed request for memory is enough. Windows resets a card that spends two seconds on one task, and Chrome ends its own graphics process when that hangs for 15 to 30 seconds. After a second loss within two minutes Chrome and Edge refuse graphics to the site until the two minutes are over. The browser's own reload button lifts that; `location.reload()` does not. The rules that follow from this:
@@ -59,6 +74,23 @@ Altitude is a set of static files with no build step and no server code. Serve t
 - Keep it free and without ads or subscriptions: the 2025 satellite imagery and the free Open-Meteo service are for non-commercial use only.
 - Keep the credits line and `flight-sim/models/CREDITS.md`, which the licences require.
 
+## Time warp
+
+While the autopilot flies, **Time** at the bottom of the picture (keys `.` and `,`, also in **Autopilot and route**) runs the flight 2, 4, 8 or 16 times as fast. `warp.js` takes more of the same fixed physics steps per frame, so the path and the fuel used are those of a flight at normal speed. The clock, sun and weather keep up.
+
+Normal speed returns by itself for a warning, a failure, a storm ahead, heavy turbulence, low height, the start of the descent and the approach. Turns at waypoints are flown at normal speed, and time then runs on as before.
+
+## Missions
+
+**Missions** in the main menu offers landing challenges and emergencies for the chosen aircraft. `missions.js` holds both lists and the judging.
+
+- **Landing challenges** give points for the hardest touch, the distance from the centreline and the aiming point, the speed, and staying on the runway. A landing by autopilot is judged but not kept.
+- **Emergencies** make something fail and then follow what the pilot does. With **Beginner guide** on, the guide shows the steps of the checklist one by one, each with a button for its switch. With it off, only the aircraft's own warnings appear. The verdict lists every step with the time it took, and the outcome counts for 60 of 100 points.
+- The best result for each mission and aircraft stays in this browser. Repairing the fault by hand or changing the weather leaves a flight without a result.
+- A mission brings its own weather, time and load. The player's own choices, and a flight kept for **Continue flight**, come back untouched.
+
+To add one, write an entry with a runway, conditions, `when` it strikes, what must `fail`, and `steps` that each say when they are `done`. `tests/missions.mjs` must then fly it to a good end.
+
 ## Weather
 
 Select **Stratus**, **Stratocumulus**, **Altocumulus**, **Towering cumulus** or **Cirrus** at setup or during flight. Scattered conditions use fair-weather cumulus, rain and snow use nimbostratus, and thunderstorms use deep cumulonimbus with a spreading top. High cirrus cover is adjustable separately. The main cloud volume and upper ice layer approximate the forms on the [National Weather Service cloud chart](https://www.weather.gov/media/sgf/Education/cloud_chart.pdf).
@@ -67,7 +99,7 @@ Thunderstorms produce bright flashes. Cloud-to-ground bolts and discharges withi
 
 Choose a preset at setup or open **Weather** while flying. Manual presets work offline. Adjust cloud fraction, base above ground, layer depth, visibility, precipitation and storm intensity. Surface wind blends into the selected wind aloft with altitude. **Changing fronts** moves simulated weather across your route. Wetness builds and dries gradually, affecting braking. Cold, cloudy air can cause icing.
 
-**Weather radar** is available in the Weather panel for either aircraft when the avionics are powered. Select a range from 10 to 80 NM, adjust gain, and tilt the beam down to look below cruise altitude. The display looks forward with heading up. Green, yellow, red and magenta indicate increasing precipitation intensity. On the A380, enable **Show on A380 navigation displays** to replace the navigation maps with radar. Turn it off to restore the maps. The low-altitude windshear warning estimates storm outflow ahead during flight and the takeoff roll.
+**Weather radar** is available in the Weather panel for every aircraft when the avionics are powered. Select a range from 10 to 80 NM, adjust gain, and tilt the beam down to look below cruise altitude. The display looks forward with heading up. Green, yellow, red and magenta indicate increasing precipitation intensity. On the A380, enable **Show on A380 navigation displays** to replace the navigation maps with radar. Turn it off to restore the maps. The low-altitude windshear warning estimates storm outflow ahead during flight and the takeoff roll.
 
 **Regional weather** uses geographic storm cells that drift, grow and decay. Changing fronts generates showers along the route. The manual storm preset starts with a cell ahead of the aircraft. The nearest 12 cells can form visible towers, rain curtains and shadows. Radar can show more distant cells. The main and middle cloud decks have separate controls, with a minimum separation of 150 m when the main deck is present. Vertical wind includes daytime thermals, terrain lift and storm updrafts and downdrafts. The Weather panel shows vertical wind in feet per minute.
 
@@ -96,7 +128,7 @@ Live weather selects **Real time** for the sun position. You can override the cl
 - **O** switches the A380 window heat or the Cessna defroster, which clears ice and mist. The defroster needs a running engine and works upwards from the base of the windscreen. Both have cockpit switches.
 - **Mouse in the cockpit:** rest the pointer on a control to see its name and state. Click switches. Scroll or drag dials (hold Shift for bigger steps). Drag levers up and down, hold the trim, and drag the yoke or sidestick to fly. Drag anywhere else, or with the right button, to look around.
 - **Guide in the cockpit:** the control for the current step is ringed and labelled, and while parked the view turns to it. **Show me** on the guide card does the same at any time, from any camera.
-- `node flight-sim/tests/mouse.cjs <url> chrome a380` works every cockpit control with a real pointer and follows the guide from a cold aircraft to take-off. Use `c172` for the Cessna.
+- `node flight-sim/tests/mouse.cjs <url> chrome a380` works every cockpit control with a real pointer and follows the guide from a cold aircraft to take-off. Use `c172` for the Cessna and `f16` for the fighter.
 - The A380 flight deck follows the real layout: standby displays left of the engine display, gear and autobrake to its right, three lower screens, and a three-column overhead. Logo lights, wing scan lights, seat belt signs and panel lighting have working switches there and in Systems. Buttons without a simulated system are plain black caps.
 - The Cessna panel pairs its gauges as the 172S does: left and right fuel in gallons, oil temperature and pressure. A magnetic compass hangs at the windscreen. NAV 2 shows its red flag because no second station is simulated.
 - Strong storms bring short bursts of hail. Wheels, jet blast and reverse thrust throw spray from wet or snowy runways.
@@ -111,12 +143,23 @@ Live weather selects **Real time** for the sun position. You can override the cl
 - **Systems → Repair and clear failures** restores the aircraft. The strengths and energies that tear parts off are estimates that fit published limits, not manufacturer data.
 - Rain, snow and hail fall through the air around the camera at their real speed past the aircraft, so they slant in the wind when parked and fade into murk at flying speed.
 
+## The fighter
+
+- **Shape:** the F-16 is drawn from code. `f16-shape.js` holds sections and outlines in inches, as on the maker's drawings; `f16-model.js` holds the paint, joints, markings and flame. No model file is loaded. It shows an F-16C Block 30 of the Alabama Air National Guard and was checked against NASA drawings and photographs, which `models/CREDITS.md` lists. After a change to its shape, run `node --experimental-detect-module build-hull.mjs` in `models/` so that collisions match.
+- **Moving parts:** the leading edge drops as the angle of attack rises and sits two degrees up on the ground, the tailplanes turn as a whole, the nozzle opens at idle and with the afterburner, and each leg folds the way the real one does, with its brace and door.
+- **Flight controls** (`flight-control.js`): the stick asks for a load and a roll rate, and the computer moves the surfaces. It holds back at the angle of attack where the wing would let go. With **stabilisation assist** on, it also stops at 6.5 g, which a pilot can stand. With assist off you get 9 g, and the pilot greys out, loses sight and passes out if you hold it.
+- **Afterburner:** the last fifth of the throttle. It takes the aircraft to about Mach 1.9 at height and burns fuel several times faster. Bystanders hear the boom once you are supersonic.
+- **Head-up display** (`f16-hud.js`): speed left, height right, heading, load, Mach and power. The small circle with wings is where the aircraft is really going. Put it on the runway to land there. The bracket beside it shows the approach angle with the gear down. The runway, the next waypoint and the ILS needles are drawn where they are in the world.
+- **One engine:** if it stops, the emergency power unit starts by itself and runs the controls for about ten minutes. Glide at 210–280 kt, which takes you about 10 km for each kilometre of height, or half as far with the gear down.
+- The flaps follow the gear. **X** works the speedbrake. The cockpit (`cockpit-f16.js`) has two screens, a keypad for the autopilot, and switches that all work. The keypad and the landing autopilot are aids that a real F-16 does not have in this form.
+- Performance figures are fitted to published ones. Handling between them is estimated.
+
 ## First flight
 
-1. Pick the Airbus A380-800 or Cessna 172S with the arrows. Drag the preview to inspect it. The sliders beside Flight setup open fuel, payload and weather options.
+1. Pick the Airbus A380-800, the Cessna 172S or the F-16. Drag the preview to inspect it. The sliders beside Flight setup open fuel, payload and weather options.
 2. Choose a continent and airport, then **Runway** or **Airborne**. Search by city or name within a continent, or enter an exact airport code to jump across continents. The preview follows the weather and local time. Start flight becomes available when the full aircraft model loads. For a first flight leave **London Heathrow**, **Runway 09R** and **Beginner guide** selected and click **Start flight**.
 3. Press **B** to release the parking brake and hold **W** to advance power. Steer on the ground with **A** and **D**. The guide prompts you when to pull back with **↓**.
-4. Press **C** to switch cameras or **1** to enter the cockpit. Use **G** to raise the A380 gear and **V** to retract flaps. **S** reduces power. Look around by dragging and use the wheel to zoom.
+4. Press **C** to switch cameras or **1** to enter the cockpit. Use **G** to raise the gear of the A380 or F-16 and **V** to retract flaps. **S** reduces power. Look around by dragging and use the wheel to zoom.
 5. Open **N** for **Autopilot and route**. Search for any airport by name, city or code and choose **Land here**, then switch on **Autopilot** and **Follow route**. The autopilot flies the route, descends, sets flaps and gear, lands and brakes to a stop. **Land** does the same from wherever you are. **Hold heading** and **Hold altitude** keep the values you enter, and **Choose speed for me** leaves speed to the autothrottle. A firm stick input or a throttle key takes control back.
 6. To practise an approach, use **Esc → Main menu**, select an airport, choose **Airborne → Approaches** and pick the runway. For a flyover, choose **Airborne → Sightseeing**. Browse by continent or search all 56 routes by name or landscape. The menu shows the planned start altitude and heading. Terrain clearance can raise the starting altitude. Switching back to **Approaches** restores your airport and runway. Try **Assist landing** or fly manually. Use **Space** for wheel brakes when down. For a longer session pick Heathrow and set its runway to **Gate · Cold and dark**, follow the electrical and engine checklist, then follow the blue arrows or use **Assist taxi**.
 
@@ -145,7 +188,7 @@ The code is in `touch.js`. `node flight-sim/tests/touch.mjs` checks the tilt sum
 - Mapped road, rail and foot bridges have decks, piers or arches. The map has no deck heights, so these are estimated from bridge length and what lies below. The busiest stacked interchanges can be wrong.
 - If frames run long, the simulator lowers the detail of whatever takes longest, then its drawing resolution in steps, and tries to go back later. If fewer pixels do not shorten the frames, as on a 50 Hz display, it goes back to the earlier resolution.
 - The flight in progress is kept in the browser every 15 seconds and when you pause or leave. **Continue flight** in the main menu resumes it. Weather is not stored with it, so conditions can differ. Damaged aircraft are not kept. Settings are kept too.
-- With stabilisation assist off, both aircraft fly by hand with adverse yaw, propeller effects, a slow pitch cycle and stalls that can drop a wing. All engine, wind and warning sounds are synthesised. The A380 callouts use your browser's speech voice and stay silent if it has none.
+- With stabilisation assist off, the A380 and the Cessna fly by hand with adverse yaw, propeller effects, a slow pitch cycle and stalls that can drop a wing. All engine, wind and warning sounds are synthesised. The A380 callouts use your browser's speech voice and stay silent if it has none.
 - Cockpits, aircraft systems, autopilot, weather, landmark models and airport structures are interactive approximations for entertainment. They do not replicate all manufacturer procedures. The approach mode uses runway geometry and a synthetic glide path. Never use this game for navigation or real-world flight instruction.
 - The included London and Heathrow height grids come from the [Environment Agency surface](https://environment.data.gov.uk/dataset/9ba4d5ac-d596-445a-9056-dae3ddec0178) and [terrain](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) composites. © Environment Agency copyright and/or database right 2022. All rights reserved. [Open Government Licence v3](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Elsewhere, mapped and estimated building heights vary in accuracy.
 - See [scenery sources](geo/README.md) for OpenStreetMap, OpenFreeMap, OpenMapTiles and terrain credits. The airport layout is derived from OpenStreetMap via OpenFreeMap and is available under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/). The local runway index uses [OurAirports public-domain data](https://ourairports.com/data/). Three.js, Earcut and Barlow licences are included beside those assets.

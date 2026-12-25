@@ -113,8 +113,10 @@ export const RUNWAY_STARTS = [
 ];
 
 // Height in metres above sea level and distance short of the sight in metres: Cessna, then A380.
-// A missing entry means that aircraft cannot use the start.
-const sight = (continent, group, id, name, note, lat, lon, heading, cessna, airbus) => ({ id, continent, group, name, note, lat, lon, heading, c172: cessna, a380: airbus });
+// A missing entry means that aircraft cannot use the start. The fighter begins between the two:
+// a little lower than the airliner, at a distance its speed covers in half a minute.
+const sight = (continent, group, id, name, note, lat, lon, heading, cessna, airbus) => ({ id, continent, group, name, note, lat, lon, heading, c172: cessna, a380: airbus, f16: between(cessna, airbus) });
+const between = (low, high) => (low ? [Math.round((low[0] * 0.45 + high[0] * 0.55) / 50) * 50, Math.round(high[1] * 0.75 / 500) * 500] : high);
 const final = (code, name, note, end) => ({ id: 'final-' + code, group: 'Final approach', code, name, note, end, final: true });
 export const AIR_STARTS = [
   sight('Europe', 'Cities', 'london', 'London', 'Along the Thames', 51.493, -0.255, 80, [650, 0], [1200, 0]),
@@ -132,7 +134,7 @@ export const AIR_STARTS = [
   sight('Oceania', 'Cities', 'sydney', 'Sydney', 'Opera House and bridge', -33.8568, 151.2153, 250, [380, 4500], [850, 10000]),
   sight('Europe', 'Mountains and canyons', 'mont-blanc', 'Mont Blanc', 'Chamonix valley', 45.93, 6.86, 50, [1800, 0], [4200, 9000]),
   sight('Europe', 'Mountains and canyons', 'matterhorn', 'Matterhorn', 'Up the valley from Zermatt', 45.9763, 7.6586, 200, [3300, 9000], [5000, 14000]),
-  sight('Asia', 'Mountains and canyons', 'everest', 'Mount Everest', 'A380 only', 27.9881, 86.925, 20, null, [9100, 20000]),
+  sight('Asia', 'Mountains and canyons', 'everest', 'Mount Everest', 'Roof of the world', 27.9881, 86.925, 20, null, [9100, 20000]),
   sight('Africa', 'Mountains and canyons', 'kilimanjaro', 'Kilimanjaro', 'From the Amboseli plain', -3.0674, 37.3556, 170, [2700, 25000], [6500, 30000]),
   sight('Asia', 'Mountains and canyons', 'fuji', 'Mount Fuji', 'Over the five lakes', 35.45, 138.75, 250, [2200, 5000], [3600, 12000]),
   sight('North America', 'Mountains and canyons', 'grand-canyon', 'Grand Canyon', 'Above the South Rim', 36.1, -112.1, 290, [2500, 4000], [3300, 10000]),
@@ -200,7 +202,7 @@ export const AIR_STARTS = [
 ];
 
 // Shortest runway offered for each kind of start, in metres.
-export const LENGTHS = { a380: { ground: 2300, air: 1900 }, c172: { ground: 400, air: 400 } };
+export const LENGTHS = { a380: { ground: 2300, air: 1900 }, c172: { ground: 400, air: 400 }, f16: { ground: 1500, air: 1500 } };
 
 // Where a sight start places the aircraft.
 export function sightPoint(place, type) {

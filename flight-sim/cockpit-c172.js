@@ -3,6 +3,7 @@ import { canvas, text, path, circle, attitude, halo } from './aircraft.js';
 import { addCabinFittings, trim } from './c172-cabin.js';
 import { deckLight } from './deck-light.js';
 import { finishCessna } from './models.js';
+import { finishGlass } from './c172-skin.js';
 import { canvases, finished } from './pictures.js';
 import { shadowTarget } from './shadows.js';
 
@@ -91,6 +92,12 @@ export function fitCessna(root, controls, skin) {
     if (/MI_Glass1/.test(o.name)) {
       o.material = new THREE.MeshStandardMaterial({ color: 0x1c2420, roughness: 0.12, transparent: true, opacity: 0.62, side: THREE.DoubleSide, envMapIntensity: 0.6, depthWrite: false });
       o.castShadow = o.receiveShadow = false;
+    }
+    // From in here the glass and the propeller are drawn with everything else.
+    if (o.layers.mask !== 1) {
+      o.layers.set(0);
+      o.material = o.material.clone();
+      if (o.material.name === 'Glass_MAT') finishGlass(o.material);
     }
     // Marker glows and the static display art would double up with live ones.
     if (o.material?.isSpriteMaterial || o.material?.isMeshBasicMaterial) o.visible = false;
@@ -905,6 +912,7 @@ export function fitCessna(root, controls, skin) {
         to.position.copy(from.position);
         to.quaternion.copy(from.quaternion);
         to.visible = from.visible;
+        if (from.name === 'propeller disc') to.material.opacity = from.material.opacity;
       }
     },
   };

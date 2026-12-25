@@ -1,3 +1,4 @@
+import { by, PLANES } from './kinds.js';
 import { profiles, readGraphics, rememberProfile, saveGraphics } from './graphics.js';
 import { Losses } from './losses.js';
 import { NoGraphics } from './depth.js';
@@ -10,7 +11,9 @@ import { Flight } from './physics.js';
 import { start, resume, stage } from './departure.js';
 import { guideStep, refusal } from './guide.js';
 import { hud, landingCard } from './hud.js';
+import { Warp } from './warp.js';
 import { Pacer } from './pace.js';
+import { Benchmark, report } from './benchmark.js';
 import { StartMenu } from './menu.js';
 import { Navigation } from './navigation.js';
 import { TouchControls } from './touch.js';
@@ -19,6 +22,7 @@ import { CockpitMouse } from './cockpit-mouse.js';
 import { Sound } from './sound.js';
 import { Surroundings } from './surroundings.js';
 import { Panels } from './panels.js';
+import { conditions, taken } from './missions.js';
 import { Weather, presets, middleCover } from './weather.js';
 const $ = (id) => document.getElementById(id);
 const rnd = Math.round;
@@ -56,6 +60,8 @@ class Game {
     this.sound = new Sound();
     this.pacer = new Pacer();
     this.losses = new Losses();
+    this.warp = new Warp();
+    this.ahead = 0; // seconds that time warp has put the clock forward
     this.faults = 0;
     this.view.onLost = () => this.graphicsLost();
     this.view.onRestored = () => this.graphicsBack();
@@ -75,6 +81,7 @@ class Game {
     };
     $('weather').onchange = () => {
       this.cfg.weather = $('weather').value;
+      this.mission?.void('The weather was changed, so this one does not count.');
       const c = this.cfg;
       if (c.weather === 'live') {
         $('hour').value = '-1';
@@ -96,6 +103,7 @@ class Game {
       this.saveSettings();
     };
     this.loadAirports();
+    $('benchStop').onclick = () => this.bench?.stop();
     $('landing').onclick = () => ($('landing').hidden = true);
     $('guide').onchange = () => {
       this.cfg.assist = $('guide').checked;
@@ -110,6 +118,7 @@ class Game {
       if (act) this.dispatch(act);
     });
     document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.bench?.stop();
       if (document.hidden && this.playing && !this.paused) this.panels.open('pause');
     });
     window.addEventListener('pagehide', () => this.keepFlight());
@@ -197,20 +206,60 @@ class Game {
         (this.view.world ? '\n' + this.view.world.stats : '');
     }, 500);
   }
+  // Speed test: draws the present scene in several ways while the flight stands still.
+  startBenchmark() {
+    if (!this.playing || this.staging || this.bench) return;
+    this.panels.backToPause = false;
+    this.panels.close();
+    $('bench').hidden = false;
+    this.input.clear();
+    this.bench = new Benchmark(this, (result) => {
+      this.bench = null;
+      this.pacer = new Pacer(this.view.scale);
+      $('bench').hidden = true;
+      if (!result) return this.panels.open('settings');
+      const { view } = this, { profile } = view.frame, wx = this.weather.current;
+      result.report = report(result, {
+        'Graphics card': view.card.name || 'not told by the browser',
+        Browser: navigator.userAgent,
+        Screen: innerWidth + ' x ' + innerHeight + ' at ' + devicePixelRatio + 'x, drawn at ' + result.parts.outside.size.join(' x '),
+        Quality: profile.label + (this.cfg.graphicsMode === 'auto' ? ' (automatic)' : ''),
+        Scene: [this.type, Math.round(this.s.alt / 0.3048) + ' ft', this.s.lat.toFixed(1) + ', ' + this.s.lon.toFixed(1), this.cfg.weather, wx ? 'cover ' + wx.cover.toFixed(2) : ''].join(', '),
+      });
+      result.lower = result.limit === 'graphics' ? profiles[profiles.indexOf(profile) - 1] ?? null : null;
+      this.benchmark = result;
+      this.panels.open('speed');
+    });
+  }
+  // What the time warp needs to know.
+  warpState() {
+    const { s, nav, view } = this;
+    return {
+      s, light: this.type === 'c172', staging: this.staging, wx: this.weather.current, waypoint: nav.route.length > 0,
+      nav: nav.info ?? {}, height: s.alt - (view.world?.ground(s.lat, s.lon) ?? 0),
+    };
+  }
+  // Turbine engines, hydraulics and a retractable gear.
   get jet() {
+    return this.type !== 'c172';
+  }
+  get airliner() {
     return this.type === 'a380';
+  }
+  get fighter() {
+    return this.type === 'f16';
+  }
+  // The value for this aircraft: airliner, light aircraft or fighter.
+  pick(airliner, light, fighter) {
+    return by(this.type, airliner, light, fighter);
   }
   get s() {
     return this.flight.s;
   }
-  choose(type = this.jet ? 'c172' : 'a380') {
+  choose(type) {
     this.type = type;
-    $('planeTitle').textContent = this.jet ? 'Airbus A380' : 'Cessna 172';
-    $('specs').innerHTML = [
-      ['speed', this.jet ? '488 kt' : '124 kt'],
-      ['route', this.jet ? '8,000 nm' : '640 nm'],
-      ['seats', this.jet ? '555 seats' : '4 seats'],
-    ]
+    $('planeTitle').textContent = PLANES[type].name;
+    $('specs').innerHTML = PLANES[type].specs
       .map(([i, text]) => '<span><i>' + icon(i) + '</i>' + text + '</span>')
       .join('');
     this.loadAircraft();
@@ -258,10 +307,13 @@ class Game {
       $('ready').textContent = this.weather.status;
   }
   showMenu() {
+    this.bench?.stop();
     if (this.playing) this.keepFlight();
     this.previewKey = null;
     this.panels.close();
     this.playing = false;
+    this.mission = null;
+    this.setConditions(null);
     this.paused = false;
     this.input.clear();
     $('play').hidden = true;
@@ -283,7 +335,7 @@ class Game {
     this.touch.begin();
     $('resume').disabled = true;
     try {
-      if (this.type !== saved.flight.type) this.choose();
+      if (this.type !== saved.flight.type) this.choose(saved.flight.type);
       await Promise.all([this.view.aircraft(this.type), this.nav.ready]);
       if (!this.playing && this.type === saved.flight.type) resume(this, saved);
     } catch (error) {
@@ -296,12 +348,13 @@ class Game {
   }
   keepFlight() {
     this.savedAt = performance.now();
+    if (this.mission) return; // begun again from the menu, and an earlier flight stays kept
     if (!this.playing || this.staging || !intact(this.s)) return;
     const { nav } = this;
     writeFlight({
       flight: snapshot(this.flight),
       nav: { dest: nav.dest.id, handPicked: nav.handPicked, route: nav.route.map(({ id, lat, lon, level, speed }) => ({ id, lat, lon, level, speed })) },
-      clock: this.view.frame.time, zone: this.zone,
+      clock: this.view.frame.time + this.ahead, zone: this.zone,
       wasAir: this.wasAir, touched: this.touched, onFinal: this.onFinal, shutdown: this.shutdown,
     });
   }
@@ -311,13 +364,27 @@ class Game {
     if (!saved) return;
     const { type, state } = saved.flight;
     $('resumeInfo').textContent = [
-      type === 'a380' ? 'A380' : 'Cessna 172',
+      PLANES[type].short,
       state.grounded ? 'on the ground' : (rnd(state.alt / 30.48) * 100).toLocaleString('en-US') + ' ft',
       'to ' + saved.nav.dest,
     ].join(' · ');
   }
+  // A mission brings its own weather and load. The player's choices come back afterwards.
+  setConditions(mission, end) {
+    const { cfg } = this;
+    if (this.own) Object.assign(cfg, this.own);
+    this.own = null;
+    if (mission) {
+      this.own = taken(cfg);
+      const { weather } = mission.sky;
+      Object.assign(cfg, conditions(mission, end.course, presets[weather], middleCover(weather)));
+      this.weather.cancel();
+    }
+    $('weather').value = cfg.weather;
+    $('hour').value = String(cfg.hour);
+  }
   saveSettings() {
-    saveSettings({ ...this.cfg, sound: this.sound.on, guide: $('guide').checked });
+    saveSettings({ ...this.cfg, ...this.own, sound: this.sound.on, guide: $('guide').checked });
   }
   tell(text) {
     clearTimeout(this.notice);
@@ -325,6 +392,10 @@ class Game {
     this.notice = setTimeout(() => ($('toast').textContent = ''), Math.max(2600, text.length * 55));
   }
   dispatch(a) {
+    if (this.bench) {
+      if (a === 'pause') this.bench.stop();
+      return;
+    }
     if (['pause', 'systems', 'fms', 'map'].includes(a)) {
       if (this.modal.open && (this.panels.name === a || a === 'pause')) this.panels.close();
       else this.panels.open(a);
@@ -361,6 +432,13 @@ class Game {
         this.taxi.auto = !this.taxi.auto;
         this.input.throttle = 0;
         break;
+      case 'warp':
+      case 'warpUp':
+      case 'warpDown': {
+        const refused = this.warp.change({ warp: 0, warpUp: 1, warpDown: -1 }[a], this.warpState());
+        this.tell(refused || (this.warp.rate > 1 ? 'Time runs ' + this.warp.rate + ' times as fast' : 'Time runs normally'));
+        break;
+      }
       case 'ap':
         this.flight.action('ap');
         if (!this.s.ap && !this.wasAp)
@@ -387,6 +465,12 @@ class Game {
         this.wasAp = this.s.ap;
         if (!this.s.ap) this.tell('Autopilot unavailable');
         break;
+      case 'fire1':
+      case 'fire2':
+      case 'fire3':
+      case 'fire4':
+        this.flight.extinguish(+a.slice(4));
+        break;
       case 'full':
         this.input.throttle = 1;
         break;
@@ -407,7 +491,7 @@ class Game {
         break;
       case 'windowHeat':
         this.flight.action(a);
-        this.tell((this.jet ? 'Window heat ' : 'Defroster ') + (this.s.windowHeat ? 'on' : 'off') + (!this.jet && this.s.windowHeat && this.s.rpm < 0.2 ? '. It needs the engine running.' : ''));
+        this.tell((this.airliner ? 'Window heat ' : 'Defroster ') + (this.s.windowHeat ? 'on' : 'off') + (!this.jet && this.s.windowHeat && this.s.rpm < 0.2 ? '. It needs the engine running.' : ''));
         break;
       case 'panelLights':
         this.flight.action(a);
@@ -415,7 +499,7 @@ class Game {
         break;
       case 'wipers':
         this.flight.action(a);
-        this.tell(this.jet ? 'Wipers ' + ['automatic', 'off', 'slow', 'fast'][this.s.wipers] : 'The Cessna has no wipers. The propeller blows the glass clear.');
+        this.tell(this.airliner ? 'Wipers ' + ['automatic', 'off', 'slow', 'fast'][this.s.wipers] : this.fighter ? 'The fighter has no wipers. The airflow clears the canopy.' : 'The Cessna has no wipers. The propeller blows the glass clear.');
         break;
       default:
         this.flight.action(a);
@@ -445,8 +529,9 @@ class Game {
       this.judged = true;
       if (pacer.verdict < 0 || !this.losses.own) rememberProfile(view.card, view.frame.profile, pacer.verdict);
     }
-    if (Math.abs(next - view.scale) < 0.01) return;
+    if (Math.abs(next - view.scale) < 0.01 && view.output === this.pacer.output) return;
     view.scale = next;
+    view.output = this.pacer.output;
     view.timer.clear();
     view.resize();
   }
@@ -477,6 +562,7 @@ class Game {
     this.faults = 0;
   }
   graphicsLost() {
+    this.bench?.stop();
     const { view, losses } = this, times = [...this.timings].sort((a, b) => a - b);
     if (this.playing) this.keepFlight();
     this.sound.hush();
@@ -519,15 +605,19 @@ class Game {
     const elapsed = Math.max(0, (now - this.last) / 1000),
       dt = Math.min(elapsed, 0.2);
     this.last = now;
-    if (this.playing) this.input.pauseControl();
+    const began = performance.now();
+    if (this.playing && !this.bench) this.input.pauseControl();
     if (!this.paused) {
       // The flight waits while the picture does.
-      if (this.playing && !this.view.holding) {
+      if (this.playing && !this.view.holding && !this.bench) {
         const s = this.s,
           cfg = this.cfg,
           ctrl = this.input.read(dt),
           ground = this.nav.ground(s, this.view.world);
-        const wx = this.weather.update(cfg,s,ground,dt,this.view.world,this.nav);
+        const slip = this.warp.update(this.warpState(), dt), pace = this.warp.factor;
+        if (slip) this.tell(slip);
+        this.ahead += dt * (pace - 1);
+        const wx = this.weather.update(cfg,s,ground,dt*pace,this.view.world,this.nav);
         s.wxRadar = {enabled:cfg.radarEnabled,cockpit:cfg.radarCockpit,range:cfg.radarRange,tilt:cfg.radarTilt,gain:cfg.radarGain,
           cells:wx.cells,backgroundRain:wx.backgroundRain,rainAt:wx.sky?.mix===1 ? wx.sky.rainAt : null,ground,top:wx.base+wx.thickness};
         s.windShear = !!(cfg.radarEnabled && s.electrical && s.avionics && !s.failures.avionics &&
@@ -536,7 +626,7 @@ class Game {
         // Solid things within a short distance, for collisions.
         env.near = this.staging ? null : this.surroundings.gather(this.flight, { world: this.view.world, nav: this.nav, airport: this.view.airport, landmarks: this.view.landmarks });
         this.view.near = env.near;
-        this.acc += dt;
+        this.acc += dt * pace;
         if (this.staging) {
           this.acc = 0;
           stage(this);
@@ -571,8 +661,10 @@ class Game {
           this.flight.fail(['pitot', 'engine1', 'electrical', 'flaps'][Math.floor(Math.random() * 4)]);
           this.nextFault += 300 + Math.random() * 720;
         }
-        if (s.crashed) {
-          clearFlight();
+        const over = !this.staging && this.mission?.update(dt * pace);
+        if (over) this.panels.open('verdict');
+        else if (s.crashed) {
+          if (!this.mission) clearFlight();
           this.panels.open('crash');
         } else if (now - this.savedAt > 15000) this.keepFlight();
         if (now - this.shown > 100) {
@@ -582,7 +674,7 @@ class Game {
         this.timings.push(elapsed * 1000);
         if (this.timings.length > 240) this.timings.shift();
       }
-      if (!this.view.holding && this.view.active.imported) this.pace(elapsed * 1000);
+      if (!this.view.holding && this.view.active.imported && !this.bench) this.pace(elapsed * 1000);
       this.draw(this.view.holding ? 0 : dt);
       // The last picture stays up while the next one is made ready. Say so if that takes long.
       if (!this.playing || !this.view.holding) this.stillSince = now;
@@ -591,7 +683,7 @@ class Game {
         this.stillSince = now + 900;
       }
     } else if (this.view.stale) this.draw(0); // a resize clears the canvas
-    this.sound.update(this.s, this.jet, this.playing && !this.paused, {
+    this.sound.update(this.s, this.type, this.playing && !this.paused, {
       dt,
       inside: this.view.index === 1,
       height: this.s.alt - (this.view.world?.ground(this.s.lat, this.s.lon) ?? 0),
@@ -604,6 +696,10 @@ class Game {
       spec: this.flight.spec,
     });
     this.frames++;
+    if (this.bench) {
+      this.bench.frame(now, elapsed * 1000, performance.now() - began);
+      if (this.bench) $('benchShare').style.width = Math.round(this.bench.share * 100) + '%';
+    }
   }
   draw(dt) {
     if (this.view.lost) return;
@@ -616,6 +712,10 @@ class Game {
       cfg.year = now.getUTCFullYear();
       cfg.day = Math.floor((now.getTime()-Date.UTC(now.getUTCFullYear(),0,1))/86400000)+1;
     } else cfg.hour -= this.playing ? this.zone || 0 : this.s.lon / 15;
+    if (this.playing) {
+      if (cfg.utc != null) cfg.utc += this.ahead / 3600;
+      else cfg.hour += this.ahead / 3600;
+    }
     this.view.render(this.s, dt, !this.playing, this.nav, cfg);
     this.mouse.frame(dt);
   }

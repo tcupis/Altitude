@@ -19,6 +19,10 @@ Required notices from the downloads:
   (https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4)
   by KOG_THORNS (https://sketchfab.com/ioai25312) licensed under CC-BY-4.0.
 
+The F-16 uses no outside model or picture. Its shape, paint and cockpit are drawn
+by this project's own code, from the measurements listed below. It is not
+affiliated with or endorsed by the manufacturer or the US Air Force.
+
 ## Changes made
 
 - **Both:** recompressed with glTF-Transform 4 (meshopt geometry, WebP
@@ -47,6 +51,24 @@ Required notices from the downloads:
 - **c172-shade.webp**, **c172-deck.light:** made from the shape of `c172.glb`,
   by `build-shade.mjs c172` and `tools/bake-deck.cjs`: the light that reaches
   each point outside and in the cabin.
+
+## What the F-16 was measured against
+
+It shows an F-16C Block 30 of the Alabama Air National Guard, serial 87-0336.
+None of these drawings or photographs is part of the simulator:
+
+- **Drawings, sections and dimensions:** NASA TP-3355 (1993), NASA CR-3053 (1979),
+  NASA CR-159640 (1980) for the air intake, NASA TM-100080 (1988), and the frame and
+  spar layouts in Lockheed Martin's "Structural Certification of the F-16 Block 52+
+  Aircraft" (2005) and J. W. Lincoln's "Aging Aircraft: USAF Experience and
+  Actions" (1997).
+- **Photographs, by NASA:** C-2007-1874 to C-2007-1877, ECN-22193, EC91-630-8,
+  EC95-42960-4, ED09-0070-29, ED09-0290-08, ED09-0290-32 and KSC-07PD-0215 to 0218.
+  The camera of each was worked out from known points, and the model drawn from the
+  same place to compare outlines, joints, doors and markings.
+
+Places on the drawings that none of these settles, such as most of the wheel bays,
+are estimates.
 
 ## Rebuilding
 
