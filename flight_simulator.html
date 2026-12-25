@@ -12,129 +12,251 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Cpath fill='%23ffc72c' d='M1 50 32 5 57 50 33 33z'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="flight-sim/ui.css" />
-    <script type="importmap">
-      { "imports": { "three": "./flight-sim/vendor/three.module.min.js" } }
-    </script>
+    <link rel="stylesheet" href="flight-sim/ui.css?v=360bbf83d1" />
     <!-- Modules, listed by tools/preload.mjs -->
-    <link rel="modulepreload" href="flight-sim/a380-parts.js" />
-    <link rel="modulepreload" href="flight-sim/a380-skin.js" />
-    <link rel="modulepreload" href="flight-sim/aircraft.js" />
-    <link rel="modulepreload" href="flight-sim/airfield-lights.js" />
-    <link rel="modulepreload" href="flight-sim/airfield-props.js" />
-    <link rel="modulepreload" href="flight-sim/airfield-surfaces.js" />
-    <link rel="modulepreload" href="flight-sim/airfields.js" />
-    <link rel="modulepreload" href="flight-sim/airframe.js" />
-    <link rel="modulepreload" href="flight-sim/airport-data.js" />
-    <link rel="modulepreload" href="flight-sim/airport-layout.js" />
-    <link rel="modulepreload" href="flight-sim/airport.js" />
-    <link rel="modulepreload" href="flight-sim/atmosphere.js" />
-    <link rel="modulepreload" href="flight-sim/benchmark.js" />
-    <link rel="modulepreload" href="flight-sim/c172-cabin.js" />
-    <link rel="modulepreload" href="flight-sim/c172-parts.js" />
-    <link rel="modulepreload" href="flight-sim/c172-people.js" />
-    <link rel="modulepreload" href="flight-sim/c172-skin.js" />
-    <link rel="modulepreload" href="flight-sim/cabin-people.js" />
-    <link rel="modulepreload" href="flight-sim/cabin.js" />
-    <link rel="modulepreload" href="flight-sim/celestial.js" />
-    <link rel="modulepreload" href="flight-sim/cloud-columns.js" />
-    <link rel="modulepreload" href="flight-sim/cloud-light.js" />
-    <link rel="modulepreload" href="flight-sim/cloud-sampling.js" />
-    <link rel="modulepreload" href="flight-sim/cockpit-a380-overhead.js" />
-    <link rel="modulepreload" href="flight-sim/cockpit-a380.js" />
-    <link rel="modulepreload" href="flight-sim/cockpit-c172.js" />
-    <link rel="modulepreload" href="flight-sim/cockpit-f16.js" />
-    <link rel="modulepreload" href="flight-sim/cockpit-mouse.js" />
-    <link rel="modulepreload" href="flight-sim/collision.js" />
-    <link rel="modulepreload" href="flight-sim/contrails.js" />
-    <link rel="modulepreload" href="flight-sim/deck-displays.js" />
-    <link rel="modulepreload" href="flight-sim/deck-light.js" />
-    <link rel="modulepreload" href="flight-sim/deck-parts.js" />
-    <link rel="modulepreload" href="flight-sim/deck-trim.js" />
-    <link rel="modulepreload" href="flight-sim/departure.js" />
-    <link rel="modulepreload" href="flight-sim/depth.js" />
-    <link rel="modulepreload" href="flight-sim/dynamic-buffer.js" />
-    <link rel="modulepreload" href="flight-sim/exposure.js" />
-    <link rel="modulepreload" href="flight-sim/f16-hud.js" />
-    <link rel="modulepreload" href="flight-sim/f16-model.js" />
-    <link rel="modulepreload" href="flight-sim/f16-shape.js" />
-    <link rel="modulepreload" href="flight-sim/flight-control.js" />
-    <link rel="modulepreload" href="flight-sim/flightdeck-glow.js" />
-    <link rel="modulepreload" href="flight-sim/gate.js" />
-    <link rel="modulepreload" href="flight-sim/geo/airfield-ground.js" />
-    <link rel="modulepreload" href="flight-sim/geo/airfield.js" />
-    <link rel="modulepreload" href="flight-sim/geo/buildings.js" />
-    <link rel="modulepreload" href="flight-sim/geo/compress.js" />
-    <link rel="modulepreload" href="flight-sim/geo/coverage.js" />
-    <link rel="modulepreload" href="flight-sim/geo/earcut.js" />
-    <link rel="modulepreload" href="flight-sim/geo/geodesy.js" />
-    <link rel="modulepreload" href="flight-sim/geo/keep.js" />
-    <link rel="modulepreload" href="flight-sim/geo/solids.js" />
-    <link rel="modulepreload" href="flight-sim/geo/streaming.js" />
-    <link rel="modulepreload" href="flight-sim/geo/terrain-mesh.js" />
-    <link rel="modulepreload" href="flight-sim/glass-water.js" />
-    <link rel="modulepreload" href="flight-sim/gpu-memory.js" />
-    <link rel="modulepreload" href="flight-sim/gpu-timer.js" />
-    <link rel="modulepreload" href="flight-sim/graphics.js" />
-    <link rel="modulepreload" href="flight-sim/ground-maps.js" />
-    <link rel="modulepreload" href="flight-sim/guidance.js" />
-    <link rel="modulepreload" href="flight-sim/guide.js" />
-    <link rel="modulepreload" href="flight-sim/hud.js" />
-    <link rel="modulepreload" href="flight-sim/hull.js" />
-    <link rel="modulepreload" href="flight-sim/icons.js" />
-    <link rel="modulepreload" href="flight-sim/input.js" />
-    <link rel="modulepreload" href="flight-sim/kinds.js" />
-    <link rel="modulepreload" href="flight-sim/landmark-detail.js" />
-    <link rel="modulepreload" href="flight-sim/landmark-shape.js" />
-    <link rel="modulepreload" href="flight-sim/landmarks.js" />
-    <link rel="modulepreload" href="flight-sim/lightning.js" />
-    <link rel="modulepreload" href="flight-sim/live-weather.js" />
-    <link rel="modulepreload" href="flight-sim/losses.js" />
-    <link rel="modulepreload" href="flight-sim/main.js" />
-    <link rel="modulepreload" href="flight-sim/menu.js" />
-    <link rel="modulepreload" href="flight-sim/metar.js" />
-    <link rel="modulepreload" href="flight-sim/missions.js" />
-    <link rel="modulepreload" href="flight-sim/models.js" />
-    <link rel="modulepreload" href="flight-sim/navigation.js" />
-    <link rel="modulepreload" href="flight-sim/near-trees.js" />
-    <link rel="modulepreload" href="flight-sim/ocean.js" />
-    <link rel="modulepreload" href="flight-sim/pace.js" />
-    <link rel="modulepreload" href="flight-sim/panels.js" />
-    <link rel="modulepreload" href="flight-sim/parked-jets.js" />
-    <link rel="modulepreload" href="flight-sim/pavement.js" />
-    <link rel="modulepreload" href="flight-sim/physics.js" />
-    <link rel="modulepreload" href="flight-sim/pictures.js" />
-    <link rel="modulepreload" href="flight-sim/precipitation.js" />
-    <link rel="modulepreload" href="flight-sim/radar.js" />
-    <link rel="modulepreload" href="flight-sim/recovery.js" />
-    <link rel="modulepreload" href="flight-sim/route.js" />
-    <link rel="modulepreload" href="flight-sim/saved-flight.js" />
-    <link rel="modulepreload" href="flight-sim/settings.js" />
-    <link rel="modulepreload" href="flight-sim/shadows.js" />
-    <link rel="modulepreload" href="flight-sim/sky-map.js" />
-    <link rel="modulepreload" href="flight-sim/sky-shaders.js" />
-    <link rel="modulepreload" href="flight-sim/sound.js" />
-    <link rel="modulepreload" href="flight-sim/spray.js" />
-    <link rel="modulepreload" href="flight-sim/starts.js" />
-    <link rel="modulepreload" href="flight-sim/structure.js" />
-    <link rel="modulepreload" href="flight-sim/surface-fx.js" />
-    <link rel="modulepreload" href="flight-sim/surroundings.js" />
-    <link rel="modulepreload" href="flight-sim/taxi.js" />
-    <link rel="modulepreload" href="flight-sim/temporal.js" />
-    <link rel="modulepreload" href="flight-sim/terrain-material.js" />
-    <link rel="modulepreload" href="flight-sim/touch.js" />
-    <link rel="modulepreload" href="flight-sim/traffic.js" />
-    <link rel="modulepreload" href="flight-sim/vendor/BufferGeometryUtils.js" />
-    <link rel="modulepreload" href="flight-sim/vendor/GLTFLoader.js" />
-    <link rel="modulepreload" href="flight-sim/vendor/meshopt_decoder.module.js" />
-    <link rel="modulepreload" href="flight-sim/vendor/three.module.min.js" />
-    <link rel="modulepreload" href="flight-sim/view.js" />
-    <link rel="modulepreload" href="flight-sim/warp.js" />
-    <link rel="modulepreload" href="flight-sim/weather.js" />
-    <link rel="modulepreload" href="flight-sim/window-strips.js" />
-    <link rel="modulepreload" href="flight-sim/windscreen.js" />
-    <link rel="modulepreload" href="flight-sim/world.js" />
-    <link rel="modulepreload" href="flight-sim/wreckage.js" />
+    <script type="importmap">
+{
+ "imports": {
+  "three": "./flight-sim/vendor/three.module.min.js?v=c8479e1d75",
+  "./flight-sim/a380-parts.js": "./flight-sim/a380-parts.js?v=2283039f6b",
+  "./flight-sim/a380-skin.js": "./flight-sim/a380-skin.js?v=c7104866be",
+  "./flight-sim/aircraft.js": "./flight-sim/aircraft.js?v=93a6f41265",
+  "./flight-sim/airfield-lights.js": "./flight-sim/airfield-lights.js?v=98bc90ae21",
+  "./flight-sim/airfield-props.js": "./flight-sim/airfield-props.js?v=26c1b38d20",
+  "./flight-sim/airfield-surfaces.js": "./flight-sim/airfield-surfaces.js?v=c4397ae731",
+  "./flight-sim/airfields.js": "./flight-sim/airfields.js?v=eab3d2226d",
+  "./flight-sim/airframe.js": "./flight-sim/airframe.js?v=02f00b8382",
+  "./flight-sim/airport-data.js": "./flight-sim/airport-data.js?v=fe084180d2",
+  "./flight-sim/airport-layout.js": "./flight-sim/airport-layout.js?v=469846ee9c",
+  "./flight-sim/airport.js": "./flight-sim/airport.js?v=232decc713",
+  "./flight-sim/atmosphere.js": "./flight-sim/atmosphere.js?v=216c3593e2",
+  "./flight-sim/benchmark.js": "./flight-sim/benchmark.js?v=059147ef60",
+  "./flight-sim/c172-cabin.js": "./flight-sim/c172-cabin.js?v=b8304dc309",
+  "./flight-sim/c172-parts.js": "./flight-sim/c172-parts.js?v=d0106eb166",
+  "./flight-sim/c172-people.js": "./flight-sim/c172-people.js?v=3af26524c4",
+  "./flight-sim/c172-skin.js": "./flight-sim/c172-skin.js?v=e1bc82023a",
+  "./flight-sim/cabin-people.js": "./flight-sim/cabin-people.js?v=fb394682e8",
+  "./flight-sim/cabin.js": "./flight-sim/cabin.js?v=1028bbedaf",
+  "./flight-sim/celestial.js": "./flight-sim/celestial.js?v=53ed6ad6d0",
+  "./flight-sim/cloud-columns.js": "./flight-sim/cloud-columns.js?v=f438ab2c29",
+  "./flight-sim/cloud-light.js": "./flight-sim/cloud-light.js?v=e6033a403a",
+  "./flight-sim/cloud-sampling.js": "./flight-sim/cloud-sampling.js?v=07a4774e37",
+  "./flight-sim/cockpit-a380-overhead.js": "./flight-sim/cockpit-a380-overhead.js?v=6836e9e92f",
+  "./flight-sim/cockpit-a380.js": "./flight-sim/cockpit-a380.js?v=2e107d5786",
+  "./flight-sim/cockpit-c172.js": "./flight-sim/cockpit-c172.js?v=5dd2a1624a",
+  "./flight-sim/cockpit-f16.js": "./flight-sim/cockpit-f16.js?v=7f369432f8",
+  "./flight-sim/cockpit-mouse.js": "./flight-sim/cockpit-mouse.js?v=4229064617",
+  "./flight-sim/collision.js": "./flight-sim/collision.js?v=3684be3f63",
+  "./flight-sim/contrails.js": "./flight-sim/contrails.js?v=d51617d673",
+  "./flight-sim/deck-displays.js": "./flight-sim/deck-displays.js?v=ef16fcb5c2",
+  "./flight-sim/deck-light.js": "./flight-sim/deck-light.js?v=829135a73c",
+  "./flight-sim/deck-parts.js": "./flight-sim/deck-parts.js?v=c720662ad9",
+  "./flight-sim/deck-trim.js": "./flight-sim/deck-trim.js?v=b9a295c05d",
+  "./flight-sim/departure.js": "./flight-sim/departure.js?v=94e21a6548",
+  "./flight-sim/depth.js": "./flight-sim/depth.js?v=0bb4f8a36b",
+  "./flight-sim/dynamic-buffer.js": "./flight-sim/dynamic-buffer.js?v=90b31cb70e",
+  "./flight-sim/exposure.js": "./flight-sim/exposure.js?v=6bfd313065",
+  "./flight-sim/f16-hud.js": "./flight-sim/f16-hud.js?v=3b07a603bb",
+  "./flight-sim/f16-model.js": "./flight-sim/f16-model.js?v=bf4b91d79d",
+  "./flight-sim/f16-shape.js": "./flight-sim/f16-shape.js?v=4d3285b2b8",
+  "./flight-sim/flight-control.js": "./flight-sim/flight-control.js?v=8cc98da385",
+  "./flight-sim/flightdeck-glow.js": "./flight-sim/flightdeck-glow.js?v=480a7042e5",
+  "./flight-sim/gate.js": "./flight-sim/gate.js?v=da999df659",
+  "./flight-sim/geo/airfield-ground.js": "./flight-sim/geo/airfield-ground.js?v=6c64b4990b",
+  "./flight-sim/geo/airfield.js": "./flight-sim/geo/airfield.js?v=b2e30ae3ce",
+  "./flight-sim/geo/buildings.js": "./flight-sim/geo/buildings.js?v=af739bcc02",
+  "./flight-sim/geo/compress.js": "./flight-sim/geo/compress.js?v=afc8a414ca",
+  "./flight-sim/geo/coverage.js": "./flight-sim/geo/coverage.js?v=243e8433e3",
+  "./flight-sim/geo/earcut.js": "./flight-sim/geo/earcut.js?v=83d5b59bc5",
+  "./flight-sim/geo/geodesy.js": "./flight-sim/geo/geodesy.js?v=5e2cf1de8c",
+  "./flight-sim/geo/keep.js": "./flight-sim/geo/keep.js?v=c101cf1cac",
+  "./flight-sim/geo/solids.js": "./flight-sim/geo/solids.js?v=fe6b3aa584",
+  "./flight-sim/geo/streaming.js": "./flight-sim/geo/streaming.js?v=549e709197",
+  "./flight-sim/geo/terrain-mesh.js": "./flight-sim/geo/terrain-mesh.js?v=e0d1b51a01",
+  "./flight-sim/glass-water.js": "./flight-sim/glass-water.js?v=c2b5735954",
+  "./flight-sim/gpu-memory.js": "./flight-sim/gpu-memory.js?v=487723a9cf",
+  "./flight-sim/gpu-timer.js": "./flight-sim/gpu-timer.js?v=e8d9ce21fa",
+  "./flight-sim/graphics.js": "./flight-sim/graphics.js?v=22eb35c53b",
+  "./flight-sim/ground-maps.js": "./flight-sim/ground-maps.js?v=93ac69aa6c",
+  "./flight-sim/guidance.js": "./flight-sim/guidance.js?v=bcaac90832",
+  "./flight-sim/guide.js": "./flight-sim/guide.js?v=d2fab9cc4b",
+  "./flight-sim/hud.js": "./flight-sim/hud.js?v=e18f731c94",
+  "./flight-sim/hull.js": "./flight-sim/hull.js?v=664287d800",
+  "./flight-sim/icons.js": "./flight-sim/icons.js?v=c1a44092ed",
+  "./flight-sim/input.js": "./flight-sim/input.js?v=c8e54825de",
+  "./flight-sim/kinds.js": "./flight-sim/kinds.js?v=30be7ff1e9",
+  "./flight-sim/landmark-detail.js": "./flight-sim/landmark-detail.js?v=6778c4afea",
+  "./flight-sim/landmark-shape.js": "./flight-sim/landmark-shape.js?v=cb64f15766",
+  "./flight-sim/landmarks.js": "./flight-sim/landmarks.js?v=9772ea934b",
+  "./flight-sim/lightning.js": "./flight-sim/lightning.js?v=47c3ddbd76",
+  "./flight-sim/live-weather.js": "./flight-sim/live-weather.js?v=b6c144ec5f",
+  "./flight-sim/losses.js": "./flight-sim/losses.js?v=bed4acdd7a",
+  "./flight-sim/main.js": "./flight-sim/main.js?v=d3e054944d",
+  "./flight-sim/menu.js": "./flight-sim/menu.js?v=f9db92c053",
+  "./flight-sim/metar.js": "./flight-sim/metar.js?v=23058710bd",
+  "./flight-sim/missions.js": "./flight-sim/missions.js?v=a3bb07b91e",
+  "./flight-sim/models.js": "./flight-sim/models.js?v=4b087cb342",
+  "./flight-sim/navigation.js": "./flight-sim/navigation.js?v=ab6bd053c8",
+  "./flight-sim/near-trees.js": "./flight-sim/near-trees.js?v=f911e7b3cb",
+  "./flight-sim/ocean.js": "./flight-sim/ocean.js?v=ed7c3770cc",
+  "./flight-sim/pace.js": "./flight-sim/pace.js?v=c87416f94d",
+  "./flight-sim/panels.js": "./flight-sim/panels.js?v=c07d9d3c4b",
+  "./flight-sim/parked-jets.js": "./flight-sim/parked-jets.js?v=d3b36a18e9",
+  "./flight-sim/pavement.js": "./flight-sim/pavement.js?v=2a5d1901a8",
+  "./flight-sim/physics.js": "./flight-sim/physics.js?v=c2a1b8a834",
+  "./flight-sim/pictures.js": "./flight-sim/pictures.js?v=435b337333",
+  "./flight-sim/precipitation.js": "./flight-sim/precipitation.js?v=ea08c679d4",
+  "./flight-sim/radar.js": "./flight-sim/radar.js?v=fffa8d0c35",
+  "./flight-sim/recovery.js": "./flight-sim/recovery.js?v=601159e83c",
+  "./flight-sim/route.js": "./flight-sim/route.js?v=f1f9f621b2",
+  "./flight-sim/saved-flight.js": "./flight-sim/saved-flight.js?v=0702225d19",
+  "./flight-sim/settings.js": "./flight-sim/settings.js?v=b95251f99f",
+  "./flight-sim/shadows.js": "./flight-sim/shadows.js?v=5cc8dad459",
+  "./flight-sim/sky-map.js": "./flight-sim/sky-map.js?v=88b393cfb8",
+  "./flight-sim/sky-shaders.js": "./flight-sim/sky-shaders.js?v=2deee42bb6",
+  "./flight-sim/sound.js": "./flight-sim/sound.js?v=ba7a1c67bb",
+  "./flight-sim/spray.js": "./flight-sim/spray.js?v=637e82153b",
+  "./flight-sim/starts.js": "./flight-sim/starts.js?v=7bef4e806b",
+  "./flight-sim/structure.js": "./flight-sim/structure.js?v=832c27a06f",
+  "./flight-sim/surface-fx.js": "./flight-sim/surface-fx.js?v=a9662280ff",
+  "./flight-sim/surroundings.js": "./flight-sim/surroundings.js?v=fb03f5573b",
+  "./flight-sim/taxi.js": "./flight-sim/taxi.js?v=353c2fc4e3",
+  "./flight-sim/temporal.js": "./flight-sim/temporal.js?v=e1644037e2",
+  "./flight-sim/terrain-material.js": "./flight-sim/terrain-material.js?v=18d2323b44",
+  "./flight-sim/touch.js": "./flight-sim/touch.js?v=56674919bc",
+  "./flight-sim/traffic.js": "./flight-sim/traffic.js?v=ed4e2d88a1",
+  "./flight-sim/vendor/BufferGeometryUtils.js": "./flight-sim/vendor/BufferGeometryUtils.js?v=c25b7930e5",
+  "./flight-sim/vendor/GLTFLoader.js": "./flight-sim/vendor/GLTFLoader.js?v=8a7db5a19d",
+  "./flight-sim/vendor/meshopt_decoder.module.js": "./flight-sim/vendor/meshopt_decoder.module.js?v=01f48524f4",
+  "./flight-sim/vendor/three.module.min.js": "./flight-sim/vendor/three.module.min.js?v=c8479e1d75",
+  "./flight-sim/view.js": "./flight-sim/view.js?v=0e60c38a5a",
+  "./flight-sim/warp.js": "./flight-sim/warp.js?v=a52ed9b32e",
+  "./flight-sim/weather.js": "./flight-sim/weather.js?v=6ed9a9652b",
+  "./flight-sim/window-strips.js": "./flight-sim/window-strips.js?v=13b2530013",
+  "./flight-sim/windscreen.js": "./flight-sim/windscreen.js?v=ec2f88b056",
+  "./flight-sim/world.js": "./flight-sim/world.js?v=4ba7d6807f",
+  "./flight-sim/wreckage.js": "./flight-sim/wreckage.js?v=394fd00f77"
+ }
+}
+    </script>
+    <link rel="modulepreload" href="flight-sim/a380-parts.js?v=2283039f6b" />
+    <link rel="modulepreload" href="flight-sim/a380-skin.js?v=c7104866be" />
+    <link rel="modulepreload" href="flight-sim/aircraft.js?v=93a6f41265" />
+    <link rel="modulepreload" href="flight-sim/airfield-lights.js?v=98bc90ae21" />
+    <link rel="modulepreload" href="flight-sim/airfield-props.js?v=26c1b38d20" />
+    <link rel="modulepreload" href="flight-sim/airfield-surfaces.js?v=c4397ae731" />
+    <link rel="modulepreload" href="flight-sim/airfields.js?v=eab3d2226d" />
+    <link rel="modulepreload" href="flight-sim/airframe.js?v=02f00b8382" />
+    <link rel="modulepreload" href="flight-sim/airport-data.js?v=fe084180d2" />
+    <link rel="modulepreload" href="flight-sim/airport-layout.js?v=469846ee9c" />
+    <link rel="modulepreload" href="flight-sim/airport.js?v=232decc713" />
+    <link rel="modulepreload" href="flight-sim/atmosphere.js?v=216c3593e2" />
+    <link rel="modulepreload" href="flight-sim/benchmark.js?v=059147ef60" />
+    <link rel="modulepreload" href="flight-sim/c172-cabin.js?v=b8304dc309" />
+    <link rel="modulepreload" href="flight-sim/c172-parts.js?v=d0106eb166" />
+    <link rel="modulepreload" href="flight-sim/c172-people.js?v=3af26524c4" />
+    <link rel="modulepreload" href="flight-sim/c172-skin.js?v=e1bc82023a" />
+    <link rel="modulepreload" href="flight-sim/cabin-people.js?v=fb394682e8" />
+    <link rel="modulepreload" href="flight-sim/cabin.js?v=1028bbedaf" />
+    <link rel="modulepreload" href="flight-sim/celestial.js?v=53ed6ad6d0" />
+    <link rel="modulepreload" href="flight-sim/cloud-columns.js?v=f438ab2c29" />
+    <link rel="modulepreload" href="flight-sim/cloud-light.js?v=e6033a403a" />
+    <link rel="modulepreload" href="flight-sim/cloud-sampling.js?v=07a4774e37" />
+    <link rel="modulepreload" href="flight-sim/cockpit-a380-overhead.js?v=6836e9e92f" />
+    <link rel="modulepreload" href="flight-sim/cockpit-a380.js?v=2e107d5786" />
+    <link rel="modulepreload" href="flight-sim/cockpit-c172.js?v=5dd2a1624a" />
+    <link rel="modulepreload" href="flight-sim/cockpit-f16.js?v=7f369432f8" />
+    <link rel="modulepreload" href="flight-sim/cockpit-mouse.js?v=4229064617" />
+    <link rel="modulepreload" href="flight-sim/collision.js?v=3684be3f63" />
+    <link rel="modulepreload" href="flight-sim/contrails.js?v=d51617d673" />
+    <link rel="modulepreload" href="flight-sim/deck-displays.js?v=ef16fcb5c2" />
+    <link rel="modulepreload" href="flight-sim/deck-light.js?v=829135a73c" />
+    <link rel="modulepreload" href="flight-sim/deck-parts.js?v=c720662ad9" />
+    <link rel="modulepreload" href="flight-sim/deck-trim.js?v=b9a295c05d" />
+    <link rel="modulepreload" href="flight-sim/departure.js?v=94e21a6548" />
+    <link rel="modulepreload" href="flight-sim/depth.js?v=0bb4f8a36b" />
+    <link rel="modulepreload" href="flight-sim/dynamic-buffer.js?v=90b31cb70e" />
+    <link rel="modulepreload" href="flight-sim/exposure.js?v=6bfd313065" />
+    <link rel="modulepreload" href="flight-sim/f16-hud.js?v=3b07a603bb" />
+    <link rel="modulepreload" href="flight-sim/f16-model.js?v=bf4b91d79d" />
+    <link rel="modulepreload" href="flight-sim/f16-shape.js?v=4d3285b2b8" />
+    <link rel="modulepreload" href="flight-sim/flight-control.js?v=8cc98da385" />
+    <link rel="modulepreload" href="flight-sim/flightdeck-glow.js?v=480a7042e5" />
+    <link rel="modulepreload" href="flight-sim/gate.js?v=da999df659" />
+    <link rel="modulepreload" href="flight-sim/geo/airfield-ground.js?v=6c64b4990b" />
+    <link rel="modulepreload" href="flight-sim/geo/airfield.js?v=b2e30ae3ce" />
+    <link rel="modulepreload" href="flight-sim/geo/buildings.js?v=af739bcc02" />
+    <link rel="modulepreload" href="flight-sim/geo/compress.js?v=afc8a414ca" />
+    <link rel="modulepreload" href="flight-sim/geo/coverage.js?v=243e8433e3" />
+    <link rel="modulepreload" href="flight-sim/geo/earcut.js?v=83d5b59bc5" />
+    <link rel="modulepreload" href="flight-sim/geo/geodesy.js?v=5e2cf1de8c" />
+    <link rel="modulepreload" href="flight-sim/geo/keep.js?v=c101cf1cac" />
+    <link rel="modulepreload" href="flight-sim/geo/solids.js?v=fe6b3aa584" />
+    <link rel="modulepreload" href="flight-sim/geo/streaming.js?v=549e709197" />
+    <link rel="modulepreload" href="flight-sim/geo/terrain-mesh.js?v=e0d1b51a01" />
+    <link rel="modulepreload" href="flight-sim/glass-water.js?v=c2b5735954" />
+    <link rel="modulepreload" href="flight-sim/gpu-memory.js?v=487723a9cf" />
+    <link rel="modulepreload" href="flight-sim/gpu-timer.js?v=e8d9ce21fa" />
+    <link rel="modulepreload" href="flight-sim/graphics.js?v=22eb35c53b" />
+    <link rel="modulepreload" href="flight-sim/ground-maps.js?v=93ac69aa6c" />
+    <link rel="modulepreload" href="flight-sim/guidance.js?v=bcaac90832" />
+    <link rel="modulepreload" href="flight-sim/guide.js?v=d2fab9cc4b" />
+    <link rel="modulepreload" href="flight-sim/hud.js?v=e18f731c94" />
+    <link rel="modulepreload" href="flight-sim/hull.js?v=664287d800" />
+    <link rel="modulepreload" href="flight-sim/icons.js?v=c1a44092ed" />
+    <link rel="modulepreload" href="flight-sim/input.js?v=c8e54825de" />
+    <link rel="modulepreload" href="flight-sim/kinds.js?v=30be7ff1e9" />
+    <link rel="modulepreload" href="flight-sim/landmark-detail.js?v=6778c4afea" />
+    <link rel="modulepreload" href="flight-sim/landmark-shape.js?v=cb64f15766" />
+    <link rel="modulepreload" href="flight-sim/landmarks.js?v=9772ea934b" />
+    <link rel="modulepreload" href="flight-sim/lightning.js?v=47c3ddbd76" />
+    <link rel="modulepreload" href="flight-sim/live-weather.js?v=b6c144ec5f" />
+    <link rel="modulepreload" href="flight-sim/losses.js?v=bed4acdd7a" />
+    <link rel="modulepreload" href="flight-sim/main.js?v=d3e054944d" />
+    <link rel="modulepreload" href="flight-sim/menu.js?v=f9db92c053" />
+    <link rel="modulepreload" href="flight-sim/metar.js?v=23058710bd" />
+    <link rel="modulepreload" href="flight-sim/missions.js?v=a3bb07b91e" />
+    <link rel="modulepreload" href="flight-sim/models.js?v=4b087cb342" />
+    <link rel="modulepreload" href="flight-sim/navigation.js?v=ab6bd053c8" />
+    <link rel="modulepreload" href="flight-sim/near-trees.js?v=f911e7b3cb" />
+    <link rel="modulepreload" href="flight-sim/ocean.js?v=ed7c3770cc" />
+    <link rel="modulepreload" href="flight-sim/pace.js?v=c87416f94d" />
+    <link rel="modulepreload" href="flight-sim/panels.js?v=c07d9d3c4b" />
+    <link rel="modulepreload" href="flight-sim/parked-jets.js?v=d3b36a18e9" />
+    <link rel="modulepreload" href="flight-sim/pavement.js?v=2a5d1901a8" />
+    <link rel="modulepreload" href="flight-sim/physics.js?v=c2a1b8a834" />
+    <link rel="modulepreload" href="flight-sim/pictures.js?v=435b337333" />
+    <link rel="modulepreload" href="flight-sim/precipitation.js?v=ea08c679d4" />
+    <link rel="modulepreload" href="flight-sim/radar.js?v=fffa8d0c35" />
+    <link rel="modulepreload" href="flight-sim/recovery.js?v=601159e83c" />
+    <link rel="modulepreload" href="flight-sim/route.js?v=f1f9f621b2" />
+    <link rel="modulepreload" href="flight-sim/saved-flight.js?v=0702225d19" />
+    <link rel="modulepreload" href="flight-sim/settings.js?v=b95251f99f" />
+    <link rel="modulepreload" href="flight-sim/shadows.js?v=5cc8dad459" />
+    <link rel="modulepreload" href="flight-sim/sky-map.js?v=88b393cfb8" />
+    <link rel="modulepreload" href="flight-sim/sky-shaders.js?v=2deee42bb6" />
+    <link rel="modulepreload" href="flight-sim/sound.js?v=ba7a1c67bb" />
+    <link rel="modulepreload" href="flight-sim/spray.js?v=637e82153b" />
+    <link rel="modulepreload" href="flight-sim/starts.js?v=7bef4e806b" />
+    <link rel="modulepreload" href="flight-sim/structure.js?v=832c27a06f" />
+    <link rel="modulepreload" href="flight-sim/surface-fx.js?v=a9662280ff" />
+    <link rel="modulepreload" href="flight-sim/surroundings.js?v=fb03f5573b" />
+    <link rel="modulepreload" href="flight-sim/taxi.js?v=353c2fc4e3" />
+    <link rel="modulepreload" href="flight-sim/temporal.js?v=e1644037e2" />
+    <link rel="modulepreload" href="flight-sim/terrain-material.js?v=18d2323b44" />
+    <link rel="modulepreload" href="flight-sim/touch.js?v=56674919bc" />
+    <link rel="modulepreload" href="flight-sim/traffic.js?v=ed4e2d88a1" />
+    <link rel="modulepreload" href="flight-sim/vendor/BufferGeometryUtils.js?v=c25b7930e5" />
+    <link rel="modulepreload" href="flight-sim/vendor/GLTFLoader.js?v=8a7db5a19d" />
+    <link rel="modulepreload" href="flight-sim/vendor/meshopt_decoder.module.js?v=01f48524f4" />
+    <link rel="modulepreload" href="flight-sim/vendor/three.module.min.js?v=c8479e1d75" />
+    <link rel="modulepreload" href="flight-sim/view.js?v=0e60c38a5a" />
+    <link rel="modulepreload" href="flight-sim/warp.js?v=a52ed9b32e" />
+    <link rel="modulepreload" href="flight-sim/weather.js?v=6ed9a9652b" />
+    <link rel="modulepreload" href="flight-sim/window-strips.js?v=13b2530013" />
+    <link rel="modulepreload" href="flight-sim/windscreen.js?v=ec2f88b056" />
+    <link rel="modulepreload" href="flight-sim/world.js?v=4ba7d6807f" />
+    <link rel="modulepreload" href="flight-sim/wreckage.js?v=394fd00f77" />
     <!-- End of modules -->
   </head>
   <body>
@@ -313,7 +435,16 @@
     <script>
       if (location.protocol === 'file:')
         document.getElementById('ready').textContent = 'Open via local HTTP · See flight-sim/README.md';
+      // Parts of two versions, met during an update, do not fit together: load the page afresh, once.
+      addEventListener('error', (e) => {
+        if (!/requested module|import|export/i.test(e.message) || !(e.error instanceof SyntaxError)) return;
+        try {
+          if (sessionStorage.reloadedAt > Date.now() - 60000) return;
+          sessionStorage.reloadedAt = Date.now();
+          location.reload();
+        } catch {}
+      });
     </script>
-    <script type="module" src="flight-sim/main.js"></script>
+    <script type="module" src="flight-sim/main.js?v=d3e054944d"></script>
   </body>
 </html>
