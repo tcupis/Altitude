@@ -213,7 +213,7 @@ npm run test:browser
 
 GitHub runs both on every push and pull request.
 
-`flight_simulator.html` lists every module so that browsers fetch them together. After adding, renaming or removing one, run `node flight-sim/tools/preload.mjs`. Rebuild the airport files from the OurAirports CSV files with `geo/build-airports.py`.
+`flight_simulator.html` lists every module so that browsers fetch them together. Each address ends in a mark made from the file's contents, so that a browser never mixes files from before and after an update. After any change to a module or to `ui.css`, run `node flight-sim/tools/preload.mjs`; the checks fail if this was forgotten. Rebuild the airport files from the OurAirports CSV files with `geo/build-airports.py`.
 
 The remaining browser tests need the internet and a graphics card. Use a separate terminal with the server running, Playwright Core on the Node search path, and Chrome or Edge installed. Supply the launcher's actual URL. The tests use an isolated headless profile and put screenshots in the system temporary folder.
 
